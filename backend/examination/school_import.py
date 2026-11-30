@@ -373,6 +373,12 @@ def school_match(existing, incoming):
     incoming = dict(incoming) | {'identity': format_identity(incoming.get('identity')), 'phone': format_phone(incoming.get('phone'))}
     assessment = candidate_match_assessment(existing, incoming)
     if assessment and assessment['status'] == 'confirmed':
+        # Same name and same CCCD/passport is the same pupil (chốt 30/11/2026),
+        # even when the birth date or phone differ: the school list wins.
+        if existing['identity'] and norm(existing['identity']) == norm(incoming['identity']):
+            if any(existing.get(field) and incoming.get(field) and norm(existing[field]) != norm(incoming[field]) for field in ('birth_date', 'phone')):
+                return {'status': 'confirmed', 'reason': 'Họ tên và CCCD/Hộ chiếu trùng; ngày sinh/SĐT cập nhật theo danh sách trường'}
+            return assessment
         conflicting = any(existing.get(field) and incoming.get(field) and norm(existing[field]) != norm(incoming[field]) for field in ('identity', 'birth_date'))
         if conflicting:
             return {'status': 'possible', 'reason': 'Thông tin liên hệ trùng nhưng ngày sinh/giấy tờ khác, cần xác nhận'}

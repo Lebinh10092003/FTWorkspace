@@ -152,6 +152,30 @@ class SheetImportEndpointTests(TestCase):
         self.assertEqual(sorted(p['school'] for p in partner_rows()), ['Trường A', 'Trường B'])
         self.assertEqual(SchoolRegistration.objects.count(), 2)
 
+    def test_same_name_and_identity_is_the_same_pupil_and_school_values_win(self):
+        from .models import Candidate
+        # The old profile read the birth date month-first and holds an older phone.
+        old = Candidate.objects.create(id='FT-00830', code='FT-00830', name='Nguyễn Minh An', birth_date='2015-12-07', identity='001215012345', phone='0911111111', email='old@example.test', sort_key='a')
+        options = {'url': self.URL, 'sheet': 'THCS A', 'academicYear': '2026-2027'}
+        preview = self.post(options | {'action': 'preview'})
+        row = next(r for r in preview.data['rows'] if r['name'] == 'Nguyễn Minh An')
+        self.assertFalse(row['needsDecision'])
+        self.assertEqual(row['resolvedCode'], 'FT-00830')
+        self.assertTrue(preview.data['canCommit'], preview.data['issues'])
+        with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
+            self.assertEqual(self.post(options | {'action': 'commit', 'previewToken': preview.data['previewToken']}).status_code, 201)
+        old.refresh_from_db()
+        self.assertEqual(old.birth_date, '2015-07-12')
+        self.assertEqual(old.phone, '0915012345')
+        self.assertEqual(Candidate.objects.filter(identity='001215012345').count(), 1)
+
+    def test_shared_contact_with_another_identity_still_asks(self):
+        from .models import Candidate
+        Candidate.objects.create(id='FT-1', code='FT-1', name='Nguyễn Minh An', birth_date='2015-12-07', identity='001215099999', phone='0915012345', sort_key='a')
+        preview = self.post({'url': self.URL, 'sheet': 'THCS A', 'academicYear': '2026-2027', 'action': 'preview'})
+        row = next(r for r in preview.data['rows'] if r['name'] == 'Nguyễn Minh An')
+        self.assertTrue(row['needsDecision'])
+
     def test_commit_is_rejected_when_the_tab_changed_after_preview(self):
         options = {'url': self.URL, 'sheet': 'THCS B', 'academicYear': '2026-2027'}
         preview = self.post(options | {'action': 'preview'})
