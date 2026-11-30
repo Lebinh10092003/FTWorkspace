@@ -165,3 +165,71 @@ class SheetImportEndpointTests(TestCase):
         response = self.post({'action': 'tabs', 'url': 'không phải link'})
         self.assertEqual(response.status_code, 400)
         self.assertIn('link', response.data['error'].lower())
+
+
+class SchoolImportSessionAndBatchTests(TestCase):
+    """Danh sách trường cho kỳ nhiều đợt: chọn kỳ theo năm học, chọn đợt cho cả danh sách."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.client.force_authenticate(UserProfile.objects.create(email='batch-import@example.test', role='EMPLOYEE', access_modules=['examination']))
+        # Seed migrations hold the real FIEO seasons; isolate this fixture.
+        ExamSession.objects.filter(code='FIEO').delete()
+        rounds = [{'id': 'qualifying', 'name': 'Vòng loại', 'date': '', 'slots': [
+            {'id': 'b1', 'date': '2026-10-18'}, {'id': 'b2', 'date': '2026-12-13'}, {'id': 'b3', 'date': '2027-03-07'}]}]
+        self.session = ExamSession.objects.create(id='FIEO-2026', competition_id='FIEO', code='FIEO', name='Năm học 2026-2027', parent='FIEO', organizer='Test', time='2026–2027', sort_key='FIEO', rounds=rounds)
+        ExamSession.objects.create(id='FIEO-OLD', competition_id='FIEO', code='FIEO', name='FermatTech International English Olympiad', parent='FIEO', organizer='Test', time='', sort_key='FIEO0', rounds=[{'id': 'r1', 'name': 'Vòng 1'}])
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'THCS B', school='Trường B', rows=[pupil(i, f'Học Sinh Số{chr(64 + i)}', f'00221401234{i}', 'FIEO') for i in range(1, 7)])
+        self.content = save(workbook)
+        patcher = patch('examination.school_sheet_import.download_spreadsheet', side_effect=lambda spreadsheet_id: ('Đợt 2', self.content))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def post(self, payload):
+        return self.client.post('/api/examination/import/school-sheet', {'url': SheetImportEndpointTests.URL, 'sheet': 'THCS B'} | payload, format='json')
+
+    def test_contest_matching_two_sessions_is_one_list_error_and_drops_no_row(self):
+        preview = self.post({'action': 'preview'})
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertFalse(preview.data['canCommit'])
+        self.assertEqual(preview.data['skippedRows'], [])
+        errors = [i for i in preview.data['issues'] if i['level'] == 'error']
+        self.assertEqual(len(errors), 1)
+        self.assertIsNone(errors[0]['row'])
+        self.assertIn('FIEO khớp 2 kỳ', errors[0]['message'])
+        chosen = self.post({'action': 'preview', 'academicYear': '2026-2027'})
+        self.assertTrue(chosen.data['canCommit'], chosen.data['issues'])
+        self.assertEqual(chosen.data['summary']['registrations'], 6)
+
+    def test_chosen_batch_is_added_to_every_registration(self):
+        from .models import Candidate, CandidateParticipation, RoundResult
+        # A pupil who sat batch 1 keeps it and gets batch 2 as well.
+        candidate = Candidate.objects.create(id='FT-1', code='FT-1', name='Học Sinh SốA', birth_date='2015-07-12', identity='002214012341', phone='0914012341', email='p002214012341@example.test', sort_key='a')
+        participation = CandidateParticipation.objects.create(candidate=candidate, session=self.session)
+        RoundResult.objects.create(participation=participation, round_id='qualifying', round_name='Vòng loại', occurrence_id='b1', exam_date='2026-10-18', score='42')
+        options = {'academicYear': '2026-2027', 'batch': 2}
+        preview = self.post({'action': 'preview'} | options)
+        self.assertEqual([o['number'] for o in preview.data['batchOptions']], [1, 2, 3])
+        self.assertIn('FIEO 13/12/2026', preview.data['batchOptions'][1]['label'])
+        self.assertEqual(preview.data['groups'][0]['batch']['date'], '2026-12-13')
+        with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
+            result = self.post({'action': 'commit', 'previewToken': preview.data['previewToken']} | options)
+        self.assertEqual(result.status_code, 201, result.data)
+        self.assertEqual(result.data['report'][0]['batchAdded'], 6)
+        batch_two = RoundResult.objects.filter(participation__session=self.session, exam_date='2026-12-13')
+        self.assertEqual(batch_two.count(), 6)
+        self.assertEqual(set(batch_two.values_list('occurrence_id', flat=True)), {'b2'})
+        self.assertTrue(RoundResult.objects.filter(participation=participation, exam_date='2026-10-18', score='42').exists())
+        self.assertFalse(batch_two.exclude(exam_room=None).exists())
+        self.assertEqual(set(batch_two.values_list('link', flat=True)), {''})
+
+    def test_no_batch_chosen_leaves_batches_to_examination_staff(self):
+        from .models import RoundResult
+        options = {'academicYear': '2026-2027'}
+        preview = self.post({'action': 'preview'} | options)
+        self.assertIsNone(preview.data['groups'][0]['batch'])
+        with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
+            self.post({'action': 'commit', 'previewToken': preview.data['previewToken']} | options)
+        self.assertFalse(RoundResult.objects.exclude(exam_date='').exists())

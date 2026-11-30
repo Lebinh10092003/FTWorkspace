@@ -16,7 +16,7 @@ from openpyxl.utils import get_column_letter
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework.decorators import api_view, parser_classes, permission_classes
 from rest_framework.parsers import MultiPartParser
@@ -25,6 +25,8 @@ from rest_framework.response import Response
 from authentication.models import SystemConfig
 from authentication.permissions import IsAuthenticated
 from .models import Candidate, CandidateParticipation, ExamRoom, ExamSession, ExaminationBillingRecord, RoundResult, SchoolRegistration
+from .registration_batch import add_batch, batch_days
+from .registration_window import session_rounds
 from .sheet_publication import session_academic_year
 from .sync import candidate_match_assessment, format_identity, format_phone, format_person_name, merge_contest_codes, next_code, parse_dob, resolve_column_indices, sync_session_candidate_totals, valid_candidate_name
 
@@ -432,6 +434,11 @@ def _build_plan(content, options, skip_rows=frozenset()):
     year = str(options.get('academicYear') or '')
     session_mapping = options.get('sessionMapping') or {}
     confirmations = options.get('candidateMatches') or {}
+    # Vòng loại nhiều đợt: người nhập chọn đợt cho cả danh sách (chốt 30/11/2026).
+    try:
+        batch = int(options.get('batch') or 0)
+    except (TypeError, ValueError):
+        raise ValueError('Đợt thi không hợp lệ.')
     if not isinstance(session_mapping, dict) or not isinstance(confirmations, dict):
         raise ValueError('Ánh xạ kỳ tổ chức hoặc hồ sơ không hợp lệ.')
     existing = list(Candidate.objects.all().order_by('id'))
@@ -548,7 +555,12 @@ def _build_plan(content, options, skip_rows=frozenset()):
             mapped = session_mapping.get(contest)
             target = next((s for s in possible if s.pk == mapped), None) if mapped else (possible[0] if len(possible) == 1 else None)
             if not target and contest not in routes:
-                issue('error', 'Không xác định được duy nhất kỳ tổ chức. Chọn kỳ cho ' + (contest or 'dòng này') + '.', row)
+                if len(possible) > 1:
+                    # Several sessions share the code (an old season, another
+                    # year): a choice for the whole list, never a dropped row.
+                    issue('error', f'{contest} khớp {len(possible)} kỳ tổ chức. Chọn năm học hoặc chọn kỳ cho {contest} ở ô bên dưới.')
+                else:
+                    issue('error', 'Không xác định được duy nhất kỳ tổ chức. Chọn kỳ cho ' + (contest or 'dòng này') + '.', row)
             routes[contest] = {'contest': contest, 'sessionId': target.pk if target else '', 'options': [{'id': s.pk, 'label': f'{s.code} · {s.name} · {s.time}'} for s in possible]}
             entry = {'row': row, 'name': profile['name'], 'contest': contest, 'profileIndex': profile_index, 'sessionId': target.pk if target else '', 'amount': contest_fees.get(contest, amount), 'note': raw.get('generalNote') or raw.get('note', ''), 'subject': raw.get('subject', ''), 'category': raw.get('category', ''), 'examLanguage': raw.get('examLanguage', ''), 'needsDecision': needs_decision, 'resolvedCode': resolved_code, 'matches': [{'code': c.code, 'name': c.name, 'birthDate': c.birth_date, 'school': c.school, 'reason': a['reason']} for c, a in matches]}
             rows.append(entry)
@@ -580,6 +592,7 @@ def _build_plan(content, options, skip_rows=frozenset()):
         issue('warning', f'{len(missing_fee_rows)} dòng chưa có lệ phí trong file. Kế toán cần nhập số tiền phải thu.')
     groups = []
     room_state = []
+    batch_sessions = []
     for session_id in sorted({entry['sessionId'] for entry in registrations.values()}):
         session = next(s for s in sessions if s.pk == session_id)
         entries = [entry for entry in registrations.values() if entry['sessionId'] == session_id]
@@ -602,10 +615,23 @@ def _build_plan(content, options, skip_rows=frozenset()):
             already_assigned += has_room
             waiting += not has_room and not entry['preserveIndividual']
             entry['roomId'] = ''
-        groups.append({'sessionId': session_id, 'competitionCode': session.code, 'competitionName': session.name, 'label': f'{session.code} · {session.name} · {session.time}', 'registrations': len(entries), 'newCandidates': sum(not profiles[e['profileIndex']]['candidateId'] for e in entries), 'existingCandidates': sum(bool(profiles[e['profileIndex']]['candidateId']) for e in entries), 'newRegistrations': additions, 'existingRegistrations': len(entries) - additions, 'schoolRegistrations': len(school_entries), 'preservedIndividualRegistrations': len(entries) - len(school_entries), 'amount': sum(e['amount'] or 0 for e in school_entries) if all(e['amount'] is not None for e in school_entries) else None, 'assigned': assigned, 'alreadyAssigned': already_assigned, 'waiting': waiting, 'round': first_round, 'occurrenceId': occurrence, 'billingVersion': billing.updated_at.isoformat() if billing else '', 'sessionVersion': session.updated_at.isoformat()})
+        entry_round = (session_rounds(session) or [{}])[0]
+        days = batch_days(entry_round)
+        batch_info = None
+        if len(days) >= 2:
+            batch_sessions.append((session.code, days))
+            if batch and batch <= len(days):
+                batch_info = {'number': batch, 'date': days[batch - 1].isoformat(), 'roundId': str(entry_round.get('id') or '')}
+            elif batch:
+                issue('warning', f'{session.code} chỉ có {len(days)} đợt; các lượt {session.code} chờ Khảo thí xếp đợt.')
+        elif batch:
+            issue('warning', f'{session.code} không tổ chức nhiều đợt; không xếp đợt.')
+        groups.append({'batch': batch_info, 'sessionId': session_id, 'competitionCode': session.code, 'competitionName': session.name, 'label': f'{session.code} · {session.name} · {session.time}', 'registrations': len(entries), 'newCandidates': sum(not profiles[e['profileIndex']]['candidateId'] for e in entries), 'existingCandidates': sum(bool(profiles[e['profileIndex']]['candidateId']) for e in entries), 'newRegistrations': additions, 'existingRegistrations': len(entries) - additions, 'schoolRegistrations': len(school_entries), 'preservedIndividualRegistrations': len(entries) - len(school_entries), 'amount': sum(e['amount'] or 0 for e in school_entries) if all(e['amount'] is not None for e in school_entries) else None, 'assigned': assigned, 'alreadyAssigned': already_assigned, 'waiting': waiting, 'round': first_round, 'occurrenceId': occurrence, 'billingVersion': billing.updated_at.isoformat() if billing else '', 'sessionVersion': session.updated_at.isoformat()})
     plan = {'partner': partner, 'newPartner': new_partner, 'sheet': sheet, 'sheets': sheets, 'rows': rows, 'profiles': profiles, 'registrations': list(registrations.values()), 'routes': list(routes.values()), 'groups': groups, 'issues': issues, 'roomState': room_state, 'fileHash': detail['digest'], 'candidateState': fingerprint([(c.pk, c.updated_at.isoformat()) for c in existing])}
     plan['summary'] = {'rows': len(raw_rows), 'candidates': len(profiles), 'newCandidates': sum(not p['candidateId'] for p in profiles), 'existingCandidates': sum(bool(p['candidateId']) for p in profiles), 'registrations': len(registrations), 'newRegistrations': sum(g['newRegistrations'] for g in groups), 'existingRegistrations': sum(g['existingRegistrations'] for g in groups), 'sessions': len(groups)}
     plan['summary']['preservedIndividualRegistrations'] = sum(g['preservedIndividualRegistrations'] for g in groups)
+    most = max((len(days) for _, days in batch_sessions), default=0)
+    plan['batchOptions'] = [{'number': number, 'label': f'Đợt {number} · ' + ' · '.join(f'{code} {days[number - 1]:%d/%m/%Y}' for code, days in batch_sessions if len(days) >= number)} for number in range(1, most + 1)]
     return plan
 
 
@@ -690,6 +716,25 @@ def commit_plan(plan, request, filename):
         participation.save()
         registration = {'registrationMethod': 'Trường học', 'registrationUnit': partner['school'], 'generalNote': entry['note'], 'subject': entry['subject'], 'category': entry['category'], 'examLanguage': entry['examLanguage']}
         participation = upsert_participation_history(candidate, session.pk, [], f'Excel trường: {filename}', registration, 'fill-empty')
+    batch_added = Counter()
+    for entry in plan['registrations']:
+        batch = next(g for g in plan['groups'] if g['sessionId'] == entry['sessionId']).get('batch')
+        if not batch:
+            continue
+        session = ExamSession.objects.get(pk=entry['sessionId'])
+        round_config = next((r for r in session_rounds(session) if str(r.get('id') or '') == batch['roundId']), None)
+        participation = CandidateParticipation.objects.filter(candidate=candidates[entry['profileIndex']], session=session).first()
+        if round_config is None or participation is None:
+            continue
+        try:
+            with transaction.atomic():
+                # Same as "Thêm đợt": a pupil already in this batch is left as is.
+                if add_batch(participation, round_config, date.fromisoformat(batch['date'])):
+                    batch_added[entry['sessionId']] += 1
+        except IntegrityError:
+            plan['issues'].append({'level': 'warning', 'message': 'Không xếp được đợt do dữ liệu đợt thi bị trùng; mở hồ sơ để kiểm tra.', 'row': entry['row']})
+    for item in plan['groups']:
+        item['batchAdded'] = batch_added[item['sessionId']]
     for session_id, group in group_map.items():
         fees = [(p.registration_data or {}).get('schoolFee') for p in group.participations.all()]
         billing, created = ExaminationBillingRecord.objects.get_or_create(school_registration=group)
@@ -707,14 +752,14 @@ def commit_plan(plan, request, filename):
         counts = [c for c in partner.get('studentCounts', []) if c.get('session') != session_id]
         partner['studentCounts'] = [*counts, {'session': session_id, 'count': group.participations.count()}]
     for report in plan['groups']:
-        append_audit('session-' + report['sessionId'], f'Báo cáo nhập Excel {filename} · trường {partner["school"]}: {report["registrations"]} học sinh đăng ký {report["competitionCode"]}; {report["newCandidates"]} hồ sơ mới, {report["existingCandidates"]} hồ sơ đã có; {report["newRegistrations"]} lượt đăng ký bổ sung, {report["existingRegistrations"]} lượt đã thuộc kỳ. Giữ nguyên {report["preservedIndividualRegistrations"]} lượt cá nhân; {report["schoolRegistrations"]} lượt đối soát theo trường. Phân phòng: {report["assigned"]} bổ sung, {report["alreadyAssigned"]} đã phân, {report["waiting"]} chờ.', request, system=True)
+        append_audit('session-' + report['sessionId'], f'Báo cáo nhập Excel {filename} · trường {partner["school"]}: {report["registrations"]} học sinh đăng ký {report["competitionCode"]}; {report["newCandidates"]} hồ sơ mới, {report["existingCandidates"]} hồ sơ đã có; {report["newRegistrations"]} lượt đăng ký bổ sung, {report["existingRegistrations"]} lượt đã thuộc kỳ. Giữ nguyên {report["preservedIndividualRegistrations"]} lượt cá nhân; {report["schoolRegistrations"]} lượt đối soát theo trường. Phân phòng: {report["assigned"]} bổ sung, {report["alreadyAssigned"]} đã phân, {report["waiting"]} chờ.' + (f' Xếp đợt {report["batch"]["number"]} ({date.fromisoformat(report["batch"]["date"]):%d/%m/%Y}): {report["batchAdded"]} lượt mới, {report["registrations"] - report["batchAdded"]} lượt đã có đợt này.' if report.get('batch') else ''), request, system=True)
     config, _ = SystemConfig.objects.get_or_create(key=PARTNER_CONFIG_KEY)
     config.data = dict(config.data or {}) | {'partners': [partner if p['id'] == partner['id'] else p for p in partners]}
     config.save(update_fields=['data'])
     from .partner_contact_sync import launch_partner_contact_sync
     transaction.on_commit(launch_partner_contact_sync, robust=True)
     sync_session_candidate_totals()
-    report = [{key: group[key] for key in ('sessionId', 'competitionCode', 'competitionName', 'label', 'registrations', 'newCandidates', 'existingCandidates', 'newRegistrations', 'existingRegistrations', 'schoolRegistrations', 'preservedIndividualRegistrations', 'amount', 'assigned', 'alreadyAssigned', 'waiting')} for group in plan['groups']]
+    report = [{key: group[key] for key in ('sessionId', 'competitionCode', 'competitionName', 'label', 'registrations', 'newCandidates', 'existingCandidates', 'newRegistrations', 'existingRegistrations', 'schoolRegistrations', 'preservedIndividualRegistrations', 'amount', 'assigned', 'alreadyAssigned', 'waiting', 'batch', 'batchAdded')} for group in plan['groups']]
     return {'items': [serialize_candidate(c) for c in candidates], 'partners': config.data['partners'], 'sessions': [serialize_session(s) for s in ExamSession.objects.filter(pk__in=[g['sessionId'] for g in plan['groups']])], 'summary': plan['summary'], 'report': report, 'issues': plan['issues']}
 
 

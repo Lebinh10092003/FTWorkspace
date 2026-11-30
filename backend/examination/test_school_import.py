@@ -483,7 +483,11 @@ class SchoolImportTests(TestCase):
         original = self.sessions['TESTA']
         ExamSession.objects.create(id='TESTA-other', competition_id='TESTA', code='TESTA', name='Đợt khác', parent='TESTA', organizer='Test', time=original.time, sort_key='z', rounds=original.rounds)
         preview = self.preview()
-        self.assertEqual(preview.data['skippedRows'], [2, 4])
+        # A code matching two sessions is one choice for the whole list: no row
+        # is dropped, nothing imports until the session is chosen.
+        self.assertEqual(preview.data['skippedRows'], [])
+        self.assertFalse(preview.data['canCommit'])
+        self.assertTrue(any(issue['level'] == 'error' and not issue['row'] and 'TESTA khớp 2 kỳ' in issue['message'] for issue in preview.data['issues']))
         self.commit(options=self.options | {'sessionMapping': {'TESTA': original.pk}})
         self.assertEqual(CandidateParticipation.objects.filter(session_id=original.pk).count(), 2)
 

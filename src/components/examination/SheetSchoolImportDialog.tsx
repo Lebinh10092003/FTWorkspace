@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, CheckCircle2, LoaderCircle, Sheet, X } from 'lucide-react';
 import type { ExaminationSession } from './types';
-import SchoolImportPanel, { createSchedule, usePartners, type ImportResult, type PanelStatus, type SchoolImportPanelHandle } from './SchoolImportPanel';
+import SchoolImportPanel, { academicYears, createSchedule, currentAcademicYear, usePartners, type BatchOption, type ImportResult, type PanelStatus, type SchoolImportPanelHandle } from './SchoolImportPanel';
 
 type Tab = { name: string; ok: boolean; error: string; rows: number; school: string; notes: string[] };
 type Listing = { spreadsheetId: string; title: string; tabs: Tab[] };
@@ -28,6 +28,9 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
   const panels = useRef<Record<string, SchoolImportPanelHandle | null>>({});
   const schedule = useMemo(() => createSchedule(2), []);
   const readable = listing?.tabs.filter(tab => tab.ok) || [];
+  const years = useMemo(() => academicYears(sessions), [sessions]);
+  const [shared, setShared] = useState<{ academicYear: string; batch: number }>(() => ({ academicYear: years.includes(currentAcademicYear()) ? currentAcademicYear() : '', batch: 0 }));
+  const titleBatch = Number((listing?.title.match(/đợt\s*(\d+)/i) || [])[1] || 0);
 
   const readSheet = async () => {
     if (!url.trim()) { setError('Dán link Google Sheet trước.'); return; }
@@ -37,6 +40,8 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Không đọc được Sheet.');
       setListing(data);
+      // "Danh sách … đợt 2 …": the Sheet title names the batch; still editable.
+      setShared(current => ({ ...current, batch: Number((String(data.title).match(/đợt\s*(\d+)/i) || [])[1] || 0) }));
       setSelected(data.tabs.filter((tab: Tab) => tab.ok).map((tab: Tab) => tab.name));
     } catch (cause) {
       setListing(null); setError((cause instanceof Error && cause.message) || 'Không đọc được Sheet.');
@@ -53,6 +58,12 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
   const checking = states.filter(({ status }) => !status || status.checking);
   const attention = states.filter(({ status }) => status && !status.done && !status.checking && !status.canCommit);
   const readyRegistrations = ready.reduce((total, { status }) => total + status.registrations, 0);
+  const batchOptions = useMemo(() => {
+    const byNumber = new Map<number, BatchOption>();
+    Object.values(statuses).forEach(status => status.batchOptions.forEach(option => { if (!byNumber.has(option.number) || option.label.length > byNumber.get(option.number)!.label.length) byNumber.set(option.number, option); }));
+    if (shared.batch && !byNumber.has(shared.batch)) byNumber.set(shared.batch, { number: shared.batch, label: `Đợt ${shared.batch}` });
+    return [...byNumber.values()].sort((a, b) => a.number - b.number);
+  }, [statuses, shared.batch]);
 
   const commitAll = async () => {
     setCommitting(true);
@@ -109,6 +120,12 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
         </div>
         <button type="button" aria-label="Đóng" disabled={committing} onClick={close} className="rounded-lg p-2 hover:bg-slate-100 disabled:opacity-50"><X /></button>
       </div>
+      <div className="flex flex-wrap items-end gap-4 border-b border-slate-200 bg-white px-6 py-3">
+        <p className="text-sm font-extrabold text-[#001e40]">Áp dụng cho tất cả trường</p>
+        <label className="text-sm font-bold">Năm học<select disabled={committing || done.length > 0} className={`mt-1 ${fieldClass} min-w-40`} value={shared.academicYear} onChange={event => setShared(current => ({ ...current, academicYear: event.target.value }))}><option value="">Tự xác định / tất cả</option>{years.map(year => <option key={year}>{year}</option>)}</select></label>
+        <label className="text-sm font-bold">Đợt vòng loại{titleBatch > 0 && shared.batch === titleBatch && <span className="ml-1 font-normal text-slate-500">(theo tên Sheet)</span>}<select disabled={committing || done.length > 0} className={`mt-1 ${fieldClass} min-w-72`} value={shared.batch} onChange={event => setShared(current => ({ ...current, batch: Number(event.target.value) }))}><option value={0}>Chưa xếp đợt — Khảo thí xếp sau</option>{batchOptions.map(option => <option key={option.number} value={option.number}>{option.label}</option>)}</select></label>
+        <p className="max-w-md text-xs text-slate-500">Đổi ở đây thì mọi khung đổi theo; từng khung vẫn sửa riêng được.</p>
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto bg-slate-100/70 p-5">
         <div className={`grid items-start gap-5 ${chosen.length > 1 ? 'xl:grid-cols-2' : 'mx-auto max-w-6xl'}`}>
           {chosen.map(tab => {
@@ -122,7 +139,7 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
                   : <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-800 ring-1 ring-rose-200">Cần xử lý</span>}
               </header>
               <div className="p-5">
-                <SchoolImportPanel ref={handle => { panels.current[tab.name] = handle; }} idToken={idToken} sessions={sessions} source={{ kind: 'sheet', url: url.trim(), sheet: tab.name }} partners={partners} partnersLoaded={loaded} partnersError={partnersError} schedule={schedule} onStatus={statusHandlers[tab.name]} onImported={result => { setPartners(result.partners); onImported(result); }} />
+                <SchoolImportPanel ref={handle => { panels.current[tab.name] = handle; }} idToken={idToken} sessions={sessions} source={{ kind: 'sheet', url: url.trim(), sheet: tab.name }} partners={partners} partnersLoaded={loaded} partnersError={partnersError} schedule={schedule} defaults={shared} onStatus={statusHandlers[tab.name]} onImported={result => { setPartners(result.partners); onImported(result); }} />
               </div>
             </section>;
           })}

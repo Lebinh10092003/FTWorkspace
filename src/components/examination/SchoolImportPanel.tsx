@@ -5,7 +5,9 @@ import type { Partner } from './Partners';
 import { formatBirthDate } from './ui';
 
 export type ImportIssue = { level: 'error' | 'warning'; message: string; row?: number };
-type ImportReport = { sessionId: string; label: string; registrations: number; newCandidates: number; existingCandidates: number; newRegistrations: number; existingRegistrations: number; amount: number | null; assigned: number; alreadyAssigned: number; waiting: number };
+type BatchInfo = { number: number; date: string } | null;
+export type BatchOption = { number: number; label: string };
+type ImportReport = { batch?: BatchInfo; batchAdded?: number; sessionId: string; label: string; registrations: number; newCandidates: number; existingCandidates: number; newRegistrations: number; existingRegistrations: number; amount: number | null; assigned: number; alreadyAssigned: number; waiting: number };
 type Match = { code: string; name: string; birthDate: string; school: string; reason: string };
 type PreviewRow = { row: number; name: string; contest: string; sessionId: string; needsDecision?: boolean; resolvedCode?: string; skipped?: boolean; matches: Match[] };
 type Preview = {
@@ -13,7 +15,8 @@ type Preview = {
   previewToken: string; canCommit: boolean; issues: ImportIssue[]; skippedRows?: number[];
   summary: { rows: number; candidates: number; newCandidates: number; existingCandidates: number; registrations: number; newRegistrations: number; existingRegistrations: number; preservedIndividualRegistrations?: number; sessions: number };
   routes: { contest: string; sessionId: string; options: { id: string; label: string }[] }[];
-  groups: { sessionId: string; label: string; registrations: number; amount: number | null; assigned: number; waiting: number }[];
+  groups: { sessionId: string; label: string; registrations: number; amount: number | null; assigned: number; waiting: number; batch?: BatchInfo }[];
+  batchOptions?: BatchOption[];
   rows: PreviewRow[];
 };
 export type ImportResult = { items: Candidate[]; partners: Partner[]; sessions: ExaminationSession[]; issues: ImportIssue[]; summary: Preview['summary']; report: ImportReport[] };
@@ -21,7 +24,7 @@ type IssueGroup = { level: ImportIssue['level']; message: string; rows: number[]
 
 /** Where the school list comes from: an uploaded Excel file, or one tab of a Google Sheet. */
 export type PanelSource = { kind: 'file'; initialFile: File | null } | { kind: 'sheet'; url: string; sheet: string };
-export type PanelStatus = { hasSource: boolean; previewed: boolean; checking: boolean; canCommit: boolean; registrations: number; skipped: number; blockers: string[]; done: boolean; school: string; error: string };
+export type PanelStatus = { batchOptions: BatchOption[]; hasSource: boolean; previewed: boolean; checking: boolean; canCommit: boolean; registrations: number; skipped: number; blockers: string[]; done: boolean; school: string; error: string };
 export type SchoolImportPanelHandle = {
   check: () => void;
   /** With ``revalidate`` the list is checked again first (another school may have just been imported) and only imported when nothing changed. */
@@ -33,6 +36,16 @@ const fieldClass = 'mt-1 w-full rounded-lg border border-slate-300 bg-white px-3
 const DUPLICATE_DECISION = 'Cần xác nhận hồ sơ có khả năng trùng.';
 const NEW_PROFILE = '__new__';
 const runNow: Schedule = task => task();
+const formatDay = (iso: string) => iso.split('-').reverse().join('/');
+const batchText = (batch?: BatchInfo) => batch ? `Đợt ${batch.number} · ${formatDay(batch.date)}` : '';
+
+/** Năm học đang diễn ra: từ tháng 7 là năm học mới (30/11/2026 → 2026-2027). */
+export function currentAcademicYear(today = new Date()) {
+  const year = today.getFullYear();
+  return today.getMonth() >= 6 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+}
+
+export const academicYears = (sessions: ExaminationSession[]) => [...new Set(sessions.map(s => s.academicYear || (s.time.match(/20\d{2}/g) || []).slice(0, 2).join('-')).filter(Boolean))].sort().reverse();
 
 // One message per kind with its rows, instead of one line per row.
 export function groupIssues(issues: ImportIssue[]): IssueGroup[] {
@@ -69,14 +82,18 @@ type Props = {
   idToken?: string | null; sessions: ExaminationSession[]; source: PanelSource;
   partners: Partner[]; partnersLoaded: boolean; partnersError?: string;
   schedule?: Schedule; onStatus?: (status: PanelStatus) => void; onImported?: (result: ImportResult) => void;
+  /** Năm học / đợt áp dụng chung (popup nhiều trường); mỗi khung vẫn sửa riêng được. */
+  defaults?: { academicYear?: string; batch?: number };
 };
 
-const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function SchoolImportPanel({ idToken, sessions, source, partners, partnersLoaded, partnersError = '', schedule = runNow, onStatus, onImported }, ref) {
+const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function SchoolImportPanel({ idToken, sessions, source, partners, partnersLoaded, partnersError = '', schedule = runNow, onStatus, onImported, defaults }, ref) {
   const [partnerId, setPartnerId] = useState('');
   const [partner, setPartner] = useState<Partial<Partner>>({});
   const [file, setFile] = useState<File | null>(source.kind === 'file' ? source.initialFile : null);
   const [sheet, setSheet] = useState(source.kind === 'sheet' ? source.sheet : '');
-  const [academicYear, setAcademicYear] = useState('');
+  const years = useMemo(() => academicYears(sessions), [sessions]);
+  const [academicYear, setAcademicYear] = useState(() => defaults?.academicYear ?? (years.includes(currentAcademicYear()) ? currentAcademicYear() : ''));
+  const [batch, setBatch] = useState(defaults?.batch || 0);
   const [sessionMapping, setSessionMapping] = useState<Record<string, string>>({});
   const [candidateMatches, setCandidateMatches] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -89,7 +106,6 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
   const revision = useRef(0);
   const active = useRef(true);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const years = useMemo(() => [...new Set(sessions.map(s => s.academicYear || (s.time.match(/20\d{2}/g) || []).slice(0, 2).join('-')).filter(Boolean))].sort().reverse(), [sessions]);
   // Any change re-checks the list automatically; the previous preview stays on
   // screen meanwhile so the operator keeps their place in the table.
   const invalidate = () => { revision.current += 1; setStale(true); setPreview(current => current ? { ...current, canCommit: false, previewToken: '' } : null); setError(''); };
@@ -98,7 +114,7 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
     setPartner(id ? partners.find(p => p.id === id) || {} : {});
   };
   const send = async (action: 'preview' | 'commit', previewToken?: string) => {
-    const options = { action, partnerId, partner, academicYear, sheet, sessionMapping, candidateMatches, previewToken };
+    const options = { action, partnerId, partner, academicYear, batch, sheet, sessionMapping, candidateMatches, previewToken };
     let response: Response;
     if (source.kind === 'sheet') {
       response = await fetch('/api/examination/import/school-sheet', { method: 'POST', body: JSON.stringify({ ...options, url: source.url }), headers: { 'Content-Type': 'application/json', ...authHeaders(idToken) } });
@@ -162,7 +178,17 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
     const timer = window.setTimeout(() => void runPreview(), 500);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stale, busy, file, partnersLoaded, partnerId, partner, academicYear, sheet, sessionMapping, candidateMatches]);
+  }, [stale, busy, file, partnersLoaded, partnerId, partner, academicYear, batch, sheet, sessionMapping, candidateMatches]);
+  // The shared year/batch of the multi-school popup reaches every frame.
+  const firstDefaults = useRef(true);
+  useEffect(() => {
+    if (firstDefaults.current) { firstDefaults.current = false; return; }
+    if (result) return;
+    if (defaults?.academicYear !== undefined) { setAcademicYear(defaults.academicYear); setSessionMapping({}); }
+    if (defaults?.batch !== undefined) setBatch(defaults.batch);
+    invalidate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaults?.academicYear, defaults?.batch]);
   const displayedPartner = partnerId ? partner : { ...(preview?.partner || {}), ...partner };
   const updatePartner = (field: keyof Partner, value: string) => {
     setPartner({ ...displayedPartner, [field]: value }); invalidate();
@@ -199,9 +225,11 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
   const registrations = preview?.summary.registrations || 0;
   const blockerKey = blockers.join('|');
   const previewed = Boolean(preview);
+  const batchOptions = preview?.batchOptions;
+  const batchKey = JSON.stringify(batchOptions || []);
   useEffect(() => {
-    statusRef.current?.({ hasSource, previewed, checking, canCommit, registrations, skipped: skippedCount, blockers: blockerKey ? blockerKey.split('|') : [], done: Boolean(result), school, error: shownError });
-  }, [hasSource, previewed, checking, canCommit, registrations, skippedCount, blockerKey, result, school, shownError]);
+    statusRef.current?.({ batchOptions: JSON.parse(batchKey), hasSource, previewed, checking, canCommit, registrations, skipped: skippedCount, blockers: blockerKey ? blockerKey.split('|') : [], done: Boolean(result), school, error: shownError });
+  }, [batchKey, hasSource, previewed, checking, canCommit, registrations, skippedCount, blockerKey, result, school, shownError]);
 
   return <div>
     {shownError && <p role="alert" className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{shownError}</p>}
@@ -213,7 +241,7 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
       ].map(([label, count]) => <div key={label} className="rounded-xl bg-emerald-50 p-4"><p className="text-xs font-bold text-emerald-800">{label}</p><b className="mt-2 block text-2xl text-[#001e40]">{count}</b></div>)}</div>
       <p className="text-sm text-slate-600">{result.summary.registrations} lượt đăng ký thuộc {result.summary.sessions} kỳ, gồm {result.summary.existingRegistrations} lượt đã có. Một học sinh đăng ký nhiều cuộc thi chỉ được tính một lần ở tổng số thí sinh.</p>
       {!!result.summary.preservedIndividualRegistrations && <p className="rounded-lg bg-blue-50 p-3 text-sm text-[#001e40]">Giữ nguyên {result.summary.preservedIndividualRegistrations} lượt đăng ký cá nhân cùng dữ liệu thanh toán và phân phòng đã có. Các lượt này không tính lại vào khoản thu của trường.</p>}
-      <div className="overflow-x-auto"><table className="ft-table min-w-[950px]"><thead><tr><th>Cuộc thi / Kỳ tổ chức</th><th>Học sinh đăng ký</th><th>Hồ sơ mới</th><th>Hồ sơ đã có</th><th>Đăng ký bổ sung</th><th>Đã thuộc kỳ</th><th>Lệ phí trong file</th><th>Phân phòng</th></tr></thead><tbody>{result.report.map(group => <tr key={group.sessionId}><td className="font-bold">{group.label}</td><td>{group.registrations}</td><td>{group.newCandidates}</td><td>{group.existingCandidates}</td><td>{group.newRegistrations}</td><td>{group.existingRegistrations}</td><td>{group.amount === null ? 'Chưa đủ lệ phí' : `${group.amount.toLocaleString('vi-VN')}đ`}</td><td>{group.assigned} mới · {group.alreadyAssigned} đã phân · {group.waiting} chờ</td></tr>)}</tbody></table></div>
+      <div className="overflow-x-auto"><table className="ft-table min-w-[950px]"><thead><tr><th>Cuộc thi / Kỳ tổ chức</th><th>Học sinh đăng ký</th><th>Hồ sơ mới</th><th>Hồ sơ đã có</th><th>Đăng ký bổ sung</th><th>Đã thuộc kỳ</th><th>Lệ phí trong file</th><th>Đợt thi</th><th>Phân phòng</th></tr></thead><tbody>{result.report.map(group => <tr key={group.sessionId}><td className="font-bold">{group.label}</td><td>{group.registrations}</td><td>{group.newCandidates}</td><td>{group.existingCandidates}</td><td>{group.newRegistrations}</td><td>{group.existingRegistrations}</td><td>{group.amount === null ? 'Chưa đủ lệ phí' : `${group.amount.toLocaleString('vi-VN')}đ`}</td><td>{group.batch ? `${batchText(group.batch)} · ${group.batchAdded || 0} xếp mới` : 'Chờ Khảo thí xếp'}</td><td>{group.assigned} mới · {group.alreadyAssigned} đã phân · {group.waiting} chờ</td></tr>)}</tbody></table></div>
       <p className="text-sm text-emerald-800">Báo cáo đã được ghi vào nhật ký từng kỳ. Dữ liệu chờ đồng bộ vào các Sheet đã liên kết.</p>
       {groupIssues(result.issues).map(group => <p key={`${group.level}-${group.message}`} className="text-sm text-amber-800">{group.message}{group.rows.length ? ` (${rowList(group.rows)})` : ''}</p>)}
     </div> : <>
@@ -235,7 +263,8 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
           ['Dòng sẽ bỏ qua', `${skippedCount}`, skippedCount ? `${undecided.length} dòng chỉ cần chọn hồ sơ` : 'Không có'],
         ].map(([label, value, note]) => <div key={label} className={`rounded-xl p-3 ${label === 'Dòng sẽ bỏ qua' && skippedCount ? 'bg-amber-50' : 'bg-slate-50'}`}><p className="text-xs font-bold text-slate-600">{label}</p><b className="mt-1 block text-2xl text-[#001e40]">{value}</b><p className="text-xs text-slate-500">{note}</p></div>)}</div>
         {preview.routes.some(route => !route.sessionId || route.options.length > 1) && <div className="grid gap-3 sm:grid-cols-2">{preview.routes.map(route => <label key={route.contest} className="text-sm font-bold">{route.contest || 'Chưa có mã cuộc thi'}<select disabled={busy} value={sessionMapping[route.contest] || route.sessionId} className={fieldClass} onChange={event => { setSessionMapping({ ...sessionMapping, [route.contest]: event.target.value }); invalidate(); }}><option value="">Chọn kỳ tổ chức</option>{route.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>)}</div>}
-        <div className="overflow-x-auto"><table className="ft-table"><thead><tr><th>Kỳ tổ chức</th><th>Lượt đăng ký</th><th>Lệ phí trong file</th><th>Phân phòng</th></tr></thead><tbody>{preview.groups.map(group => <tr key={group.sessionId}><td>{group.label}</td><td>{group.registrations}</td><td>{group.amount === null ? 'Chưa đủ lệ phí' : `${group.amount.toLocaleString('vi-VN')}đ`}</td><td>{group.assigned} sẽ phân · {group.waiting} chờ</td></tr>)}</tbody></table></div>
+        {!!batchOptions?.length && <label className="block text-sm font-bold">Đợt vòng loại<select disabled={busy} className={fieldClass} value={batch} onChange={event => { setBatch(Number(event.target.value)); invalidate(); }}><option value={0}>Chưa xếp đợt — Khảo thí xếp sau</option>{batchOptions.map(option => <option key={option.number} value={option.number}>{option.label}</option>)}</select><span className="mt-1 block text-xs font-normal text-slate-500">Áp dụng cho mọi học sinh trong danh sách, kể cả em đã thi đợt trước (giữ nguyên đợt cũ). Chỉ ghi đợt và ngày thi; phòng, ca, link vẫn do Khảo thí xếp.</span></label>}
+        <div className="overflow-x-auto"><table className="ft-table"><thead><tr><th>Kỳ tổ chức</th><th>Lượt đăng ký</th><th>Lệ phí trong file</th><th>Đợt thi</th><th>Phân phòng</th></tr></thead><tbody>{preview.groups.map(group => <tr key={group.sessionId}><td>{group.label}</td><td>{group.registrations}</td><td>{group.amount === null ? 'Chưa đủ lệ phí' : `${group.amount.toLocaleString('vi-VN')}đ`}</td><td>{batchText(group.batch) || (batchOptions?.length ? 'Chưa xếp' : '—')}</td><td>{group.assigned} sẽ phân · {group.waiting} chờ</td></tr>)}</tbody></table></div>
         {errorGroups.length > 0 && <div className="rounded-xl border border-rose-200 bg-rose-50 p-3" aria-live="polite"><p className="flex items-center gap-2 text-sm font-extrabold text-rose-800"><AlertTriangle className="h-4 w-4" />Lỗi chung của {source.kind === 'sheet' ? 'tab' : 'file'} — cần sửa trước khi nhập</p><ul className="mt-2 space-y-1 text-sm text-rose-800">{errorGroups.map(group => <li key={group.message}><b>{group.message}</b>{group.rows.length ? <span className="text-rose-700"> — {rowList(group.rows)}</span> : null}</li>)}</ul></div>}
         {skippedGroups.length > 0 && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3"><p className="flex items-center gap-2 text-sm font-extrabold text-amber-900"><AlertTriangle className="h-4 w-4" />{skippedCount} dòng sẽ không được nhập; các học sinh khác vẫn nhập bình thường</p><ul className="mt-2 space-y-1 text-sm text-amber-900">{skippedGroups.map(group => <li key={group.message}><b>{group.message}</b> — {rowList(group.rows)}</li>)}</ul><p className="mt-2 text-xs text-amber-800">Sửa {source.kind === 'sheet' ? 'trên Sheet' : 'file'} rồi nhập lại, hoặc chọn hồ sơ ở bảng bên dưới với dòng nghi trùng.</p></div>}
         {warningGroups.length > 0 && <details className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><summary className="cursor-pointer font-bold">{warningGroups.length} loại lưu ý (không chặn việc nhập)</summary><ul className="mt-2 space-y-1">{warningGroups.map(group => <li key={group.message}>{group.message}{group.rows.length ? <span className="text-amber-700"> — {group.rows.length} dòng ({rowList(group.rows)})</span> : null}</li>)}</ul></details>}
