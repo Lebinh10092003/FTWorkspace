@@ -1,0 +1,167 @@
+import io
+from unittest.mock import patch
+
+import openpyxl
+from django.core.cache import cache
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from authentication.models import UserProfile
+from .models import ExamSession, ExaminationSheet, SchoolRegistration
+from .school_import import inspect_workbook, read_workbook, read_workbook_detail
+from .school_import import partner_rows
+
+HEADER = ['STT', 'Họ và tên\nthí sinh (*)', 'Ngày sinh (*)\n(dd/mm/yyyy)', 'CCCD/Hộ chiếu/\nSố định danh', 'Lớp (*)', 'Cuộc thi (*)\n(chọn danh sách)', 'Lệ phí\n(đồng)', 'Họ tên phụ huynh/\nngười giám hộ (*)', 'Điện thoại (*)\n(nhận Zalo/SMS)', 'Email (*)\n(nhận tài khoản/kết quả)', 'Ghi chú']
+
+
+def pupil(index, name, identity, contest='TESTA'):
+    return [index, name, '12/07/2015', identity, 'Lớp 6', contest, 250000, 'Phụ huynh ' + name, '09' + identity[-8:], f'p{identity}@example.test', '']
+
+
+def add_tab(workbook, title, school=None, header=HEADER, rows=()):
+    sheet = workbook.create_sheet(title)
+    if school:
+        sheet.append(['BAN TỔ CHỨC CUỘC THI'])
+        sheet.append(['I. THÔNG TIN TRƯỜNG HỌC / TỔ CHỨC ĐĂNG KÝ'])
+        sheet.append(['Tên trường / đơn vị (*):', None, school, None, None, None, 'Người phụ trách', 'Cô ' + school])
+        sheet.append(['Email nhận thông tin (*):', None, f'{len(school)}@school.test', None, None, None, 'Số điện thoại (*)', '0965092681'])
+        sheet.append([])
+        # The summary block of the template must not be taken for the pupil table.
+        sheet.append(['STT', 'Tên Cuộc Thi', None, None, 'Giai Đoạn Đăng Ký', None, 'Đơn giá (đồng)', 'Số Lượng Đăng Ký', None, 'Thành Tiền (VNĐ)'])
+        sheet.append([1, 'Olympic Toán Quốc tế FIMO', None, None, 'Vòng loại Quốc gia', None, '250.000', 2, None, '500.000 VNĐ'])
+        sheet.append([])
+    if header:
+        sheet.append(header)
+    for row in rows:
+        sheet.append(row)
+    return sheet
+
+
+def save(workbook):
+    if 'Sheet' in workbook.sheetnames and len(workbook.sheetnames) > 1:
+        del workbook['Sheet']
+    stream = io.BytesIO()
+    workbook.save(stream)
+    return stream.getvalue()
+
+
+class WorkbookReadingTests(TestCase):
+    def test_contest_header_and_template_positions(self):
+        workbook = openpyxl.Workbook()
+        header = HEADER[:]
+        header[8] = 'Liên lạc'  # renamed by the school, still in column I
+        add_tab(workbook, 'THCS Ba Đình', header=header, rows=[pupil(1, 'Đào Anh Tuyết', '001314018226')])
+        detail = read_workbook_detail(save(workbook))
+        record = detail['records'][0]
+        self.assertEqual(record['contests'], 'TESTA')
+        self.assertEqual(record['phone'], '0914018226')
+        self.assertTrue(any('theo vị trí mẫu' in note for note in detail['notes']))
+
+    def test_template_positions_are_not_guessed_without_stt_column(self):
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'Khác', header=['Họ và tên thí sinh', 'Ngày sinh', 'Lớp', 'Cuộc thi đăng ký', 'Liên lạc'], rows=[['Đào Anh Tuyết', '12/07/2015', '6A', 'TESTA', '0901234567']])
+        detail = read_workbook_detail(save(workbook))
+        self.assertNotIn('phone', detail['records'][0])
+        self.assertEqual(detail['notes'], [])
+
+    def test_metadata_stays_in_its_tab(self):
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'A', school='Trường A', rows=[pupil(1, 'Nguyễn Minh An', '001215012345')])
+        add_tab(workbook, 'B', school='Trường B', rows=[pupil(1, 'Trần Minh Bình', '002214012345')])
+        add_tab(workbook, 'C', rows=[pupil(1, 'Lê Minh Châu', '003214012345')])
+        content = save(workbook)
+        self.assertEqual(read_workbook(content, 'B')[1]['school'], 'Trường B')
+        self.assertEqual(read_workbook(content, 'A')[1]['school'], 'Trường A')
+        self.assertNotIn('school', read_workbook(content, 'C')[1])
+
+    def test_info_only_tab_still_completes_a_single_school_file(self):
+        workbook = openpyxl.Workbook()
+        info = workbook.create_sheet('Thông tin trường')
+        info.append(['Tên trường / đơn vị (*):', None, 'Trường A'])
+        add_tab(workbook, 'Đăng ký tham dự', rows=[pupil(1, 'Nguyễn Minh An', '001215012345')])
+        self.assertEqual(read_workbook(save(workbook))[1]['school'], 'Trường A')
+
+    def test_inspect_reports_unreadable_tab(self):
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'A', school='Trường A', rows=[pupil(1, 'Nguyễn Minh An', '001215012345')])
+        add_tab(workbook, 'Tổng hợp', header=['Trường', 'Số lượng'], rows=[['A', 1]])
+        add_tab(workbook, 'Trống', header=None)
+        tabs = {tab['name']: tab for tab in inspect_workbook(save(workbook))}
+        self.assertTrue(tabs['A']['ok'])
+        self.assertEqual(tabs['A']['rows'], 1)
+        self.assertEqual(tabs['A']['school'], 'Trường A')
+        self.assertFalse(tabs['Tổng hợp']['ok'])
+        self.assertIn('Không tìm thấy dòng tiêu đề', tabs['Tổng hợp']['error'])
+        self.assertFalse(tabs['Trống']['ok'])
+
+    def test_digest_ignores_other_tabs(self):
+        first, second = openpyxl.Workbook(), openpyxl.Workbook()
+        add_tab(first, 'A', school='Trường A', rows=[pupil(1, 'Nguyễn Minh An', '001215012345')])
+        add_tab(second, 'A', school='Trường A', rows=[pupil(1, 'Nguyễn Minh An', '001215012345')])
+        add_tab(second, 'B', school='Trường B', rows=[pupil(1, 'Trần Minh Bình', '002214012345')])
+        self.assertEqual(read_workbook_detail(save(first), 'A')['digest'], read_workbook_detail(save(second), 'A')['digest'])
+
+
+class SheetImportEndpointTests(TestCase):
+    URL = 'https://docs.google.com/spreadsheets/d/1rFiNnpSpGhbt_Cmu-qMGOIh_fLvdE2rebil7cZfRh3w/edit#gid=0'
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.client.force_authenticate(UserProfile.objects.create(email='sheet-import@example.test', role='EMPLOYEE', access_modules=['examination']))
+        ExamSession.objects.create(id='TESTA-2026', competition_id='TESTA', code='TESTA', name='TESTA', parent='TESTA', organizer='Test', time='2026–2027', sort_key='TESTA',
+            rounds=[{'id': 'round-1', 'name': 'Vòng 1', 'date': '2026-10-25'}])
+        ExaminationSheet.objects.create(id='sheet-TESTA', name='TESTA', session_id='TESTA-2026', url='https://docs.google.com/spreadsheets/d/test', sheet_tab='TESTA', stage='session-output', created_at=timezone.now(), updated_at=timezone.now())
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'THCS A', school='Trường A', rows=[pupil(1, 'Nguyễn Minh An', '001215012345'), pupil(2, 'Phạm Minh Đức', '001215012399')])
+        add_tab(workbook, 'THCS B', school='Trường B', rows=[pupil(1, 'Trần Minh Bình', '002214012345')])
+        add_tab(workbook, 'Ghi chú', header=['Nội dung'], rows=[['Không phải danh sách']])
+        self.content = save(workbook)
+        patcher = patch('examination.school_sheet_import.download_spreadsheet', side_effect=lambda spreadsheet_id: ('Danh sách đợt 2', self.content))
+        self.download = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def post(self, payload):
+        return self.client.post('/api/examination/import/school-sheet', payload, format='json')
+
+    def import_tab(self, tab):
+        options = {'url': self.URL, 'sheet': tab, 'academicYear': '2026-2027'}
+        preview = self.post(options | {'action': 'preview'})
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertEqual(preview.data['sheet'], tab)
+        self.assertTrue(preview.data['canCommit'], preview.data['issues'])
+        with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
+            result = self.post(options | {'action': 'commit', 'previewToken': preview.data['previewToken']})
+        self.assertEqual(result.status_code, 201, result.data)
+        return preview, result
+
+    def test_sheet_import_lists_tabs_and_imports_each_school(self):
+        listing = self.post({'action': 'tabs', 'url': self.URL})
+        self.assertEqual(listing.status_code, 200, listing.data)
+        self.assertEqual(listing.data['title'], 'Danh sách đợt 2')
+        tabs = {tab['name']: tab for tab in listing.data['tabs']}
+        self.assertEqual([tabs['THCS A']['ok'], tabs['THCS B']['ok'], tabs['Ghi chú']['ok']], [True, True, False])
+        self.assertEqual(tabs['THCS A']['school'], 'Trường A')
+        preview_a, result_a = self.import_tab('THCS A')
+        self.assertEqual(preview_a.data['partner']['school'], 'Trường A')
+        self.assertEqual(result_a.data['summary']['newCandidates'], 2)
+        # The first school changed the candidate list; the second is checked again and still imports.
+        preview_b, _ = self.import_tab('THCS B')
+        self.assertEqual(preview_b.data['partner']['school'], 'Trường B')
+        self.assertEqual(sorted(p['school'] for p in partner_rows()), ['Trường A', 'Trường B'])
+        self.assertEqual(SchoolRegistration.objects.count(), 2)
+
+    def test_commit_is_rejected_when_the_tab_changed_after_preview(self):
+        options = {'url': self.URL, 'sheet': 'THCS B', 'academicYear': '2026-2027'}
+        preview = self.post(options | {'action': 'preview'})
+        workbook = openpyxl.load_workbook(io.BytesIO(self.content))
+        workbook['THCS B'].append(pupil(2, 'Hoàng Minh Em', '002214012399'))
+        self.content = save(workbook)
+        result = self.post(options | {'action': 'commit', 'previewToken': preview.data['previewToken']})
+        self.assertEqual(result.status_code, 409, result.data)
+
+    def test_invalid_link_is_rejected(self):
+        response = self.post({'action': 'tabs', 'url': 'không phải link'})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('link', response.data['error'].lower())

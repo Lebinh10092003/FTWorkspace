@@ -36,7 +36,11 @@
 Commit `6985864` từng chuyển sang "duyệt tay + banner + quét mỗi phút" và **đã bị hoàn tác** ở `65f23b6`. Đừng làm lại.
 
 ## Nhập Excel đăng ký của trường
-- Trang Khảo thí → Nhập dữ liệu **chỉ có một luồng**: "Nhập Excel đăng ký của trường" (`SchoolImportDialog.tsx`, `school_import.py`). Thí sinh cá nhân đi qua Form, không nhập tay. Đừng thêm lại nút nhập CSV hoặc Google Sheet chung.
+- Trang Khảo thí → Nhập dữ liệu **chỉ có một luồng**: nhập danh sách đăng ký của trường, với hai nguồn dùng chung bộ đọc (`school_import.py`) và giao diện (`SchoolImportPanel.tsx`):
+  - file Excel của một trường (`SchoolImportDialog.tsx`);
+  - Google Sheet gom nhiều trường, mỗi tab một trường (`SheetSchoolImportDialog.tsx`, `school_sheet_import.py`, chốt 30/11/2026). Đây là nhập một lần Sheet → Web: không đồng bộ, không quét, không ghi ngược lên Sheet. Mỗi tab đọc riêng (thông tin trường của tab này không dùng cho tab khác), mỗi trường nhập độc lập; trường lỗi không chặn trường khác.
+  Thí sinh cá nhân đi qua Form, không nhập tay. Đừng thêm lại nút nhập CSV hoặc nhập Sheet khảo thí chung.
+- Cột của danh sách trường đọc theo từ khóa tiêu đề; cột không nhận ra mà dòng tiêu đề có "STT" ở cột A thì đọc theo vị trí mẫu Phụ lục IV (A STT · B Họ tên · C Ngày sinh · D CCCD · E Lớp · F Cuộc thi · G Lệ phí · H Phụ huynh · I Điện thoại · J Email · K Ghi chú) và báo lưu ý. Tab không đọc được thì nêu lý do.
 - **Lỗi của một dòng chỉ bỏ qua dòng đó**, các học sinh khác vẫn nhập. Chỉ lỗi chung của cả file (thiếu tên trường, nhóm trường đã được kế toán xử lý) mới chặn.
 - Cột "Cuộc thi đăng ký" nhận nhiều mã: `FIMO & FIEO & SIAIO`, `A, B và C`, `A - B`, `A | B`, `A + B / C`.
 - Lệ phí chung của dòng nhiều cuộc thi được chia theo giá từng cuộc thi, học từ các dòng chỉ đăng ký một cuộc thi trong cùng file. Không có thông tin giá thì chia đều nếu chia hết; không chia được thì bỏ qua riêng dòng đó.

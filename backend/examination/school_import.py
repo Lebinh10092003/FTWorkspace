@@ -12,6 +12,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 import openpyxl
+from openpyxl.utils import get_column_letter
 from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
@@ -209,7 +210,94 @@ def split_fee(total, contests, known_fees):
     return None
 
 
-def read_workbook(content, sheet_name=''):
+# Phụ lục IV column positions. A school may rename a header but rarely moves
+# a column, so a header that keeps "STT" in column A falls back to these.
+TEMPLATE_COLUMNS = {'name': 1, 'dob': 2, 'cccd': 3, 'className': 4, 'contests': 5, 'amount': 6, 'parent': 7, 'phone': 8, 'email': 9, 'generalNote': 10}
+COLUMN_LABELS = {'name': 'Họ tên', 'dob': 'Ngày sinh', 'cccd': 'CCCD/Hộ chiếu', 'className': 'Lớp', 'contests': 'Cuộc thi', 'amount': 'Lệ phí', 'parent': 'Phụ huynh', 'phone': 'Điện thoại', 'email': 'Email', 'generalNote': 'Ghi chú'}
+REQUIRED_COLUMNS = ('name', 'dob', 'className', 'contests')
+HEADER_SCAN_ROWS = 60
+MAX_TAB_RECORDS = 1000
+
+
+def header_mapping(row):
+    """Return (mapping, notes) when ``row`` is the pupil table header, else (None, missing)."""
+    cells = [cell_text(value) for value in row]
+    mapping = resolve_column_indices(cells, include_defaults=False)
+    for index, value in enumerate(cells):
+        label = norm(value)
+        # The school template uses "Cuộc thi đăng ký" or just "Cuộc thi (*)", absent in old Sheet aliases.
+        if label.startswith('cuoc thi') or 'cuoc thi dang ky' in label or label.startswith('ma ky to chuc') or label.startswith('ky to chuc'):
+            mapping['contests'] = index
+            break
+    found = [field for field in REQUIRED_COLUMNS if field in mapping]
+    notes = []
+    if cells and norm(cells[0]) == 'stt' and len(found) >= 2:
+        used = set(mapping.values())
+        for field, index in TEMPLATE_COLUMNS.items():
+            if field in mapping or index in used or index >= len(cells):
+                continue
+            mapping[field] = index
+            used.add(index)
+            title = re.sub(r'\s+', ' ', cells[index]) or 'không có tiêu đề'
+            notes.append(f'Cột {get_column_letter(index + 1)} ("{title}") được đọc là {COLUMN_LABELS[field]} theo vị trí mẫu. Kiểm tra lại nếu trường đã đổi thứ tự cột.')
+    missing = [field for field in REQUIRED_COLUMNS if field not in mapping]
+    if missing:
+        return None, missing if len(found) >= 2 else []
+    return mapping, notes
+
+
+def _tab_records(grid, header, mapping):
+    records = []
+    for row_number, values in enumerate(grid[header + 1:], header + 2):
+        raw = {field: cell_text(values[index]) if index < len(values) else '' for field, index in mapping.items()}
+        if not raw.get('name'):
+            # A partially filled numbered row is an error, rather than silently dropped.
+            if str(raw.get('stt') or '').isdigit() and any(raw.get(k) for k in ('dob', 'cccd', 'className', 'contests', 'phone', 'email')):
+                records.append(raw | {'row': row_number})
+            continue
+        if norm(raw['name']).startswith(('tong cong', 'tong so', 'ghi chu', 'xac nhan', 'dai dien')):
+            continue
+        if not raw.get('contests') and not raw.get('dob') and not str(raw.get('stt') or '').isdigit():
+            continue
+        records.append(raw | {'row': row_number})
+    return records
+
+
+def _scan_tab(sheet):
+    """Read one tab on its own: its school block, its pupil table, or why it cannot be read."""
+    # Google Sheets exports omit the dimension record (max_row is None in
+    # read-only mode), so count while reading instead.
+    grid = list(itertools.islice(sheet.values, 10001))
+    tab = {'name': sheet.title, 'grid': grid, 'metadata': {}, 'header': None, 'mapping': None, 'notes': [], 'records': [], 'error': ''}
+    if len(grid) > 10000 or any(len(row) > 200 for row in grid):
+        tab['error'] = 'Tab quá lớn (tối đa 10.000 dòng và 200 cột).'
+        return tab
+    if not any(cell_text(value) for row in grid for value in row):
+        tab['error'] = 'Tab trống.'
+        return tab
+    partial = None
+    for index, row in enumerate(grid[:HEADER_SCAN_ROWS]):
+        mapping, extra = header_mapping(row)
+        if mapping:
+            tab.update(header=index, mapping=mapping, notes=extra)
+            break
+        if extra and not partial:
+            partial = (index + 1, extra)
+        read_school_metadata(row, tab['metadata'])
+    if tab['header'] is None:
+        tab['error'] = f'Không tìm thấy dòng tiêu đề bảng (Họ tên, Ngày sinh, Lớp, Cuộc thi) trong {HEADER_SCAN_ROWS} dòng đầu.'
+        if partial:
+            tab['error'] += f' Dòng {partial[0]} thiếu cột: {", ".join(COLUMN_LABELS[field] for field in partial[1])}.'
+        return tab
+    tab['records'] = _tab_records(grid, tab['header'], tab['mapping'])
+    if not tab['records']:
+        tab['error'] = 'Bảng chưa có học sinh nào.'
+    elif len(tab['records']) > MAX_TAB_RECORDS:
+        tab['error'] = f'Quá {MAX_TAB_RECORDS} học sinh trong một tab.'
+    return tab
+
+
+def _scan_workbook(content):
     if len(content) > 10 * 1024 * 1024:
         raise ValueError('File Excel tối đa 10 MB.')
     try:
@@ -220,53 +308,52 @@ def read_workbook(content, sheet_name=''):
     except (zipfile.BadZipFile, OSError, KeyError) as exc:
         raise ValueError('Không đọc được file .xlsx.') from exc
     try:
-        tables = []
-        metadata = {}
-        for sheet in workbook:
-            # Google Sheets exports omit the dimension record (max_row is None
-            # in read-only mode), so count while reading instead.
-            grid = list(itertools.islice(sheet.values, 10001))
-            if len(grid) > 10000 or any(len(row) > 200 for row in grid):
-                raise ValueError('Mỗi tab tối đa 10.000 dòng và 200 cột.')
-            for row in grid[:40]:
-                mapping = resolve_column_indices([cell_text(v) for v in row], include_defaults=False)
-                is_table_header = {'name', 'dob', 'className'}.issubset(mapping)
-                if not is_table_header:
-                    read_school_metadata(row, metadata)
-                if is_table_header:
-                    # The school template uses "Cuộc thi đăng ký", absent in old Sheet aliases.
-                    for index, value in enumerate(row):
-                        label = norm(value)
-                        if 'cuoc thi dang ky' in label or label.startswith('ma ky to chuc') or label.startswith('ky to chuc'):
-                            mapping['contests'] = index
-                    if 'contests' not in mapping:
-                        continue
-                    tables.append((sheet.title, grid.index(row), mapping, grid))
-                    break
-        if not tables:
-            raise ValueError('Không tìm thấy bảng có họ tên, ngày sinh, lớp và cuộc thi đăng ký.')
-        selected = next((item for item in tables if item[0] == sheet_name), None) if sheet_name else next((item for item in tables if norm(item[0]) == 'dang ky tham du'), tables[0])
-        if not selected:
-            raise ValueError('Tab được chọn không có danh sách đăng ký hợp lệ.')
-        title, header, mapping, grid = selected
-        records = []
-        for row_number, values in enumerate(grid[header + 1:], header + 2):
-            raw = {field: cell_text(values[index]) if index < len(values) else '' for field, index in mapping.items()}
-            if not raw.get('name'):
-                # A partially filled numbered row is an error, rather than silently dropped.
-                if str(raw.get('stt') or '').isdigit() and any(raw.get(k) for k in ('dob', 'cccd', 'className', 'contests', 'phone', 'email')):
-                    records.append(raw | {'row': row_number})
-                continue
-            if norm(raw['name']).startswith(('tong cong', 'tong so', 'ghi chu', 'xac nhan', 'dai dien')):
-                continue
-            if not raw.get('contests') and not raw.get('dob') and not str(raw.get('stt') or '').isdigit():
-                continue
-            records.append(raw | {'row': row_number})
-        if not records or len(records) > 1000:
-            raise ValueError('Cần từ 1 đến 1.000 dòng đăng ký trong tab đã chọn.')
-        return records, metadata, title, [item[0] for item in tables]
+        return [_scan_tab(sheet) for sheet in workbook]
     finally:
         workbook.close()
+
+
+def inspect_workbook(content):
+    """One line per tab: whether it holds a readable school list, and why not."""
+    return [{'name': tab['name'], 'ok': not tab['error'], 'error': tab['error'], 'rows': len(tab['records']),
+             'school': tab['metadata'].get('school', ''), 'notes': tab['notes']} for tab in _scan_workbook(content)]
+
+
+def read_workbook_detail(content, sheet_name=''):
+    tabs = _scan_workbook(content)
+    tables = [tab for tab in tabs if not tab['error']]
+    if sheet_name:
+        selected = next((tab for tab in tabs if tab['name'] == sheet_name), None)
+        if not selected:
+            raise ValueError(f'Không có tab "{sheet_name}" trong file.')
+        if selected['error']:
+            raise ValueError(f'Tab "{sheet_name}": {selected["error"]}')
+    else:
+        if not tables:
+            reasons = '; '.join(f'{tab["name"]}: {tab["error"]}' for tab in tabs)
+            raise ValueError(f'Không tìm thấy bảng có họ tên, ngày sinh, lớp và cuộc thi đăng ký ({reasons}).')
+        selected = next((tab for tab in tables if norm(tab['name']) == 'dang ky tham du'), tables[0])
+    metadata = dict(selected['metadata'])
+    # The school block may sit on its own tab of a single-school file. In a
+    # Sheet with one school per tab, another tab's block is another school.
+    if len([tab for tab in tabs if tab['header'] is not None]) == 1:
+        for tab in tabs:
+            if tab['header'] is None:
+                for field, value in tab['metadata'].items():
+                    metadata.setdefault(field, value)
+    rows = [[cell_text(value) for value in row] for row in selected['grid']]
+    rows = [row[:max((i + 1 for i, v in enumerate(row) if v), default=0)] for row in rows]
+    while rows and not rows[-1]:
+        rows.pop()
+    # A digest of this tab, not of the file: each export of a Google Sheet has
+    # different bytes, and edits to other schools' tabs do not concern this one.
+    digest = hashlib.sha256(json.dumps({'rows': rows, 'metadata': metadata}, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    return {'records': selected['records'], 'metadata': metadata, 'sheet': selected['name'], 'sheets': [tab['name'] for tab in tables], 'notes': selected['notes'], 'digest': digest}
+
+
+def read_workbook(content, sheet_name=''):
+    detail = read_workbook_detail(content, sheet_name)
+    return detail['records'], detail['metadata'], detail['sheet'], detail['sheets']
 
 
 def partner_rows():
@@ -309,10 +396,13 @@ def registered_contests(value, sessions):
 
 
 def _build_plan(content, options, skip_rows=frozenset()):
-    raw_rows, metadata, sheet, sheets = read_workbook(content, str(options.get('sheet') or ''))
+    detail = read_workbook_detail(content, str(options.get('sheet') or ''))
+    raw_rows, metadata, sheet, sheets = detail['records'], detail['metadata'], detail['sheet'], detail['sheets']
     issues = []
     def issue(level, message, row=None):
         issues.append({'level': level, 'message': message, 'row': row})
+    for note in detail['notes']:
+        issue('warning', note)
     partners = partner_rows()
     incoming_partner = options.get('partner') or {}
     if not isinstance(incoming_partner, dict):
@@ -513,7 +603,7 @@ def _build_plan(content, options, skip_rows=frozenset()):
             waiting += not has_room and not entry['preserveIndividual']
             entry['roomId'] = ''
         groups.append({'sessionId': session_id, 'competitionCode': session.code, 'competitionName': session.name, 'label': f'{session.code} · {session.name} · {session.time}', 'registrations': len(entries), 'newCandidates': sum(not profiles[e['profileIndex']]['candidateId'] for e in entries), 'existingCandidates': sum(bool(profiles[e['profileIndex']]['candidateId']) for e in entries), 'newRegistrations': additions, 'existingRegistrations': len(entries) - additions, 'schoolRegistrations': len(school_entries), 'preservedIndividualRegistrations': len(entries) - len(school_entries), 'amount': sum(e['amount'] or 0 for e in school_entries) if all(e['amount'] is not None for e in school_entries) else None, 'assigned': assigned, 'alreadyAssigned': already_assigned, 'waiting': waiting, 'round': first_round, 'occurrenceId': occurrence, 'billingVersion': billing.updated_at.isoformat() if billing else '', 'sessionVersion': session.updated_at.isoformat()})
-    plan = {'partner': partner, 'newPartner': new_partner, 'sheet': sheet, 'sheets': sheets, 'rows': rows, 'profiles': profiles, 'registrations': list(registrations.values()), 'routes': list(routes.values()), 'groups': groups, 'issues': issues, 'roomState': room_state, 'fileHash': hashlib.sha256(content).hexdigest(), 'candidateState': fingerprint([(c.pk, c.updated_at.isoformat()) for c in existing])}
+    plan = {'partner': partner, 'newPartner': new_partner, 'sheet': sheet, 'sheets': sheets, 'rows': rows, 'profiles': profiles, 'registrations': list(registrations.values()), 'routes': list(routes.values()), 'groups': groups, 'issues': issues, 'roomState': room_state, 'fileHash': detail['digest'], 'candidateState': fingerprint([(c.pk, c.updated_at.isoformat()) for c in existing])}
     plan['summary'] = {'rows': len(raw_rows), 'candidates': len(profiles), 'newCandidates': sum(not p['candidateId'] for p in profiles), 'existingCandidates': sum(bool(p['candidateId']) for p in profiles), 'registrations': len(registrations), 'newRegistrations': sum(g['newRegistrations'] for g in groups), 'existingRegistrations': sum(g['existingRegistrations'] for g in groups), 'sessions': len(groups)}
     plan['summary']['preservedIndividualRegistrations'] = sum(g['preservedIndividualRegistrations'] for g in groups)
     return plan
@@ -640,13 +730,26 @@ def school_import(request):
         if not isinstance(options, dict):
             raise ValueError('Tùy chọn nhập không hợp lệ.')
         content = upload.read(10 * 1024 * 1024 + 1)
+    except ValueError as exc:
+        return Response({'error': str(exc)}, status=400)
+    return run_school_import(lambda: content, options, request, upload.name)
+
+
+def run_school_import(load_content, options, request, filename):
+    """Preview or commit one school list; shared by the Excel upload and the Sheet tab import.
+
+    ``load_content`` returns the workbook bytes. It is called once per action, so
+    a source that can change (a Google Sheet) is read again for the commit.
+    """
+    try:
         action = str(options.get('action') or 'preview')
         if action not in {'preview', 'commit'}:
             raise ValueError('Thao tác nhập không hợp lệ.')
         if action == 'preview':
-            plan = build_plan(content, options)
+            plan = build_plan(load_content(), options)
             plan['previewToken'] = signing.dumps(fingerprint(plan), salt='school-import')
             return Response(plan)
+        content = load_content()
         with transaction.atomic():
             # Serialize concurrent imports and room allocation against the same source records.
             list(SystemConfig.objects.select_for_update().filter(key='examination_partners'))
@@ -664,7 +767,7 @@ def school_import(request):
                 return Response({'error': 'Dữ liệu đã thay đổi. Hãy xem trước lại để xác nhận đúng các lượt đăng ký.'}, status=409)
             if not plan['canCommit']:
                 return Response({'error': 'Cần xử lý các lỗi trong popup trước khi nhập.', 'issues': plan['issues']}, status=400)
-            result = commit_plan(plan, request, upload.name)
+            result = commit_plan(plan, request, filename() if callable(filename) else filename)
         return Response(result, status=201)
     except (ValueError, InvalidOperation, ValidationError) as exc:
         return Response({'error': str(exc)}, status=400)
