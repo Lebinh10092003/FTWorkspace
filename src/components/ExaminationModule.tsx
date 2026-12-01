@@ -2217,7 +2217,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
   const examinationNavItems = filterModuleNav(EXAMINATION_NAV, { edit: canEdit, member: !isGuest });
   const examinationNavActiveId = EXAMINATION_PAGE_TO_NAV[page] || page;
   const detailTitle = page === 'session-detail' ? `${selected?.code || ''} · ${selected ? sessionDisplayName(selected) : 'Chi tiết kỳ tổ chức'}`
-    : page === 'competition-detail' ? selectedCompetition?.name || 'Chi tiết cuộc thi'
+    : page === 'competition-detail' ? (missingCompetitionId ? 'Không tìm thấy cuộc thi' : selectedCompetition?.name || 'Chi tiết cuộc thi')
     : page === 'candidate-detail' ? student.name || student.code || 'Hồ sơ thí sinh'
     : page === 'teacher-detail' ? selectedTeacher.name || 'Thông tin giáo viên'
     : page === 'paper-create' ? 'Tạo đề mới'
