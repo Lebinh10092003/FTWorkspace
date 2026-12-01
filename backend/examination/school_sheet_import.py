@@ -7,7 +7,7 @@ tab goes through the same reader and plan as an uploaded school Excel file.
 """
 import re
 
-from django.core.cache import cache
+from django.core.cache import caches
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from rest_framework.decorators import api_view, parser_classes, permission_classes
@@ -66,8 +66,15 @@ def _cache_key(request, spreadsheet_id):
     return f'school-sheet:{getattr(request.user, "pk", "")}:{spreadsheet_id}'
 
 
+def sheet_cache():
+    # On disk, so every server process reuses the same export: each re-check
+    # of a frame (choosing a profile, a year…) must not download the Sheet again.
+    return caches['school_sheet']
+
+
 def load_spreadsheet(request, spreadsheet_id, fresh=False):
     """Read the Sheet once per preview session; the commit always reads it again."""
+    cache = sheet_cache()
     key = _cache_key(request, spreadsheet_id)
     cached = None if fresh else cache.get(key)
     if cached:

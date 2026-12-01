@@ -26,9 +26,9 @@ from authentication.models import SystemConfig
 from authentication.permissions import IsAuthenticated
 from .models import Candidate, CandidateParticipation, ExamRoom, ExamSession, ExaminationBillingRecord, RoundResult, SchoolRegistration
 from .registration_batch import add_batch, batch_days
-from .registration_window import session_rounds
+from .registration_window import clean_fee, session_rounds
 from .sheet_publication import session_academic_year
-from .sync import candidate_match_assessment, format_identity, format_phone, format_person_name, merge_contest_codes, next_code, parse_dob, resolve_column_indices, sync_session_candidate_totals, valid_candidate_name
+from .sync import candidate_match_assessment, format_identity, format_phone, format_person_name, normalise_str, normalized_email, normalized_identity, normalized_phone, merge_contest_codes, next_code, parse_dob, resolve_column_indices, sync_session_candidate_totals, valid_candidate_name
 
 
 def norm(value):
@@ -155,13 +155,39 @@ def has_individual_accounting(participation):
     )
 
 
+def billing_processed(billing):
+    """Accounting has acted on this bill: transfer or invoice handled, or proof attached."""
+    return bool(billing and (billing.transfer_status != 'pending' or billing.invoice_status != 'pending'
+                             or billing.invoice_number or billing.proofs.exists()))
+
+
+def latest_school_group(partner_id, session):
+    return SchoolRegistration.objects.filter(partner_id=partner_id, session=session).order_by('-sequence').first()
+
+
+def open_school_group(partner, session):
+    """The school's reconciliation request that new registrations join.
+
+    The latest request while accounting has not processed its bill (its total
+    grows); otherwise a new request with its own bill (chốt 01/12/2026).
+    """
+    latest = latest_school_group(partner['id'], session)
+    if latest and not billing_processed(ExaminationBillingRecord.objects.filter(school_registration=latest).first()):
+        return latest
+    return SchoolRegistration.objects.create(partner_id=partner['id'], session=session, sequence=(latest.sequence + 1) if latest else 1,
+                                             school=partner['school'], contact=partner)
+
+
+def school_student_count(partner_id, session_id):
+    return CandidateParticipation.objects.filter(session_id=session_id, school_registration__partner_id=partner_id).count()
+
+
 def attach_to_school(participation, partner, fee=None):
     """Put a registration into the school's billing group (manual entry, or a
     pupil the school file could not import). Returns the group, or None when
     the registration already carries its own payment and must stay individual."""
-    group, _ = SchoolRegistration.objects.get_or_create(
-        partner_id=partner['id'], session=participation.session,
-        defaults={'school': partner['school'], 'contact': partner})
+    current = participation.school_registration if participation.school_registration_id else None
+    group = current if current and current.partner_id == partner['id'] else open_school_group(partner, participation.session)
     if participation.school_registration_id == group.pk:
         if fee is not None:
             data = dict(participation.registration_data or {}) | {'schoolFee': fee}
@@ -385,6 +411,18 @@ def school_match(existing, incoming):
     return assessment
 
 
+def match_keys(record):
+    """Keys under which two records can match at all: same CCCD, email, phone or name.
+
+    ``candidate_match_assessment`` never matches records sharing none of them,
+    so comparing a row only with the profiles under its keys gives the same
+    result as comparing it with every profile, without the wait.
+    """
+    keys = (('identity', normalized_identity(format_identity(record.get('identity')))), ('email', normalized_email(record.get('email'))),
+            ('phone', normalized_phone(format_phone(record.get('phone')))), ('name', normalise_str(record.get('name'))))
+    return [key for key in keys if key[1]]
+
+
 def registered_contests(value, sessions):
     """Expand combined codes while preserving an exact session name or ID."""
     value = cell_text(value)
@@ -448,6 +486,11 @@ def _build_plan(content, options, skip_rows=frozenset()):
     if not isinstance(session_mapping, dict) or not isinstance(confirmations, dict):
         raise ValueError('Ánh xạ kỳ tổ chức hoặc hồ sơ không hợp lệ.')
     existing = list(Candidate.objects.all().order_by('id'))
+    position = {candidate.pk: index for index, candidate in enumerate(existing)}
+    candidate_index = {}
+    for candidate in existing:
+        for key in match_keys(candidate.__dict__):
+            candidate_index.setdefault(key, []).append(candidate)
     profiles, rows, registrations, routes = [], [], {}, {}
     missing_fee_rows = []
     # Fees per contest learnt from single-contest rows of this same file; they
@@ -458,9 +501,10 @@ def _build_plan(content, options, skip_rows=frozenset()):
         single = registered_contests(raw.get('contests', ''), sessions)
         if len(single) == 1 and raw.get('amount'):
             try:
-                known_fees.setdefault(norm(single[0]), Counter())[parse_fee(raw['amount'])] += 1
+                fee = parse_fee(raw['amount'])
             except InvalidOperation:
-                pass
+                continue
+            known_fees.setdefault(norm(single[0]), Counter())[fee] += 1
     known_fees = {contest: counts.most_common(1)[0][0] for contest, counts in known_fees.items()}
     for raw in raw_rows:
         row = raw['row']
@@ -504,7 +548,8 @@ def _build_plan(content, options, skip_rows=frozenset()):
             if len(profile.get(field, '')) > limit:
                 issue('error', f'Trường {field} vượt quá {limit} ký tự.', row)
         matches = []
-        for candidate in existing:
+        pool = {c.pk: c for key in match_keys(profile) for c in candidate_index.get(key, [])}
+        for candidate in sorted(pool.values(), key=lambda c: position[c.pk]):
             assessment = school_match(candidate.__dict__, profile)
             if assessment:
                 matches.append((candidate, assessment))
@@ -540,20 +585,18 @@ def _build_plan(content, options, skip_rows=frozenset()):
         contests = registered_contests(raw.get('contests', ''), sessions)
         if not contests:
             issue('error', 'Thiếu cuộc thi đăng ký.', row)
+        # The fee is the session's published fee (chốt 01/12/2026). The file's
+        # column is only a fallback for a session without one; a broken cell
+        # (#REF!, text, empty) never drops the pupil.
         amount = None
         if raw.get('amount'):
             try:
                 amount = parse_fee(raw['amount'])
             except InvalidOperation:
-                issue('error', 'Lệ phí cần là số tiền, ví dụ 250.000.', row)
-        else:
-            missing_fee_rows.append(row)
-        contest_fees = {contest: amount for contest in contests}
+                amount = None
+        file_fees = {contest: amount for contest in contests}
         if len(contests) > 1 and amount is not None:
-            contest_fees = split_fee(amount, contests, known_fees)
-            if contest_fees is None:
-                issue('error', 'Lệ phí chung của dòng nhiều cuộc thi không chia được theo giá từng cuộc thi. Tách thành từng dòng với lệ phí riêng.', row)
-                contest_fees = {contest: None for contest in contests}
+            file_fees = split_fee(amount, contests, known_fees) or {contest: None for contest in contests}
         for contest in contests or ['']:
             possible = [s for s in sessions if norm(contest) in {norm(s.pk), norm(s.code), norm(s.name)} or norm(contest).startswith(norm(s.code) + ' ')] if contest else []
             if year:
@@ -568,7 +611,8 @@ def _build_plan(content, options, skip_rows=frozenset()):
                 else:
                     issue('error', 'Không xác định được duy nhất kỳ tổ chức. Chọn kỳ cho ' + (contest or 'dòng này') + '.', row)
             routes[contest] = {'contest': contest, 'sessionId': target.pk if target else '', 'options': [{'id': s.pk, 'label': f'{s.code} · {s.name} · {s.time}'} for s in possible]}
-            entry = {'row': row, 'name': profile['name'], 'contest': contest, 'profileIndex': profile_index, 'sessionId': target.pk if target else '', 'amount': contest_fees.get(contest, amount), 'note': raw.get('generalNote') or raw.get('note', ''), 'subject': raw.get('subject', ''), 'category': raw.get('category', ''), 'examLanguage': raw.get('examLanguage', ''), 'needsDecision': needs_decision, 'resolvedCode': resolved_code, 'matches': [{'code': c.code, 'name': c.name, 'birthDate': c.birth_date, 'school': c.school, 'reason': a['reason']} for c, a in matches]}
+            system_fee = clean_fee((session_rounds(target) or [{}])[0].get('fee')) if target else None
+            entry = {'row': row, 'name': profile['name'], 'contest': contest, 'profileIndex': profile_index, 'sessionId': target.pk if target else '', 'amount': system_fee if system_fee is not None else file_fees.get(contest), 'note': raw.get('generalNote') or raw.get('note', ''), 'subject': raw.get('subject', ''), 'category': raw.get('category', ''), 'examLanguage': raw.get('examLanguage', ''), 'needsDecision': needs_decision, 'resolvedCode': resolved_code, 'matches': [{'code': c.code, 'name': c.name, 'birthDate': c.birth_date, 'school': c.school, 'reason': a['reason']} for c, a in matches]}
             rows.append(entry)
             if target:
                 key = f'{profile_index}:{target.pk}'
@@ -583,6 +627,7 @@ def _build_plan(content, options, skip_rows=frozenset()):
                     entry['participationVersion'] = participation.updated_at.isoformat() if participation else ''
                     individual = bool(participation and not participation.school_registration_id)
                     entry['preserveIndividual'] = individual and has_individual_accounting(participation)
+                    entry['inSchoolGroup'] = bool(participation and participation.school_registration_id and participation.school_registration.partner_id == partner.get('id'))
                     if participation:
                         if entry['preserveIndividual']:
                             issue('warning', 'Giữ nguyên lượt đăng ký cá nhân và dữ liệu thanh toán đã có; không tính lại vào khoản thu của trường.', row)
@@ -591,11 +636,14 @@ def _build_plan(content, options, skip_rows=frozenset()):
                         if participation.school_registration_id and participation.school_registration.partner_id != partner.get('id'):
                             issue('error', 'Lượt đăng ký đã thuộc nhóm đối soát của trường khác.', row)
                         prior_fee = (participation.registration_data or {}).get('schoolFee')
-                        if participation.school_registration_id and prior_fee != entry['amount']:
-                            issue('error', 'Lệ phí khác lượt đăng ký đã nhập. Sửa ở đối soát trước khi nhập lại.', row)
+                        if participation.school_registration_id and prior_fee is not None:
+                            # Imported before: already registered, keep its fee as billed.
+                            entry['amount'] = prior_fee
                     registrations[key] = entry
+                    if entry['amount'] is None:
+                        missing_fee_rows.append(row)
     if missing_fee_rows:
-        issue('warning', f'{len(missing_fee_rows)} dòng chưa có lệ phí trong file. Kế toán cần nhập số tiền phải thu.')
+        issue('warning', f'{len(missing_fee_rows)} lượt chưa có lệ phí: kỳ chưa công bố lệ phí và ô lệ phí trong file trống hoặc lỗi. Kế toán nhập số tiền phải thu sau.')
     groups = []
     room_state = []
     batch_sessions = []
@@ -603,11 +651,13 @@ def _build_plan(content, options, skip_rows=frozenset()):
         session = next(s for s in sessions if s.pk == session_id)
         entries = [entry for entry in registrations.values() if entry['sessionId'] == session_id]
         school_entries = [entry for entry in entries if not entry['preserveIndividual']]
-        group = SchoolRegistration.objects.filter(partner_id=partner.get('id', ''), session=session).first()
+        group = latest_school_group(partner.get('id', ''), session) if partner.get('id') else None
         billing = ExaminationBillingRecord.objects.filter(school_registration=group).first() if group else None
         additions = sum(not e['participationVersion'] for e in entries)
-        if billing and additions and (billing.transfer_status != 'pending' or billing.invoice_status != 'pending' or billing.seen_by_accountant):
-            issue('error', f'{session.code}: nhóm trường đã được kế toán xử lý. Cần xử lý khoản bổ sung trước khi nhập thêm.')
+        joining = [e for e in entries if not e['preserveIndividual'] and not e.get('inSchoolGroup')]
+        new_request = bool(joining) and billing_processed(billing)
+        if new_request:
+            issue('warning', f'{session.code}: kế toán đã xử lý yêu cầu đối soát trước của trường; {len(joining)} lượt mới tạo một yêu cầu đối soát mới.')
         first_round = next((r for r in session.rounds if isinstance(r, dict) and r.get('name')), {})
         slots = [s for s in first_round.get('slots', []) if isinstance(s, dict)]
         occurrence = str(slots[0].get('id') or '') if len(slots) == 1 else ''
@@ -632,7 +682,7 @@ def _build_plan(content, options, skip_rows=frozenset()):
                 issue('warning', f'{session.code} chỉ có {len(days)} đợt; các lượt {session.code} chờ Khảo thí xếp đợt.')
         elif batch:
             issue('warning', f'{session.code} không tổ chức nhiều đợt; không xếp đợt.')
-        groups.append({'batch': batch_info, 'sessionId': session_id, 'competitionCode': session.code, 'competitionName': session.name, 'label': f'{session.code} · {session.name} · {session.time}', 'registrations': len(entries), 'newCandidates': sum(not profiles[e['profileIndex']]['candidateId'] for e in entries), 'existingCandidates': sum(bool(profiles[e['profileIndex']]['candidateId']) for e in entries), 'newRegistrations': additions, 'existingRegistrations': len(entries) - additions, 'schoolRegistrations': len(school_entries), 'preservedIndividualRegistrations': len(entries) - len(school_entries), 'amount': sum(e['amount'] or 0 for e in school_entries) if all(e['amount'] is not None for e in school_entries) else None, 'assigned': assigned, 'alreadyAssigned': already_assigned, 'waiting': waiting, 'round': first_round, 'occurrenceId': occurrence, 'billingVersion': billing.updated_at.isoformat() if billing else '', 'sessionVersion': session.updated_at.isoformat()})
+        groups.append({'batch': batch_info, 'joining': len(joining), 'newRequest': new_request, 'sessionId': session_id, 'competitionCode': session.code, 'competitionName': session.name, 'label': f'{session.code} · {session.name} · {session.time}', 'registrations': len(entries), 'newCandidates': sum(not profiles[e['profileIndex']]['candidateId'] for e in entries), 'existingCandidates': sum(bool(profiles[e['profileIndex']]['candidateId']) for e in entries), 'newRegistrations': additions, 'existingRegistrations': len(entries) - additions, 'schoolRegistrations': len(school_entries), 'preservedIndividualRegistrations': len(entries) - len(school_entries), 'amount': sum(e['amount'] or 0 for e in school_entries) if all(e['amount'] is not None for e in school_entries) else None, 'assigned': assigned, 'alreadyAssigned': already_assigned, 'waiting': waiting, 'round': first_round, 'occurrenceId': occurrence, 'billingVersion': billing.updated_at.isoformat() if billing else '', 'sessionVersion': session.updated_at.isoformat()})
     plan = {'partner': partner, 'newPartner': new_partner, 'sheet': sheet, 'sheets': sheets, 'rows': rows, 'profiles': profiles, 'registrations': list(registrations.values()), 'routes': list(routes.values()), 'groups': groups, 'issues': issues, 'roomState': room_state, 'fileHash': detail['digest'], 'candidateState': fingerprint([(c.pk, c.updated_at.isoformat()) for c in existing])}
     plan['summary'] = {'rows': len(raw_rows), 'candidates': len(profiles), 'newCandidates': sum(not p['candidateId'] for p in profiles), 'existingCandidates': sum(bool(p['candidateId']) for p in profiles), 'registrations': len(registrations), 'newRegistrations': sum(g['newRegistrations'] for g in groups), 'existingRegistrations': sum(g['existingRegistrations'] for g in groups), 'sessions': len(groups)}
     plan['summary']['preservedIndividualRegistrations'] = sum(g['preservedIndividualRegistrations'] for g in groups)
@@ -678,10 +728,8 @@ def commit_plan(plan, request, filename):
         append_audit('partner-' + partner['id'], 'Tạo đối tác từ file đăng ký trường: ' + partner['school'], request)
     group_map = {}
     for item in plan['groups']:
-        if not item['schoolRegistrations']:
-            continue
-        group, _ = SchoolRegistration.objects.get_or_create(partner_id=partner['id'], session_id=item['sessionId'], defaults={'school': partner['school'], 'contact': partner})
-        group_map[item['sessionId']] = group
+        if item.get('joining'):
+            group_map[item['sessionId']] = open_school_group(partner, ExamSession.objects.get(pk=item['sessionId']))
     codes = set(Candidate.objects.values_list('code', flat=True))
     candidates = []
     for item in plan['profiles']:
@@ -708,7 +756,8 @@ def commit_plan(plan, request, filename):
         candidate.session_ids = list(dict.fromkeys([*(candidate.session_ids or []), session.pk]))
         candidate.contests = merge_contest_codes(candidate.contests, session.code)
         candidate.save()
-        if entry['preserveIndividual']:
+        if entry['preserveIndividual'] or entry.get('inSchoolGroup'):
+            # Imported before into this school's request: it stays there as billed.
             continue
         group = group_map[entry['sessionId']]
         participation = CandidateParticipation.objects.filter(candidate=candidate, session=session).first()
@@ -744,8 +793,10 @@ def commit_plan(plan, request, filename):
     for session_id, group in group_map.items():
         fees = [(p.registration_data or {}).get('schoolFee') for p in group.participations.all()]
         billing, created = ExaminationBillingRecord.objects.get_or_create(school_registration=group)
-        if created or next(g for g in plan['groups'] if g['sessionId'] == session_id)['newRegistrations']:
-            billing.amount = sum(fees) if all(fee is not None for fee in fees) else None
+        amount = sum(fees) if fees and all(fee is not None for fee in fees) else None
+        if created or billing.amount != amount:
+            # An open request: its total follows its pupils until accounting acts.
+            billing.amount = amount
             billing.seen_by_accountant = False
             billing.save()
             from authentication.notifications import notify_workspace
@@ -756,7 +807,7 @@ def commit_plan(plan, request, filename):
             ))
         partner['contests'] = list(dict.fromkeys([*partner.get('contests', []), group.session.code]))
         counts = [c for c in partner.get('studentCounts', []) if c.get('session') != session_id]
-        partner['studentCounts'] = [*counts, {'session': session_id, 'count': group.participations.count()}]
+        partner['studentCounts'] = [*counts, {'session': session_id, 'count': school_student_count(partner['id'], session_id)}]
     for report in plan['groups']:
         append_audit('session-' + report['sessionId'], f'Báo cáo nhập Excel {filename} · trường {partner["school"]}: {report["registrations"]} học sinh đăng ký {report["competitionCode"]}; {report["newCandidates"]} hồ sơ mới, {report["existingCandidates"]} hồ sơ đã có; {report["newRegistrations"]} lượt đăng ký bổ sung, {report["existingRegistrations"]} lượt đã thuộc kỳ. Giữ nguyên {report["preservedIndividualRegistrations"]} lượt cá nhân; {report["schoolRegistrations"]} lượt đối soát theo trường. Phân phòng: {report["assigned"]} bổ sung, {report["alreadyAssigned"]} đã phân, {report["waiting"]} chờ.' + (f' Xếp đợt {report["batch"]["number"]} ({date.fromisoformat(report["batch"]["date"]):%d/%m/%Y}): {report["batchAdded"]} lượt mới, {report["registrations"] - report["batchAdded"]} lượt đã có đợt này.' if report.get('batch') else ''), request, system=True)
     config, _ = SystemConfig.objects.get_or_create(key=PARTNER_CONFIG_KEY)

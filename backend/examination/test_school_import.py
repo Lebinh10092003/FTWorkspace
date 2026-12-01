@@ -142,15 +142,14 @@ class SchoolImportTests(TestCase):
         self.assertTrue(preview.data['canCommit'], preview.data['issues'])
         self.assertEqual({group['amount'] for group in preview.data['groups']}, {250000})
 
+        # A fee that cannot be split never drops the pupil (chốt 01/12/2026):
+        # the registrations import and accounting enters the amount.
         row[6] = 250001
-        content = self.workbook([row])
-        preview = self.preview(content)
-        self.assertFalse(preview.data['canCommit'])
-        self.assertTrue(any('phí chung' in issue['message'] for issue in preview.data['issues']))
-        response = self.post(content, self.options | {'action': 'commit', 'previewToken': preview.data['previewToken']})
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(Candidate.objects.count(), 0)
-        self.assertEqual(ExaminationBillingRecord.objects.count(), 0)
+        preview = self.preview(self.workbook([row]))
+        self.assertTrue(preview.data['canCommit'], preview.data['issues'])
+        self.assertEqual(preview.data['skippedRows'], [])
+        self.assertEqual({group['amount'] for group in preview.data['groups']}, {None})
+        self.assertTrue(any('chưa có lệ phí' in issue['message'] for issue in preview.data['issues']))
 
     def appendix_workbook(self, rows):
         workbook = openpyxl.Workbook()
@@ -291,7 +290,7 @@ class SchoolImportTests(TestCase):
 
         warnings = [i for i in preview.data['issues'] if i['level'] == 'warning' and 'lệ phí' in i['message']]
         self.assertEqual(len(warnings), 1)
-        self.assertIn('2 dòng', warnings[0]['message'])
+        self.assertIn('2 lượt', warnings[0]['message'])
         self.assertEqual({i['row'] for i in preview.data['issues'] if i['level'] == 'warning' and i['row']}, {2, 3})
         self.assertTrue(preview.data['canCommit'], preview.data['issues'])
         result = self.commit(self.workbook(rows, school_headers=True), {'partner': {'school': 'Trường A'}, 'academicYear': '2026-2027'})
@@ -550,8 +549,16 @@ class SchoolImportTests(TestCase):
         billing = ExaminationBillingRecord.objects.get(school_registration__session=self.sessions['TESTA'])
         billing.transfer_status = 'confirmed'
         billing.save()
+        settled = billing.amount
         rows = self.rows + [[4, 'Lê Minh Chi', '10/02/2014', '003214012345', 'Lớp 7', 'TESTA', 250000, 'Lê Văn A', '0907654322', 'parent3@example.test', '']]
-        self.assertFalse(self.preview(self.workbook(rows)).data['canCommit'])
+        # The paid bill never grows; the new pupil gets a reconciliation
+        # request of its own (chốt 01/12/2026).
+        self.commit(self.workbook(rows))
+        billing.refresh_from_db()
+        self.assertEqual(billing.amount, settled)
+        extra = ExaminationBillingRecord.objects.get(school_registration__session=self.sessions['TESTA'], school_registration__sequence=2)
+        self.assertEqual(extra.amount, 250000)
+        self.assertEqual(list(extra.school_registration.participations.values_list('candidate__name', flat=True)), ['Lê Minh Chi'])
 
     def test_registration_never_assigns_rooms_or_fills_exam_schedule(self):
         # An earlier group's room (here a past round with a fixed slot) must not

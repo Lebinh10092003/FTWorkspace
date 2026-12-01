@@ -1,6 +1,7 @@
 """Django settings for the FT Workspace API."""
 
 import os
+import tempfile
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -98,6 +99,18 @@ STORAGES = {
 }
 MEDIA_URL = "/uploads/"
 MEDIA_ROOT = PROJECT_ROOT / "uploads"
+
+# Google Sheet exports read by the school-list import, shared by every server
+# process for the 30 minutes an operator spends checking the schools.
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "school_sheet": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.getenv("SCHOOL_SHEET_CACHE_DIR", os.path.join(tempfile.gettempdir(), "ft-school-sheet-cache")),
+        "TIMEOUT": 30 * 60,
+        "OPTIONS": {"MAX_ENTRIES": 200},
+    },
+}
 # Keep under nginx's 12 MB request cap. Email-builder uploads are optimised in
 # the browser first; this remains a server-side guard for every caller.
 MAX_UPLOAD_SIZE = int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024)))

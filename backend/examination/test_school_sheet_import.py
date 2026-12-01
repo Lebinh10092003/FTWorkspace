@@ -2,8 +2,8 @@ import io
 from unittest.mock import patch
 
 import openpyxl
-from django.core.cache import cache
-from django.test import TestCase
+from django.core.cache import caches
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -103,11 +103,12 @@ class WorkbookReadingTests(TestCase):
         self.assertEqual(read_workbook_detail(save(first), 'A')['digest'], read_workbook_detail(save(second), 'A')['digest'])
 
 
+@override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}, 'school_sheet': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'school-sheet-tests'}})
 class SheetImportEndpointTests(TestCase):
     URL = 'https://docs.google.com/spreadsheets/d/1rFiNnpSpGhbt_Cmu-qMGOIh_fLvdE2rebil7cZfRh3w/edit#gid=0'
 
     def setUp(self):
-        cache.clear()
+        caches['school_sheet'].clear()
         self.client = APIClient()
         self.client.force_authenticate(UserProfile.objects.create(email='sheet-import@example.test', role='EMPLOYEE', access_modules=['examination']))
         ExamSession.objects.create(id='TESTA-2026', competition_id='TESTA', code='TESTA', name='TESTA', parent='TESTA', organizer='Test', time='2026–2027', sort_key='TESTA',
@@ -191,11 +192,12 @@ class SheetImportEndpointTests(TestCase):
         self.assertIn('link', response.data['error'].lower())
 
 
+@override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}, 'school_sheet': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'school-sheet-tests'}})
 class SchoolImportSessionAndBatchTests(TestCase):
     """Danh sách trường cho kỳ nhiều đợt: chọn kỳ theo năm học, chọn đợt cho cả danh sách."""
 
     def setUp(self):
-        cache.clear()
+        caches['school_sheet'].clear()
         self.client = APIClient()
         self.client.force_authenticate(UserProfile.objects.create(email='batch-import@example.test', role='EMPLOYEE', access_modules=['examination']))
         # Seed migrations hold the real FIEO seasons; isolate this fixture.
@@ -257,3 +259,97 @@ class SchoolImportSessionAndBatchTests(TestCase):
         with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
             self.post({'action': 'commit', 'previewToken': preview.data['previewToken']} | options)
         self.assertFalse(RoundResult.objects.exclude(exam_date='').exists())
+
+
+@override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}, 'school_sheet': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'school-sheet-reimport'}})
+class SchoolListReimportTests(TestCase):
+    """Danh sách trường được cập nhật rồi nhập lại (chốt 01/12/2026)."""
+
+    def setUp(self):
+        caches['school_sheet'].clear()
+        self.client = APIClient()
+        self.client.force_authenticate(UserProfile.objects.create(email='reimport@example.test', role='EMPLOYEE', access_modules=['examination']))
+        ExamSession.objects.filter(code__in=['FIMO', 'FIEO']).delete()
+        for code in ('FIMO', 'FIEO'):
+            ExamSession.objects.create(id=f'{code}-2026', competition_id=code, code=code, name='Năm học 2026-2027', parent=code, organizer='Test', time='2026–2027', sort_key=code,
+                                       rounds=[{'id': 'qualifying', 'name': 'Vòng loại', 'fee': 250000, 'slots': []}])
+        self.rows = [pupil(1, 'Nguyễn Minh An', '001215012345', 'FIMO'), pupil(2, 'Trần Minh Bình', '002214012345', 'FIEO'),
+                     pupil(3, 'Lê Minh Châu', '003214012345', 'FIMO & FIEO')]
+        self.rows[2][6] = 500000
+        self.content = self.sheet(self.rows)
+        patcher = patch('examination.school_sheet_import.download_spreadsheet', side_effect=lambda spreadsheet_id: ('Đợt 2', self.content))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def sheet(self, rows):
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'THCS A', school='Trường A', rows=rows)
+        return save(workbook)
+
+    def options(self, **extra):
+        return {'url': SheetImportEndpointTests.URL, 'sheet': 'THCS A', 'academicYear': '2026-2027'} | extra
+
+    def run_import(self):
+        # As on the web: "Đọc Sheet" reads the current Sheet, then each school is checked.
+        self.assertEqual(self.client.post('/api/examination/import/school-sheet', {'url': SheetImportEndpointTests.URL, 'action': 'tabs'}, format='json').status_code, 200)
+        preview = self.client.post('/api/examination/import/school-sheet', self.options(action='preview'), format='json')
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertTrue(preview.data['canCommit'], preview.data['issues'])
+        with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
+            result = self.client.post('/api/examination/import/school-sheet', self.options(action='commit', previewToken=preview.data['previewToken']), format='json')
+        self.assertEqual(result.status_code, 201, result.data)
+        return preview, result
+
+    def bills(self):
+        from .models import ExaminationBillingRecord
+        return {(b.school_registration.session.code, b.school_registration.sequence): (b.amount, b.school_registration.participations.count())
+                for b in ExaminationBillingRecord.objects.filter(school_registration__isnull=False).select_related('school_registration__session')}
+
+    def test_broken_fee_cells_use_the_session_fee_and_drop_nobody(self):
+        for row in self.rows:
+            row[6] = '#REF!'
+        self.content = self.sheet(self.rows)
+        preview, _ = self.run_import()
+        self.assertEqual(preview.data['skippedRows'], [])
+        self.assertEqual(preview.data['summary']['registrations'], 4)
+        self.assertEqual(self.bills(), {('FIMO', 1): (500000, 2), ('FIEO', 1): (500000, 2)})
+
+    def test_reimport_adds_only_new_pupils_and_grows_an_unprocessed_bill(self):
+        self.run_import()
+        self.content = self.sheet(self.rows + [pupil(4, 'Phạm Minh Dũng', '004215098765', 'FIMO')])
+        preview, result = self.run_import()
+        self.assertEqual(preview.data['skippedRows'], [], [i for i in preview.data['issues'] if i['level'] == 'error'])
+        self.assertEqual(result.data['summary']['newCandidates'], 1)
+        self.assertEqual(result.data['summary']['newRegistrations'], 1)
+        self.assertEqual(result.data['summary']['existingRegistrations'], 4)
+        self.assertEqual(self.bills(), {('FIMO', 1): (750000, 3), ('FIEO', 1): (500000, 2)})
+
+    def test_processed_bill_keeps_its_pupils_and_new_ones_open_a_new_request(self):
+        from .models import ExaminationBillingRecord
+        self.run_import()
+        bill = ExaminationBillingRecord.objects.get(school_registration__session__code='FIMO')
+        bill.transfer_status = 'confirmed'
+        bill.save()
+        self.content = self.sheet(self.rows + [pupil(4, 'Phạm Minh Dũng', '004215098765', 'FIMO')])
+        preview, _ = self.run_import()
+        self.assertTrue(any('yêu cầu đối soát mới' in issue['message'] for issue in preview.data['issues']))
+        self.assertEqual(self.bills(), {('FIMO', 1): (500000, 2), ('FIMO', 2): (250000, 1), ('FIEO', 1): (500000, 2)})
+        # Importing the same list again adds nothing anywhere.
+        self.run_import()
+        self.assertEqual(self.bills(), {('FIMO', 1): (500000, 2), ('FIMO', 2): (250000, 1), ('FIEO', 1): (500000, 2)})
+
+    def test_sibling_sharing_parent_contact_can_be_a_new_profile(self):
+        from .models import Candidate
+        Candidate.objects.create(id='FT-00461', code='FT-00461', name='Nguyễn Thùy Lâm', birth_date='2014-01-26', phone='0947042552', email='ngoclan87@example.test', sort_key='a')
+        rows = [[2, 'Nguyễn Minh Hạnh', '23/12/2015', '', '6A', 'FIMO', 250000, '', '0947042552', 'ngoclan87@example.test', ''],
+                [18, 'Nguyễn Thùy Lâm', '26/01/2014', '', '7A', 'FIEO', 250000, '', '0947042552', 'ngoclan87@example.test', '']]
+        self.content = self.sheet(rows)
+        first = self.client.post('/api/examination/import/school-sheet', self.options(action='preview'), format='json').data
+        hanh = next(r for r in first['rows'] if r['name'] == 'Nguyễn Minh Hạnh')
+        self.assertTrue(hanh['needsDecision'])
+        chosen = self.client.post('/api/examination/import/school-sheet', self.options(action='preview', candidateMatches={str(hanh['row']): '__new__'}), format='json').data
+        self.assertTrue(chosen['canCommit'], chosen['issues'])
+        self.assertEqual(chosen['skippedRows'], [])
+        lam = next(r for r in chosen['rows'] if r['name'] == 'Nguyễn Thùy Lâm')
+        self.assertEqual(lam['resolvedCode'], 'FT-00461')
+

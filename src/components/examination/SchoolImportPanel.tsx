@@ -24,7 +24,7 @@ type IssueGroup = { level: ImportIssue['level']; message: string; rows: number[]
 
 /** Where the school list comes from: an uploaded Excel file, or one tab of a Google Sheet. */
 export type PanelSource = { kind: 'file'; initialFile: File | null } | { kind: 'sheet'; url: string; sheet: string };
-export type PanelStatus = { batchOptions: BatchOption[]; hasSource: boolean; previewed: boolean; checking: boolean; canCommit: boolean; registrations: number; skipped: number; blockers: string[]; done: boolean; school: string; error: string };
+export type PanelStatus = { batchOptions: BatchOption[]; hasSource: boolean; previewed: boolean; checking: boolean; canCommit: boolean; registrations: number; newRegistrations: number; skipped: number; blockers: string[]; done: boolean; school: string; error: string };
 export type SchoolImportPanelHandle = {
   check: () => void;
   /** With ``revalidate`` the list is checked again first (another school may have just been imported) and only imported when nothing changed. */
@@ -215,21 +215,24 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
   const skippedCount = preview?.skippedRows?.length || 0;
   const warningGroups = issueGroups.filter(group => group.level === 'warning');
   const checking = busy || stale;
-  const blockers = errorGroups.map(group => group.message);
+  // A possible duplicate is never left out silently: the school waits until
+  // each such row has its profile chosen (chốt 01/12/2026: đủ 100% thí sinh).
+  const blockers = [...errorGroups.map(group => group.message), ...(undecided.length ? [`Còn ${undecided.length} dòng nghi trùng cần chọn hồ sơ`] : [])];
   const shownError = error || partnersError;
 
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
   const school = String(displayedPartner.school || '');
-  const canCommit = Boolean(preview?.canCommit) && !checking && !result;
+  const canCommit = Boolean(preview?.canCommit) && !undecided.length && !checking && !result;
   const registrations = preview?.summary.registrations || 0;
+  const newRegistrations = preview?.summary.newRegistrations || 0;
   const blockerKey = blockers.join('|');
   const previewed = Boolean(preview);
   const batchOptions = preview?.batchOptions;
   const batchKey = JSON.stringify(batchOptions || []);
   useEffect(() => {
-    statusRef.current?.({ batchOptions: JSON.parse(batchKey), hasSource, previewed, checking, canCommit, registrations, skipped: skippedCount, blockers: blockerKey ? blockerKey.split('|') : [], done: Boolean(result), school, error: shownError });
-  }, [batchKey, hasSource, previewed, checking, canCommit, registrations, skippedCount, blockerKey, result, school, shownError]);
+    statusRef.current?.({ batchOptions: JSON.parse(batchKey), hasSource, previewed, checking, canCommit, registrations, newRegistrations, skipped: skippedCount - undecided.length, blockers: blockerKey ? blockerKey.split('|') : [], done: Boolean(result), school, error: shownError });
+  }, [batchKey, hasSource, previewed, checking, canCommit, registrations, newRegistrations, skippedCount, undecided.length, blockerKey, result, school, shownError]);
 
   return <div>
     {shownError && <p role="alert" className="mb-4 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{shownError}</p>}
@@ -257,16 +260,16 @@ const SchoolImportPanel = forwardRef<SchoolImportPanelHandle, Props>(function Sc
       {preview && <div className={`mt-5 space-y-4 ${checking ? 'opacity-70' : ''}`}>
         {source.kind === 'file' && preview.sheets.length > 1 && <label className="block text-sm font-bold">Tab danh sách<select disabled={busy} className={fieldClass} value={preview.sheet} onChange={event => { setSheet(event.target.value); invalidate(); }}>{preview.sheets.map(name => <option key={name}>{name}</option>)}</select></label>}
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">{[
-          ['Học sinh', `${preview.summary.candidates}`, `${preview.summary.newCandidates} hồ sơ mới`],
-          ['Lượt đăng ký', `${preview.summary.registrations}`, `${preview.summary.newRegistrations} bổ sung · ${preview.summary.existingRegistrations} đã có`],
+          ['Hồ sơ mới', `${preview.summary.newCandidates}`, `${preview.summary.candidates} học sinh trong ${source.kind === 'sheet' ? 'tab' : 'file'} · ${preview.summary.existingCandidates} đã có hồ sơ`],
+          ['Lượt đăng ký mới', `${preview.summary.newRegistrations}`, `${preview.summary.registrations} lượt trong ${source.kind === 'sheet' ? 'tab' : 'file'} · ${preview.summary.existingRegistrations} đã có`],
           ['Kỳ tổ chức', `${preview.summary.sessions}`, `${preview.summary.rows} dòng trong ${source.kind === 'sheet' ? 'tab' : 'file'}`],
-          ['Dòng sẽ bỏ qua', `${skippedCount}`, skippedCount ? `${undecided.length} dòng chỉ cần chọn hồ sơ` : 'Không có'],
-        ].map(([label, value, note]) => <div key={label} className={`rounded-xl p-3 ${label === 'Dòng sẽ bỏ qua' && skippedCount ? 'bg-amber-50' : 'bg-slate-50'}`}><p className="text-xs font-bold text-slate-600">{label}</p><b className="mt-1 block text-2xl text-[#001e40]">{value}</b><p className="text-xs text-slate-500">{note}</p></div>)}</div>
+          [undecided.length ? 'Cần chọn hồ sơ' : 'Dòng sẽ bỏ qua', `${undecided.length || skippedCount - undecided.length}`, undecided.length ? 'Chọn ở bảng đối chiếu bên dưới rồi mới nhập được' : skippedCount ? 'Dòng lỗi dữ liệu, xem chi tiết bên dưới' : 'Không có'],
+        ].map(([label, value, note]) => <div key={label} className={`rounded-xl p-3 ${(label === 'Cần chọn hồ sơ' || (label === 'Dòng sẽ bỏ qua' && skippedCount)) ? 'bg-amber-50' : 'bg-slate-50'}`}><p className="text-xs font-bold text-slate-600">{label}</p><b className="mt-1 block text-2xl text-[#001e40]">{value}</b><p className="text-xs text-slate-500">{note}</p></div>)}</div>
         {preview.routes.some(route => !route.sessionId || route.options.length > 1) && <div className="grid gap-3 sm:grid-cols-2">{preview.routes.map(route => <label key={route.contest} className="text-sm font-bold">{route.contest || 'Chưa có mã cuộc thi'}<select disabled={busy} value={sessionMapping[route.contest] || route.sessionId} className={fieldClass} onChange={event => { setSessionMapping({ ...sessionMapping, [route.contest]: event.target.value }); invalidate(); }}><option value="">Chọn kỳ tổ chức</option>{route.options.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>)}</div>}
         {!!batchOptions?.length && <label className="block text-sm font-bold">Đợt vòng loại<select disabled={busy} className={fieldClass} value={batch} onChange={event => { setBatch(Number(event.target.value)); invalidate(); }}><option value={0}>Chưa xếp đợt — Khảo thí xếp sau</option>{batchOptions.map(option => <option key={option.number} value={option.number}>{option.label}</option>)}</select><span className="mt-1 block text-xs font-normal text-slate-500">Áp dụng cho mọi học sinh trong danh sách, kể cả em đã thi đợt trước (giữ nguyên đợt cũ). Chỉ ghi đợt và ngày thi; phòng, ca, link vẫn do Khảo thí xếp.</span></label>}
         <div className="overflow-x-auto"><table className="ft-table"><thead><tr><th>Kỳ tổ chức</th><th>Lượt đăng ký</th><th>Lệ phí trong file</th><th>Đợt thi</th><th>Phân phòng</th></tr></thead><tbody>{preview.groups.map(group => <tr key={group.sessionId}><td>{group.label}</td><td>{group.registrations}</td><td>{group.amount === null ? 'Chưa đủ lệ phí' : `${group.amount.toLocaleString('vi-VN')}đ`}</td><td>{batchText(group.batch) || (batchOptions?.length ? 'Chưa xếp' : '—')}</td><td>{group.assigned} sẽ phân · {group.waiting} chờ</td></tr>)}</tbody></table></div>
         {errorGroups.length > 0 && <div className="rounded-xl border border-rose-200 bg-rose-50 p-3" aria-live="polite"><p className="flex items-center gap-2 text-sm font-extrabold text-rose-800"><AlertTriangle className="h-4 w-4" />Lỗi chung của {source.kind === 'sheet' ? 'tab' : 'file'} — cần sửa trước khi nhập</p><ul className="mt-2 space-y-1 text-sm text-rose-800">{errorGroups.map(group => <li key={group.message}><b>{group.message}</b>{group.rows.length ? <span className="text-rose-700"> — {rowList(group.rows)}</span> : null}</li>)}</ul></div>}
-        {skippedGroups.length > 0 && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3"><p className="flex items-center gap-2 text-sm font-extrabold text-amber-900"><AlertTriangle className="h-4 w-4" />{skippedCount} dòng sẽ không được nhập; các học sinh khác vẫn nhập bình thường</p><ul className="mt-2 space-y-1 text-sm text-amber-900">{skippedGroups.map(group => <li key={group.message}><b>{group.message}</b> — {rowList(group.rows)}</li>)}</ul><p className="mt-2 text-xs text-amber-800">Sửa {source.kind === 'sheet' ? 'trên Sheet' : 'file'} rồi nhập lại, hoặc chọn hồ sơ ở bảng bên dưới với dòng nghi trùng.</p></div>}
+        {skippedGroups.length > 0 && <div className="rounded-xl border border-amber-300 bg-amber-50 p-3"><p className="flex items-center gap-2 text-sm font-extrabold text-amber-900"><AlertTriangle className="h-4 w-4" />{skippedCount - undecided.length} dòng lỗi dữ liệu sẽ không được nhập; các học sinh khác vẫn nhập bình thường</p><ul className="mt-2 space-y-1 text-sm text-amber-900">{skippedGroups.map(group => <li key={group.message}><b>{group.message}</b> — {rowList(group.rows)}</li>)}</ul><p className="mt-2 text-xs text-amber-800">Sửa {source.kind === 'sheet' ? 'trên Sheet' : 'file'} rồi nhập lại, hoặc chọn hồ sơ ở bảng bên dưới với dòng nghi trùng.</p></div>}
         {warningGroups.length > 0 && <details className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><summary className="cursor-pointer font-bold">{warningGroups.length} loại lưu ý (không chặn việc nhập)</summary><ul className="mt-2 space-y-1">{warningGroups.map(group => <li key={group.message}>{group.message}{group.rows.length ? <span className="text-amber-700"> — {group.rows.length} dòng ({rowList(group.rows)})</span> : null}</li>)}</ul></details>}
         <div className="rounded-xl border border-slate-200">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2"><b className="text-sm text-[#001e40]">Đối chiếu hồ sơ học sinh</b><div className="flex gap-1 text-xs font-bold">{([[false, `Cần xem (${reviewRows.length})`], [true, `Tất cả (${pupils.length})`]] as const).map(([all, label]) => <button key={label} type="button" onClick={() => setShowAllRows(all)} className={`rounded-lg px-3 py-1.5 ${showAllRows === all ? 'bg-[#001e40] text-white' : 'bg-white text-slate-700 hover:bg-slate-100'}`}>{label}</button>)}</div></div>

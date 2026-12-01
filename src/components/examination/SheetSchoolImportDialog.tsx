@@ -57,7 +57,7 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
   const done = states.filter(({ status }) => status?.done);
   const checking = states.filter(({ status }) => !status || status.checking);
   const attention = states.filter(({ status }) => status && !status.done && !status.checking && !status.canCommit);
-  const readyRegistrations = ready.reduce((total, { status }) => total + status.registrations, 0);
+  const readyRegistrations = ready.reduce((total, { status }) => total + status.newRegistrations, 0);
   const batchOptions = useMemo(() => {
     const byNumber = new Map<number, BatchOption>();
     Object.values(statuses).forEach(status => status.batchOptions.forEach(option => { if (!byNumber.has(option.number) || option.label.length > byNumber.get(option.number)!.label.length) byNumber.set(option.number, option); }));
@@ -135,7 +135,7 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
                 <h3 className="min-w-0 truncate text-lg font-extrabold text-[#001e40]" title={tab.name}>{tab.name}</h3>
                 {status?.done ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800"><CheckCircle2 className="h-3.5 w-3.5" />Đã nhập</span>
                   : !status || status.checking ? <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-3 py-1 text-xs font-bold text-slate-700"><LoaderCircle className="h-3.5 w-3.5 animate-spin" />Đang kiểm tra</span>
-                  : status.canCommit ? <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 ring-1 ring-emerald-200">Sẵn sàng · {status.registrations} lượt{status.skipped ? ` · bỏ ${status.skipped} dòng` : ''}</span>
+                  : status.canCommit ? <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 ring-1 ring-emerald-200">Sẵn sàng · {status.newRegistrations} lượt mới{status.skipped ? ` · bỏ ${status.skipped} dòng lỗi` : ''}</span>
                   : <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-800 ring-1 ring-rose-200">Cần xử lý</span>}
               </header>
               <div className="p-5">
@@ -149,14 +149,14 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
         <p className="mr-auto text-sm font-semibold" aria-live="polite">{committing ? <span className="inline-flex items-center gap-2 text-slate-600"><LoaderCircle className="h-4 w-4 animate-spin" />Đang nhập từng trường…</span>
           : finished ? <span className="text-emerald-700">Đã nhập xong {done.length} trường.</span>
           : <span className="text-slate-700">{[
-            ready.length ? <span key="ready" className="text-emerald-700">{ready.length} trường sẵn sàng · {readyRegistrations} lượt</span> : null,
+            ready.length ? <span key="ready" className="text-emerald-700">{ready.length} trường sẵn sàng · {readyRegistrations} lượt mới</span> : null,
             checking.length ? <span key="checking">{checking.length} đang kiểm tra</span> : null,
             attention.length ? <span key="attention" className="text-rose-700">{attention.length} trường cần xử lý: {attention.map(({ tab }) => tab.name).join(', ')}</span> : null,
             done.length ? <span key="done">{done.length} đã nhập</span> : null,
           ].filter(Boolean).map((part, index) => <Fragment key={index}>{index ? ' · ' : ''}{part}</Fragment>)}</span>}</p>
         {finished ? <button type="button" onClick={close} className="ft-primary">Hoàn tất</button> : <>
           <button type="button" onClick={close} disabled={committing} className="rounded-lg border bg-white px-4 py-2 text-sm font-bold">{done.length ? 'Đóng' : 'Hủy'}</button>
-          <button type="button" disabled={committing || !ready.length} onClick={() => void commitAll()} className="ft-primary disabled:opacity-50">{ready.length ? `Nhập ${ready.length} trường · ${readyRegistrations} lượt đăng ký` : 'Xác nhận nhập'}</button>
+          <button type="button" disabled={committing || !ready.length} onClick={() => void commitAll()} className="ft-primary disabled:opacity-50">{ready.length ? `Nhập ${ready.length} trường · ${readyRegistrations} lượt mới` : 'Xác nhận nhập'}</button>
         </>}
       </div>
     </div>

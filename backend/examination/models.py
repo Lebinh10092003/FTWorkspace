@@ -119,15 +119,21 @@ class SessionSheetOutbox(models.Model):
 
 
 class SchoolRegistration(models.Model):
-    """One school account per session, shared across successive file imports."""
+    """A school's reconciliation request (yêu cầu đối soát) for one session.
+
+    Later imports join the latest request while accounting has not processed
+    its bill; once it has, new registrations open the next request
+    (``sequence`` 2, 3…) with a bill of its own (chốt 01/12/2026).
+    """
     partner_id = models.CharField(max_length=255)
     session = models.ForeignKey(ExamSession, on_delete=models.PROTECT)
+    sequence = models.PositiveSmallIntegerField(default=1)
     school = models.CharField(max_length=255)
     contact = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=['partner_id', 'session'], name='unique_school_registration_session')]
+        constraints = [models.UniqueConstraint(fields=['partner_id', 'session', 'sequence'], name='unique_school_registration_request')]
 
 
 class ExaminationBillingRecord(models.Model):
