@@ -56,10 +56,11 @@ const candidateCodeOrder = (code: string) => {
     .match(/^FT-(\d+)$/);
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 };
-// "FIMO|Vòng loại · 06/12/2026": the second line is the next round, the
-// order the chart is sorted by (nearest upcoming round first).
+// "FIMO|Vòng loại Quốc gia|06/12/2026": code, next round and its date, the
+// order the chart is sorted by (nearest upcoming round first). One line each,
+// so long round names never run into the neighbouring column.
 const OverviewChartTick = ({ x, y, payload }: { x?: number; y?: number; payload?: { value?: string } }) => {
-  const [code = "", timeline = ""] = String(payload?.value || "").split("|");
+  const [code = "", timeline = "", day = ""] = String(payload?.value || "").split("|");
   return (
     <g transform={`translate(${x || 0},${y || 0})`}>
       <text x={0} y={12} textAnchor="middle" fill="#52677f" fontSize={11}>
@@ -67,8 +68,13 @@ const OverviewChartTick = ({ x, y, payload }: { x?: number; y?: number; payload?
           {code}
         </tspan>
         <tspan x={0} dy={13} fontSize={10}>
-          {timeline}
+          {timeline.length > 26 ? `${timeline.slice(0, 25)}…` : timeline}
         </tspan>
+        {day && (
+          <tspan x={0} dy={12} fontSize={10} fontWeight={700}>
+            {day}
+          </tspan>
+        )}
       </text>
     </g>
   );
@@ -539,7 +545,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
         const date = String(round?.date || "").split("-").reverse().join("/");
         return {
           ...session,
-          chartLabel: `${session.code}|${round && date ? `${round.name || round.label || "Vòng thi"} · ${date}` : sessionTimelineLabel(session)}`,
+          chartLabel: `${session.code}|${round && date ? `${round.name || round.label || "Vòng thi"}|${date}` : sessionTimelineLabel(session)}`,
         };
       }),
     // nextScheduledRound only depends on today.
@@ -1176,11 +1182,11 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={overviewChartData}>
                   <CartesianGrid vertical={false} stroke="#e2e8f0" />
-                  <XAxis dataKey="chartLabel" tickLine={false} axisLine={false} interval={0} height={50} tick={<OverviewChartTick />} />
+                  <XAxis dataKey="chartLabel" tickLine={false} axisLine={false} interval={0} height={64} tick={<OverviewChartTick />} />
                   <YAxis tickLine={false} axisLine={false} />
                   <Tooltip
                     formatter={(value) => [Number(value || 0).toLocaleString("vi-VN"), "Thí sinh"]}
-                    labelFormatter={(label) => String(label || "").replace("|", " · ")}
+                    labelFormatter={(label) => String(label || "").split("|").join(" · ")}
                   />
                   <Bar dataKey="candidates" fill="#0055DA" radius={[6, 6, 0, 0]}>
                     <LabelList dataKey="candidates" position="top" fill="#001e40" fontSize={12} fontWeight={700} formatter={(value: unknown) => Number(value || 0).toLocaleString("vi-VN")} />
