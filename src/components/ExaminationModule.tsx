@@ -1,7 +1,7 @@
 import { candidateBelongsToSession } from './examination/candidateMembership';
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, BarChart3, CalendarDays, Check, ChevronRight, Pencil, Plus, Search, RefreshCw, School, Trophy, Trash2, UploadCloud, Users, X } from "lucide-react";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, LabelList, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { initialCandidates, initialCompetitions, initialSessions, navigationItems as nav } from "./examination/fixtures";
 import type { Candidate, Competition, DraftDate, ExaminationModuleProps as Props, ExaminationPage as Page, ExaminationSession as Session } from "./examination/types";
 import ClassDetail from "./examination/ClassDetail";
@@ -56,8 +56,10 @@ const candidateCodeOrder = (code: string) => {
     .match(/^FT-(\d+)$/);
   return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
 };
+// "FIMO|Vòng loại · 06/12/2026": the second line is the next round, the
+// order the chart is sorted by (nearest upcoming round first).
 const OverviewChartTick = ({ x, y, payload }: { x?: number; y?: number; payload?: { value?: string } }) => {
-  const [code = "", timeline = ""] = String(payload?.value || "").split(" · ");
+  const [code = "", timeline = ""] = String(payload?.value || "").split("|");
   return (
     <g transform={`translate(${x || 0},${y || 0})`}>
       <text x={0} y={12} textAnchor="middle" fill="#52677f" fontSize={11}>
@@ -532,11 +534,17 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
   const overviewChartSessions = useMemo(() => overviewSessions.filter((session) => !completedPhase(session)), [overviewSessions]);
   const overviewChartData = useMemo(
     () =>
-      overviewChartSessions.map((session) => ({
-        ...session,
-        chartLabel: `${session.code} · ${sessionTimelineLabel(session)}`,
-      })),
-    [overviewChartSessions],
+      overviewChartSessions.map((session) => {
+        const round = nextScheduledRound(session);
+        const date = String(round?.date || "").split("-").reverse().join("/");
+        return {
+          ...session,
+          chartLabel: `${session.code}|${round && date ? `${round.name || round.label || "Vòng thi"} · ${date}` : sessionTimelineLabel(session)}`,
+        };
+      }),
+    // nextScheduledRound only depends on today.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [overviewChartSessions, today],
   );
   const overviewChartWidth = Math.max(760, overviewChartData.length * 180);
   const milestoneSessions = useMemo(() => overviewSessions.filter((session) => Boolean(nextScheduledRound(session))), [overviewSessions, today]);
@@ -1163,15 +1171,20 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
             </div>
             <BarChart3 className="h-6 w-6 text-[#0055DA]" />
           </div>
-          <div className="h-80 overflow-x-auto pb-3 [scrollbar-color:#94a3b8_#e2e8f0] [scrollbar-width:auto] [&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-slate-100">
+          <div className="h-80 overflow-x-auto pb-3 [&_*:focus:not(:focus-visible)]:outline-none [scrollbar-color:#94a3b8_#e2e8f0] [scrollbar-width:auto] [&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-slate-100">
             <div className="h-72 pr-3" style={{ minWidth: `${overviewChartWidth}px` }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={overviewChartData}>
                   <CartesianGrid vertical={false} stroke="#e2e8f0" />
                   <XAxis dataKey="chartLabel" tickLine={false} axisLine={false} interval={0} height={50} tick={<OverviewChartTick />} />
                   <YAxis tickLine={false} axisLine={false} />
-                  <Tooltip />
-                  <Bar dataKey="candidates" fill="#0055DA" radius={[6, 6, 0, 0]} />
+                  <Tooltip
+                    formatter={(value) => [Number(value || 0).toLocaleString("vi-VN"), "Thí sinh"]}
+                    labelFormatter={(label) => String(label || "").replace("|", " · ")}
+                  />
+                  <Bar dataKey="candidates" fill="#0055DA" radius={[6, 6, 0, 0]}>
+                    <LabelList dataKey="candidates" position="top" fill="#001e40" fontSize={12} fontWeight={700} formatter={(value: unknown) => Number(value || 0).toLocaleString("vi-VN")} />
+                  </Bar>
                 </BarChart>
               </ResponsiveContainer>
             </div>
