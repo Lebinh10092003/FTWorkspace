@@ -137,6 +137,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     [candidates, setCandidates] = useState(() => bootstrapCache?.candidates || initialCandidates),
     [selected, setSelected] = useState(() => (bootstrapCache?.sessions || initialSessions)[0]),
     [selectedCompetition, setSelectedCompetition] = useState<Competition>(() => (bootstrapCache?.competitions || initialCompetitions())[0]),
+    [missingCompetitionId, setMissingCompetitionId] = useState(""),
     [student, setStudent] = useState<Candidate>(emptyCandidate),
     [showCreate, setShowCreate] = useState(false),
     [step, setStep] = useState<"choice" | "competition" | "ask" | "session">("choice"),
@@ -446,8 +447,13 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
       const item = sessions.find((value) => value.id === route.id);
       if (item) setSelected(item);
     } else if (route.page === "competition-detail" && route.id) {
-      const item = competitions.find((value) => value.id === route.id);
+      // The link carries the competition id ("ico"); a typed code ("SICO") is
+      // accepted too. An unknown one must not leave the previous/first
+      // competition on screen under the wrong address.
+      const key = route.id.toLowerCase();
+      const item = competitions.find((value) => value.id === route.id) || competitions.find((value) => value.id.toLowerCase() === key || value.code.toLowerCase() === key);
       if (item) setSelectedCompetition(item);
+      setMissingCompetitionId(item ? "" : route.id);
     } else if (route.page === "candidate-detail" && route.id) {
       const item = candidates.find((value) => value.code === route.id);
       if (item) {
@@ -468,6 +474,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
   };
   const selectCompetition = (competition: Competition) => {
     setSelectedCompetition(competition);
+    setMissingCompetitionId("");
     go("competition-detail", competition.id);
   };
   const sortedDatedRounds = (session: Session) =>
@@ -1405,7 +1412,16 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     </>
   );
   const competitionRounds = sessions.filter((s) => s.competitionId === selectedCompetition.id || s.code === selectedCompetition.code);
-  const competitionDetail = (
+  const competitionDetail = missingCompetitionId ? (
+    <section className="ft-surface">
+      <h2 className="text-xl font-bold text-[#001e40]">Không tìm thấy cuộc thi “{missingCompetitionId}”</h2>
+      <p className="mt-2 text-sm text-slate-600">Đường dẫn không khớp mã cuộc thi nào. Chọn cuộc thi trong danh sách.</p>
+      <button onClick={() => go("competitions")} className="ft-primary mt-4">
+        <ArrowLeft className="h-4 w-4" />
+        Về danh sách cuộc thi
+      </button>
+    </section>
+  ) : (
     <>
       <button onClick={() => go("competitions")} className="mb-4 inline-flex items-center gap-2 text-sm font-bold text-slate-600">
         <ArrowLeft className="h-4 w-4" />
