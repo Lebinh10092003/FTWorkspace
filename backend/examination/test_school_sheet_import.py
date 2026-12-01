@@ -344,12 +344,14 @@ class SchoolListReimportTests(TestCase):
         rows = [[2, 'Nguyễn Minh Hạnh', '23/12/2015', '', '6A', 'FIMO', 250000, '', '0947042552', 'ngoclan87@example.test', ''],
                 [18, 'Nguyễn Thùy Lâm', '26/01/2014', '', '7A', 'FIEO', 250000, '', '0947042552', 'ngoclan87@example.test', '']]
         self.content = self.sheet(rows)
-        first = self.client.post('/api/examination/import/school-sheet', self.options(action='preview'), format='json').data
-        hanh = next(r for r in first['rows'] if r['name'] == 'Nguyễn Minh Hạnh')
-        self.assertTrue(hanh['needsDecision'])
-        chosen = self.client.post('/api/examination/import/school-sheet', self.options(action='preview', candidateMatches={str(hanh['row']): '__new__'}), format='json').data
-        self.assertTrue(chosen['canCommit'], chosen['issues'])
-        self.assertEqual(chosen['skippedRows'], [])
-        lam = next(r for r in chosen['rows'] if r['name'] == 'Nguyễn Thùy Lâm')
+        # Sharing the parent's email/phone is allowed in a school list: another
+        # name is another pupil, no question asked (chốt 01/12/2026).
+        preview = self.client.post('/api/examination/import/school-sheet', self.options(action='preview'), format='json').data
+        self.assertTrue(preview['canCommit'], preview['issues'])
+        self.assertEqual(preview['skippedRows'], [])
+        hanh = next(r for r in preview['rows'] if r['name'] == 'Nguyễn Minh Hạnh')
+        self.assertFalse(hanh['needsDecision'])
+        self.assertEqual(hanh['matches'], [])
+        lam = next(r for r in preview['rows'] if r['name'] == 'Nguyễn Thùy Lâm')
         self.assertEqual(lam['resolvedCode'], 'FT-00461')
 

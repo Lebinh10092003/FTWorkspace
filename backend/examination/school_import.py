@@ -28,7 +28,7 @@ from .models import Candidate, CandidateParticipation, ExamRoom, ExamSession, Ex
 from .registration_batch import add_batch, batch_days
 from .registration_window import clean_fee, session_rounds
 from .sheet_publication import session_academic_year
-from .sync import candidate_match_assessment, format_identity, format_phone, format_person_name, normalise_str, normalized_email, normalized_identity, normalized_phone, merge_contest_codes, next_code, parse_dob, resolve_column_indices, sync_session_candidate_totals, valid_candidate_name
+from .sync import candidate_match_assessment, format_identity, format_phone, format_person_name, normalise_str, normalized_email, normalized_identity, normalized_phone, same_nonempty, merge_contest_codes, next_code, parse_dob, resolve_column_indices, sync_session_candidate_totals, valid_candidate_name
 
 
 def norm(value):
@@ -408,6 +408,12 @@ def school_match(existing, incoming):
         conflicting = any(existing.get(field) and incoming.get(field) and norm(existing[field]) != norm(incoming[field]) for field in ('identity', 'birth_date'))
         if conflicting:
             return {'status': 'possible', 'reason': 'Thông tin liên hệ trùng nhưng ngày sinh/giấy tờ khác, cần xác nhận'}
+    if assessment and assessment['status'] == 'possible' and not same_nonempty(existing.get('name'), incoming.get('name')):
+        identity = normalized_identity(existing['identity'])
+        if not (identity and identity == normalized_identity(incoming['identity'])):
+            # Pupils of a school list may share the parent's email/phone
+            # (siblings): another name is another pupil (chốt 01/12/2026).
+            return None
     return assessment
 
 
