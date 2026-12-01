@@ -715,6 +715,14 @@ class WorkScheduleSheetParserTests(TestCase):
         self.assertEqual(assessment_notes("2. Hoàn thành", 3), ["", "Hoàn thành", ""])
 
 
+# These classes use September 2026 dates. The web keeps three months
+# (RETENTION_MONTHS), so from December 2026 their items fell outside the window
+# and the tests broke with the calendar. Pin the retention "today" to the month
+# the fixtures describe; the code under test is untouched.
+fixed_retention_today = mock.patch('work_schedule.retention.timezone', SimpleNamespace(localdate=lambda: date(2026, 9, 30)))
+
+
+@fixed_retention_today
 class WorkScheduleApiTests(TestCase):
     def profile(self, email, role="EMPLOYEE"):
         user = get_user_model().objects.create_user(username=email, email=email, password="StrongPassword9921")
@@ -1852,6 +1860,7 @@ class WorkScheduleApiTests(TestCase):
         self.assertEqual(manager_row["reviewPercent"], 85)
 
 
+@fixed_retention_today
 class WorkScheduleSheetRetryTests(TestCase):
     def test_failed_sheet_changes_retry_after_cooldown(self):
         from .sheet_sync import sync_to_sheet
@@ -2515,6 +2524,7 @@ class WorkScheduleSheetWebhookTests(TestCase):
 
 
 @mock.patch.dict(os.environ, {"SHEET_WEBHOOK_SECRET": "test-webhook-secret"})
+@fixed_retention_today
 class WorkScheduleMoveToTodaySyncTests(TestCase):
     """Moving unfinished tasks to today must reach the Sheet exactly as on the Web."""
 
