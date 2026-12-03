@@ -394,6 +394,9 @@ def fingerprint(plan):
     return hashlib.sha256(json.dumps(plan, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
 
 
+PROFILE_FIELD_LABELS = {'birth_date': 'ngày sinh', 'identity': 'CCCD', 'class_name': 'lớp', 'grade': 'khối', 'phone': 'SĐT', 'email': 'email', 'parent': 'phụ huynh', 'gender': 'giới tính', 'city': 'tỉnh/thành', 'address': 'địa chỉ', 'school': 'trường'}
+
+
 def school_match(existing, incoming):
     existing = dict(existing) | {'identity': format_identity(existing.get('identity')), 'phone': format_phone(existing.get('phone'))}
     incoming = dict(incoming) | {'identity': format_identity(incoming.get('identity')), 'phone': format_phone(incoming.get('phone'))}
@@ -511,7 +514,8 @@ def _build_plan(content, options, skip_rows=frozenset()):
         try:
             validate_email(partner['email'])
         except ValidationError:
-            issue('error', 'Email người liên lạc của trường không hợp lệ.')
+            # A wrong contact email never stops the pupils (chốt 03/12/2026: đủ 100%).
+            issue('warning', f'Email người liên lạc của trường "{partner["email"]}" không hợp lệ; sửa ở trang Đối tác.')
     sessions = list(ExamSession.objects.all().order_by('sort_key', 'id'))
     year = str(options.get('academicYear') or '')
     session_mapping = options.get('sessionMapping') or {}
@@ -559,7 +563,9 @@ def _build_plan(content, options, skip_rows=frozenset()):
         if not valid_candidate_name(profile['name']):
             issue('error', 'Họ tên thí sinh không hợp lệ.', row)
         if raw.get('dob') and not re.fullmatch(r'\d{4}(?:-\d{2}-\d{2})?', profile['birth_date']):
-            issue('error', 'Ngày sinh cần đầy đủ DD/MM/YYYY.', row)
+            # Unreadable birth date: the pupil is still imported, the date left to fill in.
+            issue('warning', f'Ngày sinh "{raw.get("dob")}" không đọc được (cần DD/MM/YYYY); để trống để bổ sung sau.', row)
+            profile['birth_date'] = ''
         elif not re.fullmatch(r'\d{4}-\d{2}-\d{2}', profile['birth_date']):
             issue('warning', 'Thiếu ngày sinh đầy đủ; giữ nguyên thông tin hiện có và bổ sung sau.', row)
         if not profile['class_name']:
@@ -611,7 +617,11 @@ def _build_plan(content, options, skip_rows=frozenset()):
             for field, value in profile.items():
                 previous = earlier['profile'].get(field, '')
                 if previous and value and norm(previous) != norm(value):
-                    issue('error', f'Thông tin {field} khác nhau giữa các dòng của cùng thí sinh.', row)
+                    if field == 'name':
+                        issue('error', f'Thông tin {field} khác nhau giữa các dòng của cùng thí sinh.', row)
+                    else:
+                        # Same pupil on two rows (two contests) with a typo: keep the first row's value.
+                        issue('warning', f'Hai dòng của cùng thí sinh ghi {PROFILE_FIELD_LABELS.get(field, field)} khác nhau ("{previous}" / "{value}"); giữ theo dòng đầu.', row)
                 elif value:
                     earlier['profile'][field] = value
         else:

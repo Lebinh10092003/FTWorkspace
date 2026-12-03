@@ -473,10 +473,28 @@ class SchoolImportTests(TestCase):
         content = self.workbook(rows)
         preview = self.preview(content)
         self.assertTrue(preview.data['canCommit'])
-        self.assertEqual(preview.data['skippedRows'], [2, 3])
+        # Unknown contest skips only its row; an unreadable birth date never
+        # drops the pupil (chốt 03/12/2026): imported with the date left blank.
+        self.assertEqual(preview.data['skippedRows'], [2])
         self.assertTrue(any(issue['row'] == 2 and issue['level'] == 'error' for issue in preview.data['issues']))
+        self.assertTrue(any(issue['row'] == 3 and issue['level'] == 'warning' and '31/02/2015' in issue['message'] for issue in preview.data['issues']))
         self.commit(content)
-        self.assertEqual(list(Candidate.objects.values_list('name', flat=True)), ['Trần Minh Bình'])
+        self.assertEqual(sorted(Candidate.objects.values_list('name', flat=True)), ['Nguyễn Minh An', 'Trần Minh Bình'])
+        an = Candidate.objects.get(name='Nguyễn Minh An')
+        self.assertFalse(an.birth_date)
+        self.assertEqual(list(CandidateParticipation.objects.filter(candidate=an).values_list('session__code', flat=True)), ['TESTB'])
+
+    def test_conflicting_class_between_rows_keeps_first_and_imports(self):
+        rows = [r[:] for r in self.rows]
+        rows[1][4] = 'Lớp 7'
+        content = self.workbook(rows)
+        preview = self.preview(content)
+        self.assertTrue(preview.data['canCommit'])
+        self.assertEqual(preview.data['skippedRows'], [])
+        self.assertTrue(any(issue['row'] == 3 and issue['level'] == 'warning' and 'giữ theo dòng đầu' in issue['message'] for issue in preview.data['issues']))
+        self.commit(content)
+        an = Candidate.objects.get(name='Nguyễn Minh An')
+        self.assertEqual(CandidateParticipation.objects.filter(candidate=an).count(), 2)
 
     def test_ambiguous_sessions_require_mapping(self):
         original = self.sessions['TESTA']
