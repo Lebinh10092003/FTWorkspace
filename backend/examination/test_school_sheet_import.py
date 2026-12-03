@@ -240,6 +240,8 @@ class SchoolImportSessionAndBatchTests(TestCase):
         self.assertEqual([o['number'] for o in preview.data['batchOptions']], [1, 2, 3])
         self.assertIn('FIEO 13/12/2026', preview.data['batchOptions'][1]['label'])
         self.assertEqual(preview.data['groups'][0]['batch']['date'], '2026-12-13')
+        self.assertEqual((preview.data['groups'][0]['batch']['adding'], preview.data['groups'][0]['batch']['existing']), (6, 0))
+        self.assertEqual(preview.data['summary']['batchAdditions'], 6)
         with patch('examination.partner_contact_sync.launch_partner_contact_sync'):
             result = self.post({'action': 'commit', 'previewToken': preview.data['previewToken']} | options)
         self.assertEqual(result.status_code, 201, result.data)
@@ -250,6 +252,9 @@ class SchoolImportSessionAndBatchTests(TestCase):
         self.assertTrue(RoundResult.objects.filter(participation=participation, exam_date='2026-10-18', score='42').exists())
         self.assertFalse(batch_two.exclude(exam_room=None).exists())
         self.assertEqual(set(batch_two.values_list('link', flat=True)), {''})
+        # Imported again: every pupil already has batch 2, nothing more to add.
+        again = self.post({'action': 'preview'} | options)
+        self.assertEqual((again.data['groups'][0]['batch']['adding'], again.data['groups'][0]['batch']['existing']), (0, 6))
 
     def test_no_batch_chosen_leaves_batches_to_examination_staff(self):
         from .models import RoundResult

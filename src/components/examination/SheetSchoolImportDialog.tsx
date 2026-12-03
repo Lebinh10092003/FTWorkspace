@@ -135,7 +135,7 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
                 <h3 className="min-w-0 truncate text-lg font-extrabold text-[#001e40]" title={tab.name}>{tab.name}</h3>
                 {status?.done ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800"><CheckCircle2 className="h-3.5 w-3.5" />Đã nhập</span>
                   : !status || status.checking ? <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-3 py-1 text-xs font-bold text-slate-700"><LoaderCircle className="h-3.5 w-3.5 animate-spin" />Đang kiểm tra</span>
-                  : status.canCommit ? <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 ring-1 ring-emerald-200">Sẵn sàng · {status.newRegistrations} lượt mới{status.skipped ? ` · bỏ ${status.skipped} dòng lỗi` : ''}</span>
+                  : status.canCommit ? <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 ring-1 ring-emerald-200">Sẵn sàng · {status.newRegistrations} lượt mới{status.batchNumber ? ` · ${status.batchAdditions} thêm Đợt ${status.batchNumber}` : ''}{status.skipped ? ` · bỏ ${status.skipped} dòng lỗi` : ''}</span>
                   : <span className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-800 ring-1 ring-rose-200">Cần xử lý</span>}
               </header>
               <div className="p-5">

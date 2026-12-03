@@ -25,7 +25,7 @@ from rest_framework.response import Response
 from authentication.models import SystemConfig
 from authentication.permissions import IsAuthenticated
 from .models import Candidate, CandidateParticipation, ExamRoom, ExamSession, ExaminationBillingRecord, RoundResult, SchoolRegistration
-from .registration_batch import add_batch, batch_days
+from .registration_batch import add_batch, batch_days, entry_round_results, result_batch_day
 from .registration_window import clean_fee, session_rounds
 from .sheet_publication import session_academic_year
 from .sync import candidate_match_assessment, format_identity, format_phone, format_person_name, normalise_str, normalized_email, normalized_identity, normalized_phone, same_nonempty, merge_contest_codes, next_code, parse_dob, resolve_column_indices, sync_session_candidate_totals, valid_candidate_name
@@ -705,6 +705,18 @@ def _build_plan(content, options, skip_rows=frozenset()):
             batch_sessions.append((session.code, days))
             if batch and batch <= len(days):
                 batch_info = {'number': batch, 'date': days[batch - 1].isoformat(), 'roundId': str(entry_round.get('id') or '')}
+                # A pupil re-registering for the next batch keeps one registration
+                # in the session; what the list adds is the batch. Count it so a
+                # re-import shows "Đợt 2: 5 sẽ thêm" instead of a bare 0.
+                day = days[batch - 1]
+                in_batch = 0
+                for entry in entries:
+                    candidate_id = profiles[entry['profileIndex']]['candidateId']
+                    participation = CandidateParticipation.objects.filter(candidate_id=candidate_id, session=session).first() if candidate_id else None
+                    has_batch = bool(participation) and any(result_batch_day(result, entry_round) == day for result in entry_round_results(participation, entry_round))
+                    entry['inBatch'] = has_batch
+                    in_batch += has_batch
+                batch_info |= {'adding': len(entries) - in_batch, 'existing': in_batch}
             elif batch:
                 issue('warning', f'{session.code} chỉ có {len(days)} đợt; các lượt {session.code} chờ Khảo thí xếp đợt.')
         elif batch:
@@ -713,6 +725,7 @@ def _build_plan(content, options, skip_rows=frozenset()):
     plan = {'partner': partner, 'newPartner': new_partner, 'sheet': sheet, 'sheets': sheets, 'rows': rows, 'profiles': profiles, 'registrations': list(registrations.values()), 'routes': list(routes.values()), 'groups': groups, 'issues': issues, 'roomState': room_state, 'fileHash': detail['digest'], 'candidateState': fingerprint([(c.pk, c.updated_at.isoformat()) for c in existing])}
     plan['summary'] = {'rows': len(raw_rows), 'candidates': len(profiles), 'newCandidates': sum(not p['candidateId'] for p in profiles), 'existingCandidates': sum(bool(p['candidateId']) for p in profiles), 'registrations': len(registrations), 'newRegistrations': sum(g['newRegistrations'] for g in groups), 'existingRegistrations': sum(g['existingRegistrations'] for g in groups), 'sessions': len(groups)}
     plan['summary']['preservedIndividualRegistrations'] = sum(g['preservedIndividualRegistrations'] for g in groups)
+    plan['summary']['batchAdditions'] = sum((g['batch'] or {}).get('adding', 0) for g in groups)
     most = max((len(days) for _, days in batch_sessions), default=0)
     plan['batchOptions'] = [{'number': number, 'label': f'Đợt {number} · ' + ' · '.join(f'{code} {days[number - 1]:%d/%m/%Y}' for code, days in batch_sessions if len(days) >= number)} for number in range(1, most + 1)]
     return plan
