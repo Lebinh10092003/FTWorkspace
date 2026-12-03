@@ -67,6 +67,14 @@ def preserve_school_accounting_metadata(sender, instance, **kwargs):
     instance.registration_data = data
 
 
+@receiver(pre_save, sender=RoundResult)
+def no_sbd_when_not_taking_part(sender, instance, **kwargs):
+    """"Không tham gia" a round/batch (chốt 03/12/2026): it carries no SBD."""
+    from .contest_number import not_taking_part
+    if instance.sbd and not_taking_part(instance):
+        instance.sbd = ''
+
+
 @receiver(post_save, sender=RoundResult)
 def round_result_contest_number(sender, instance, created, **kwargs):
     # Created for a batch, or given its exam date later (chung kết): fill the SBD.

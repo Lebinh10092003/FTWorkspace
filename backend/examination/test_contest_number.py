@@ -67,6 +67,21 @@ class ContestNumberTests(TestCase):
         result = RoundResult.objects.get(participation__candidate=a)
         self.assertEqual((result.occurrence_id, result.exam_date, result.sbd), ('b2', '2026-12-06', 'FT180001'))
 
+    def test_batch_marked_not_taking_part_carries_no_sbd(self):
+        a = self.pupil('FT-1', '2015-05-01')
+        participation = self.register(a, self.fimo)
+        batch_two = RoundResult.objects.create(participation=participation, round_id='q', round_name='Vòng loại Quốc gia', occurrence_id='b2', exam_date='2026-12-06')
+        self.assertEqual(RoundResult.objects.get(pk=batch_two.pk).sbd, 'FT150001')
+        batch_two.refresh_from_db()
+        batch_two.eligibility = 'Không tham gia'
+        batch_two.save()
+        self.assertEqual(RoundResult.objects.get(pk=batch_two.pk).sbd, '')
+        from .contest_number import fill_rounds
+        fill_rounds(a.pk, YEAR, 'FT150001')
+        self.assertEqual(RoundResult.objects.get(pk=batch_two.pk).sbd, '')
+        # Batch 1 is untouched.
+        self.assertEqual(RoundResult.objects.get(participation=participation, occurrence_id='b1').sbd, 'FT150001')
+
     def test_non_ft_contest_gets_no_number(self):
         a = self.pupil('FT-1')
         self.register(a, self.sibo)

@@ -12,6 +12,7 @@
   được xếp thi); dòng giữ chỗ của vòng chưa xếp (chung kết…) để trống.
 """
 import re
+import unicodedata
 from collections import Counter
 
 from django.db import transaction
@@ -64,6 +65,15 @@ def sheet_numbers(session_ids):
         if parsed:
             found.setdefault(candidate_id, Counter())[parsed] += 1
     return found
+
+
+NOT_TAKING_PART = 'khong tham gia'
+
+
+def not_taking_part(result):
+    """"Không tham gia" in the round's eligibility: the pupil does not sit that round/batch."""
+    text = ''.join(c for c in unicodedata.normalize('NFD', str(result.eligibility or '').casefold()) if unicodedata.category(c) != 'Mn').replace('đ', 'd')
+    return re.sub(r'[^a-z]+', ' ', text).strip() == NOT_TAKING_PART
 
 
 def high_water(academic_year):
@@ -138,7 +148,7 @@ def _lock():
 
 def fill_new_round(result):
     """A round the pupil is scheduled for (đợt 2, chung kết…) gets their SBD if the cell is empty."""
-    if result.sbd or not str(result.exam_date or '').strip():
+    if result.sbd or not str(result.exam_date or '').strip() or not_taking_part(result):
         return
     participation = CandidateParticipation.objects.select_related('session').filter(pk=result.participation_id).first()
     if not participation or not is_ft_session(participation.session):
@@ -154,6 +164,8 @@ def fill_rounds(candidate_id, academic_year, sbd, session_ids=None):
     session_ids = session_ids if session_ids is not None else [s.pk for s in ft_sessions(academic_year)]
     filled = 0
     for result in RoundResult.objects.filter(participation__candidate_id=candidate_id, participation__session_id__in=session_ids, sbd='').exclude(exam_date=''):
+        if not_taking_part(result):
+            continue
         result.sbd = sbd
         result.save(update_fields=['sbd', 'updated_at'])
         filled += 1
