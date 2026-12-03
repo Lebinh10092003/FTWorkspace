@@ -338,6 +338,29 @@ class SchoolListReimportTests(TestCase):
         self.run_import()
         self.assertEqual(self.bills(), {('FIMO', 1): (500000, 2), ('FIMO', 2): (250000, 1), ('FIEO', 1): (500000, 2)})
 
+    def test_changed_contact_is_previewed_then_written(self):
+        from .models import Candidate
+        self.run_import()
+        pupil_row = next(r for r in self.rows if r[1] == 'Trần Minh Bình')
+        candidate = Candidate.objects.get(identity='002214012345')
+        candidate.phone, candidate.email, candidate.parent = '0911111111', 'old@example.test', ''
+        candidate.save()
+        # The school sends a new phone and email, and now gives the parent's name.
+        pupil_row[7], pupil_row[8], pupil_row[9] = 'Trần Văn Ba', '0988777666', 'new@example.test'
+        self.content = self.sheet(self.rows)
+        self.client.post('/api/examination/import/school-sheet', {'url': SheetImportEndpointTests.URL, 'action': 'tabs'}, format='json')
+        preview = self.client.post('/api/examination/import/school-sheet', self.options(action='preview'), format='json').data
+        row = next(r for r in preview['rows'] if r['name'] == 'Trần Minh Bình')
+        changes = {c['field']: (c['old'], c['new']) for c in row['changes']}
+        self.assertEqual(changes['phone'], ('0911111111', '0988777666'))
+        self.assertEqual(changes['email'], ('old@example.test', 'new@example.test'))
+        self.assertEqual(changes['parent'], ('', 'Trần Văn Ba'))
+        unchanged = next(r for r in preview['rows'] if r['name'] == 'Nguyễn Minh An')
+        self.assertEqual(unchanged['changes'], [])
+        self.run_import()
+        candidate.refresh_from_db()
+        self.assertEqual((candidate.phone, candidate.email, candidate.parent), ('0988777666', 'new@example.test', 'Trần Văn Ba'))
+
     def test_sibling_sharing_parent_contact_can_be_a_new_profile(self):
         from .models import Candidate
         Candidate.objects.create(id='FT-00461', code='FT-00461', name='Nguyễn Thùy Lâm', birth_date='2014-01-26', phone='0947042552', email='ngoclan87@example.test', sort_key='a')

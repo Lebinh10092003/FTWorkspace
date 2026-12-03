@@ -429,6 +429,27 @@ def match_keys(record):
     return [key for key in keys if key[1]]
 
 
+PROFILE_LABELS = {
+    'name': 'Họ tên', 'birth_date': 'Ngày sinh', 'identity': 'CCCD/Hộ chiếu', 'class_name': 'Lớp', 'school': 'Trường',
+    'parent': 'Phụ huynh', 'phone': 'SĐT', 'email': 'Email', 'city': 'Tỉnh/TP', 'ward': 'Xã/Phường',
+    'address': 'Địa chỉ', 'nationality': 'Quốc tịch', 'grade': 'Khối',
+}
+
+
+def profile_changes(candidate, profile):
+    """What importing this row writes on an existing profile, as commit_plan applies it:
+    a standard value from the school list replaces the web's, any value fills an empty field."""
+    changes = []
+    current_values = {'identity': format_identity(candidate.identity), 'phone': format_phone(candidate.phone)}
+    for field, value in profile.items():
+        current = current_values.get(field, getattr(candidate, field, '') or '')
+        if not value or norm(current) == norm(value):
+            continue
+        if not current or standard_value(field, value):
+            changes.append({'field': field, 'label': PROFILE_LABELS.get(field, field), 'old': str(current), 'new': str(value)})
+    return changes
+
+
 def registered_contests(value, sessions):
     """Expand combined codes while preserving an exact session name or ID."""
     value = cell_text(value)
@@ -618,7 +639,7 @@ def _build_plan(content, options, skip_rows=frozenset()):
                     issue('error', 'Không xác định được duy nhất kỳ tổ chức. Chọn kỳ cho ' + (contest or 'dòng này') + '.', row)
             routes[contest] = {'contest': contest, 'sessionId': target.pk if target else '', 'options': [{'id': s.pk, 'label': f'{s.code} · {s.name} · {s.time}'} for s in possible]}
             system_fee = clean_fee((session_rounds(target) or [{}])[0].get('fee')) if target else None
-            entry = {'row': row, 'name': profile['name'], 'contest': contest, 'profileIndex': profile_index, 'sessionId': target.pk if target else '', 'amount': system_fee if system_fee is not None else file_fees.get(contest), 'note': raw.get('generalNote') or raw.get('note', ''), 'subject': raw.get('subject', ''), 'category': raw.get('category', ''), 'examLanguage': raw.get('examLanguage', ''), 'needsDecision': needs_decision, 'resolvedCode': resolved_code, 'matches': [{'code': c.code, 'name': c.name, 'birthDate': c.birth_date, 'school': c.school, 'reason': a['reason']} for c, a in matches]}
+            entry = {'row': row, 'name': profile['name'], 'contest': contest, 'profileIndex': profile_index, 'sessionId': target.pk if target else '', 'amount': system_fee if system_fee is not None else file_fees.get(contest), 'note': raw.get('generalNote') or raw.get('note', ''), 'subject': raw.get('subject', ''), 'category': raw.get('category', ''), 'examLanguage': raw.get('examLanguage', ''), 'needsDecision': needs_decision, 'resolvedCode': resolved_code, 'changes': profile_changes(candidate, profile) if candidate else [], 'matches': [{'code': c.code, 'name': c.name, 'birthDate': c.birth_date, 'school': c.school, 'reason': a['reason']} for c, a in matches]}
             rows.append(entry)
             if target:
                 key = f'{profile_index}:{target.pk}'
