@@ -109,5 +109,5 @@ def school_sheet_import(request):
             return data
     except ValueError as exc:
         return Response({'error': str(exc)}, status=400)
-    plan_options = {key: value for key, value in options.items() if key != 'url'} | {'sheet': sheet}
+    plan_options = {key: value for key, value in options.items() if key != 'url'} | {'sheet': sheet, 'schoolFromTab': True}
     return run_school_import(content, plan_options, request, lambda: f'Google Sheet {source.get("title") or spreadsheet_id} · tab {sheet}')

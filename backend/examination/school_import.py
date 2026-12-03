@@ -450,6 +450,12 @@ def profile_changes(candidate, profile):
     return changes
 
 
+def school_key(name):
+    """"Trường THCS Phú La" and "THCS Phú La" are the same school."""
+    key = norm(name)
+    return key[len('truong '):] if key.startswith('truong ') else key
+
+
 def registered_contests(value, sessions):
     """Expand combined codes while preserving an exact session name or ID."""
     value = cell_text(value)
@@ -485,7 +491,12 @@ def _build_plan(content, options, skip_rows=frozenset()):
         issue('error', 'Đối tác đã chọn không còn tồn tại. Hãy chọn lại trường.')
     if not partner:
         school = cell_text(incoming_partner['school'] if 'school' in incoming_partner else metadata.get('school'))
-        matched = [p for p in partners if norm(p['school']) == norm(school) and school]
+        if not school and options.get('schoolFromTab'):
+            # A Sheet tab without the school block is named after its school
+            # (chốt 03/12/2026): find the partner by it, or name a new one.
+            school = sheet
+            metadata = dict(metadata) | {'school': sheet}
+        matched = [p for p in partners if school and school_key(p['school']) == school_key(school)]
         if len(matched) > 1:
             issue('error', 'Có nhiều đối tác cùng tên trường. Hãy chọn đối tác cụ thể.')
         elif len(matched) == 1:

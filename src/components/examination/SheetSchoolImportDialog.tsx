@@ -96,7 +96,7 @@ export default function SheetSchoolImportDialog({ idToken, sessions, onClose, on
             <label className={`flex items-start gap-3 px-4 py-3 ${tab.ok ? 'cursor-pointer hover:bg-slate-50' : 'cursor-not-allowed bg-slate-50/60'}`}>
               <input type="checkbox" className="mt-1 h-4 w-4 accent-emerald-600" disabled={!tab.ok} checked={tab.ok && selected.includes(tab.name)} onChange={() => toggle(tab.name)} />
               <span className="min-w-0 flex-1"><b className={tab.ok ? 'text-[#001e40]' : 'text-slate-500'}>{tab.name}</b>
-                {tab.ok ? <span className="block text-xs text-slate-600">{tab.school && tab.school !== tab.name ? `${tab.school} · ` : ''}{tab.rows} học sinh{!tab.school ? ' · chưa có thông tin trường ở đầu tab, nhập ở bước sau' : ''}{tab.notes.length ? ` · ${tab.notes.length} cột đọc theo vị trí mẫu` : ''}</span>
+                {tab.ok ? <span className="block text-xs text-slate-600">{tab.school && tab.school !== tab.name ? `${tab.school} · ` : ''}{tab.rows} học sinh{!tab.school ? ' · chưa có thông tin trường ở đầu tab, tìm đối tác theo tên tab' : ''}{tab.notes.length ? ` · ${tab.notes.length} cột đọc theo vị trí mẫu` : ''}</span>
                   : <span className="mt-0.5 flex items-start gap-1 text-xs text-rose-700"><AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />Không đọc được: {tab.error}</span>}
               </span>
             </label>

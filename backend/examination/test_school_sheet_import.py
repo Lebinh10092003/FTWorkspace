@@ -177,6 +177,28 @@ class SheetImportEndpointTests(TestCase):
         row = next(r for r in preview.data['rows'] if r['name'] == 'Nguyễn Minh An')
         self.assertTrue(row['needsDecision'])
 
+    def test_tab_without_school_block_finds_its_partner_by_tab_name(self):
+        from authentication.models import SystemConfig
+        SystemConfig.objects.create(key='examination_partners', data={'partners': [
+            {'id': 'p-phu-la', 'school': 'Trường THCS Phú La', 'province': 'Hà Nội', 'representative': 'Thầy Hiếu', 'phone': '0912345678', 'email': 'phula@school.test'}]})
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'THCS Phú La', rows=[pupil(1, 'Nguyễn Gia Bảo', '003321500038')])
+        self.content = save(workbook)
+        preview = self.post({'url': self.URL, 'sheet': 'THCS Phú La', 'academicYear': '2026-2027', 'action': 'preview'})
+        self.assertEqual(preview.status_code, 200, preview.data)
+        self.assertFalse(preview.data['newPartner'])
+        self.assertEqual(preview.data['partner']['id'], 'p-phu-la')
+        self.assertTrue(preview.data['canCommit'], preview.data['issues'])
+
+    def test_tab_without_school_block_names_a_new_school_after_the_tab(self):
+        workbook = openpyxl.Workbook()
+        add_tab(workbook, 'THCS Mới', rows=[pupil(1, 'Nguyễn Gia Bảo', '003321500038')])
+        self.content = save(workbook)
+        preview = self.post({'url': self.URL, 'sheet': 'THCS Mới', 'academicYear': '2026-2027', 'action': 'preview'})
+        self.assertTrue(preview.data['newPartner'])
+        self.assertEqual(preview.data['partner']['school'], 'THCS Mới')
+        self.assertFalse(any(issue['message'] == 'Cần nhập tên trường.' for issue in preview.data['issues']))
+
     def test_commit_is_rejected_when_the_tab_changed_after_preview(self):
         options = {'url': self.URL, 'sheet': 'THCS B', 'academicYear': '2026-2027'}
         preview = self.post(options | {'action': 'preview'})
