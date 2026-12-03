@@ -82,6 +82,21 @@ class ContestNumberTests(TestCase):
         # Batch 1 is untouched.
         self.assertEqual(RoundResult.objects.get(participation=participation, occurrence_id='b1').sbd, 'FT150001')
 
+    def test_moving_a_pupil_to_another_batch_keeps_the_sbd(self):
+        """Đợt 3 → đợt 2 when batch 2 registration was extended (03/12/2026)."""
+        from datetime import date
+        from .registration_batch import move_batch
+        rounds = [{'id': 'q', 'name': 'Vòng loại Quốc gia', 'date': '2026-10-11', 'slots': [{'id': 'b1', 'date': '2026-10-11'}, {'id': 'b2', 'date': '2026-12-06'}, {'id': 'b3', 'date': '2027-02-28'}]}]
+        self.fimo.rounds = rounds
+        self.fimo.save()
+        a = self.pupil('FT-1', '2018-11-24')
+        participation = self.register(a, self.fimo, sbd=None)
+        batch_three = RoundResult.objects.create(participation=participation, round_id='q', round_name='Vòng loại Quốc gia', occurrence_id='b3', exam_date='2027-02-28')
+        self.assertEqual(RoundResult.objects.get(pk=batch_three.pk).sbd, 'FT180001')
+        move_batch(participation, rounds[0], str(batch_three.pk), date(2026, 12, 6))
+        moved = RoundResult.objects.get(pk=batch_three.pk)
+        self.assertEqual((moved.occurrence_id, moved.exam_date, moved.sbd), ('b2', '2026-12-06', 'FT180001'))
+
     def test_non_ft_contest_gets_no_number(self):
         a = self.pupil('FT-1')
         self.register(a, self.sibo)

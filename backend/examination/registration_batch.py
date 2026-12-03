@@ -63,8 +63,10 @@ def result_batch_day(result, entry):
 
 
 def batch_result_locked(result):
+    # The SBD belongs to the pupil for the whole year (chốt 03/12/2026), not to
+    # a batch: it moves with the pupil and never locks a batch.
     return any(getattr(result, field) for field in (
-        'exam_room_id', 'room_name', 'sbd', 'time_slot', 'mode', 'location', 'link', 'account', 'password',
+        'exam_room_id', 'room_name', 'time_slot', 'mode', 'location', 'link', 'account', 'password',
         'attendance', 'score', 'score_rate', 'rank', 'result',
     ))
 
