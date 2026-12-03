@@ -8,7 +8,8 @@
 - Sửa ngày sinh sau khi đã cấp không đổi SBD. Lượt bị hủy để trống số đó;
   số thứ tự không bao giờ cấp lại.
 - SBD đã có trên Sheet (đã nhập vào web theo từng vòng) được giữ nguyên;
-  web chỉ điền vào ô SBD còn trống.
+  web chỉ điền vào ô SBD còn trống của vòng/đợt đã có ngày thi (học sinh đã
+  được xếp thi); dòng giữ chỗ của vòng chưa xếp (chung kết…) để trống.
 """
 import re
 from collections import Counter
@@ -122,7 +123,7 @@ def plan_numbers(academic_year):
                        'sbd': format_sbd(yy, next_sequence), 'sequence': next_sequence, 'birthYY': yy})
         next_sequence += 1
     numbers = {n.candidate_id: n.sbd for n in existing.values()} | {i['candidateId']: i['sbd'] for i in adopt + assign}
-    blanks = RoundResult.objects.filter(participation__session_id__in=session_ids, sbd='', participation__candidate_id__in=numbers).count()
+    blanks = RoundResult.objects.filter(participation__session_id__in=session_ids, sbd='', participation__candidate_id__in=numbers).exclude(exam_date='').count()
     return {
         'academicYear': academic_year, 'sessions': [f'{s.code} · {s.name}' for s in sessions],
         'existing': len(existing), 'adopt': adopt, 'assign': assign, 'missing': missing, 'conflicts': conflicts,
@@ -136,8 +137,8 @@ def _lock():
 
 
 def fill_new_round(result):
-    """A round added later (đợt 2, chung kết…) gets the pupil's SBD if the cell is empty."""
-    if result.sbd:
+    """A round the pupil is scheduled for (đợt 2, chung kết…) gets their SBD if the cell is empty."""
+    if result.sbd or not str(result.exam_date or '').strip():
         return
     participation = CandidateParticipation.objects.select_related('session').filter(pk=result.participation_id).first()
     if not participation or not is_ft_session(participation.session):
@@ -152,7 +153,7 @@ def fill_rounds(candidate_id, academic_year, sbd, session_ids=None):
     """Write the SBD into every empty SBD cell of the pupil's FT rounds that year."""
     session_ids = session_ids if session_ids is not None else [s.pk for s in ft_sessions(academic_year)]
     filled = 0
-    for result in RoundResult.objects.filter(participation__candidate_id=candidate_id, participation__session_id__in=session_ids, sbd=''):
+    for result in RoundResult.objects.filter(participation__candidate_id=candidate_id, participation__session_id__in=session_ids, sbd='').exclude(exam_date=''):
         result.sbd = sbd
         result.save(update_fields=['sbd', 'updated_at'])
         filled += 1

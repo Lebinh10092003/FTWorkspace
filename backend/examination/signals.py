@@ -69,7 +69,8 @@ def preserve_school_accounting_metadata(sender, instance, **kwargs):
 
 @receiver(post_save, sender=RoundResult)
 def round_result_contest_number(sender, instance, created, **kwargs):
-    if created and not instance.sbd:
+    # Created for a batch, or given its exam date later (chung kết): fill the SBD.
+    if not instance.sbd and str(instance.exam_date or '').strip():
         from .contest_number import fill_new_round
         fill_new_round(instance)
 

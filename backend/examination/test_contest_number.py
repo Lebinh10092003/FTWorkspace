@@ -43,11 +43,29 @@ class ContestNumberTests(TestCase):
         participation = self.register(a, self.fieo)
         # A later round (đợt 2) gets the same SBD.
         RoundResult.objects.create(participation=participation, round_id='q', round_name='Vòng loại Quốc gia', occurrence_id='b2', exam_date='2026-12-06')
+        # A final the pupil is not scheduled for stays blank; once dated, it gets the SBD.
+        final = RoundResult.objects.create(participation=participation, round_id='n', round_name='Vòng Chung kết Quốc gia')
         self.assertEqual(ContestNumber.objects.filter(candidate=a).count(), 1)
+        self.assertEqual(self.sbds(a), {'FT150001', ''})
+        final.exam_date = '2027-04-25'
+        final.save()
         self.assertEqual(self.sbds(a), {'FT150001'})
         b = self.pupil('FT-2', '2014-09-09')
         self.register(b, self.fieo)
         self.assertEqual(ContestNumber.objects.get(candidate=b).sbd, 'FT140002')
+
+    def test_pupil_added_and_placed_in_batch_in_one_save_gets_the_sbd_in_that_batch(self):
+        """As the school import does: registration and đợt 2 in one transaction."""
+        from datetime import date
+        from django.db import transaction
+        from .registration_batch import add_batch
+        a = self.pupil('FT-9', '2018-02-02')
+        with self.captureOnCommitCallbacks(execute=True):
+            with transaction.atomic():
+                participation = CandidateParticipation.objects.create(candidate=a, session=self.fimo)
+                add_batch(participation, self.fimo.rounds[0], date(2026, 12, 6))
+        result = RoundResult.objects.get(participation__candidate=a)
+        self.assertEqual((result.occurrence_id, result.exam_date, result.sbd), ('b2', '2026-12-06', 'FT180001'))
 
     def test_non_ft_contest_gets_no_number(self):
         a = self.pupil('FT-1')
@@ -77,7 +95,7 @@ class ContestNumberTests(TestCase):
         RoundResult.objects.filter(participation__candidate=b).update(sbd='FT170721')
         CandidateParticipation.objects.create(candidate=c, session=self.fimo)
         ContestNumber.objects.all().delete()
-        RoundResult.objects.create(participation=CandidateParticipation.objects.get(candidate=c), round_id='n', round_name='Vòng Chung kết Quốc gia')
+        RoundResult.objects.create(participation=CandidateParticipation.objects.get(candidate=c), round_id='q', round_name='Vòng loại Quốc gia', occurrence_id='b2', exam_date='2026-12-06')
         plan = plan_numbers(YEAR)
         self.assertEqual(sorted(item['sbd'] for item in plan['adopt']), ['FT170721', 'FT200001'])
         self.assertEqual([item['sbd'] for item in plan['assign']], ['FT150722'])
