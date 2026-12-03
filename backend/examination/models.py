@@ -797,3 +797,23 @@ class LandingLead(models.Model):
     school_city = models.CharField(max_length=300, blank=True, default='')
     message = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+class ContestNumber(models.Model):
+    """SBD của học sinh cho các cuộc thi FermatTech trong một năm học (chốt 03/12/2026).
+
+    Một học sinh một SBD cho mọi vòng, mọi cuộc thi FT của năm học;
+    "FT" + 2 số cuối năm sinh + 4 số thứ tự đăng ký. Số thứ tự không cấp lại.
+    """
+    academic_year = models.CharField(max_length=20)
+    candidate = models.ForeignKey(Candidate, on_delete=models.CASCADE, related_name='contest_numbers')
+    sbd = models.CharField(max_length=20)
+    sequence = models.PositiveIntegerField()
+    birth_yy = models.CharField(max_length=2)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['academic_year', 'candidate'], name='unique_contest_number_candidate'),
+            models.UniqueConstraint(fields=['academic_year', 'sequence'], name='unique_contest_number_sequence'),
+        ]

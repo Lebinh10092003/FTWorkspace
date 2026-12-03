@@ -38,6 +38,17 @@ def participation_changed(sender, instance, **kwargs):
     enqueue_session_candidate(instance.candidate_id, instance.session_id)
 
 
+@receiver(post_save, sender=CandidateParticipation)
+def give_contest_number(sender, instance, created, **kwargs):
+    """First registration of the year in a FermatTech contest gets the pupil's SBD."""
+    if not created:
+        return
+    from .contest_number import ensure_number, is_ft_session
+    session, candidate = instance.session, instance.candidate
+    if is_ft_session(session):
+        transaction.on_commit(lambda: ensure_number(candidate, session), robust=True)
+
+
 @receiver(pre_save, sender=CandidateParticipation)
 def preserve_school_accounting_metadata(sender, instance, **kwargs):
     if instance._state.adding:
@@ -54,6 +65,13 @@ def preserve_school_accounting_metadata(sender, instance, **kwargs):
             if key in previous:
                 data[key] = previous[key]
     instance.registration_data = data
+
+
+@receiver(post_save, sender=RoundResult)
+def round_result_contest_number(sender, instance, created, **kwargs):
+    if created and not instance.sbd:
+        from .contest_number import fill_new_round
+        fill_new_round(instance)
 
 
 @receiver(post_save, sender=RoundResult)

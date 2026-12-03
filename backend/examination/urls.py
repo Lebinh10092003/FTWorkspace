@@ -6,6 +6,7 @@ from . import invigilation, invigilation_guest, invigilation_mail, rooms_from_li
 from .fimo_batch_confirmation import fimo_batch_2_confirmation
 from .school_import import school_import
 from .school_sheet_import import school_sheet_import
+from .contest_number_views import contest_numbers
 
 urlpatterns = [
     path('examination/invigilation/my-shifts', invigilation.my_shifts),
@@ -104,6 +105,7 @@ urlpatterns = [
     path('examination/import/candidates/duplicates', views.import_candidate_duplicates, name='import_candidate_duplicates'),
     path('examination/import/school', school_import),
     path('examination/import/school-sheet', school_sheet_import),
+    path('examination/contest-numbers', contest_numbers),
     path('examination/import/candidates', views.import_candidates, name='import_candidates'),
     path('examination/lognotes/<str:entityKey>', views.lognotes_detail, name='lognotes_detail'),
     path('examination/<str:resource>', views.get_resource_list, name='get_resource_list'),
