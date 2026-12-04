@@ -15,13 +15,16 @@ type Props = {
   onAdd: (candidate: Candidate) => void;
   onMove: (candidate: Candidate, from: CandidateExamHistory) => void;
   onTransfer?: (candidate: Candidate) => void;
+  /** Gỡ thí sinh khỏi kỳ (hồ sơ vẫn giữ). */
+  onRemove?: (candidate: Candidate) => void;
 };
 
 const selectionLimit = 250;
 const control = 'min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-blue-700';
 const action = 'min-h-11 rounded-lg px-2 text-sm font-bold text-sky-800 hover:bg-sky-50 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:text-slate-500';
+const dangerAction = action.replace('text-sky-800', 'text-rose-700').replace('hover:bg-sky-50', 'hover:bg-rose-50');
 
-export default function SessionBatchRoster({ session, candidates, idToken, onUpdated, onAdd, onMove, onTransfer }: Props) {
+export default function SessionBatchRoster({ session, candidates, idToken, onUpdated, onAdd, onMove, onTransfer, onRemove }: Props) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('all');
@@ -125,6 +128,7 @@ export default function SessionBatchRoster({ session, candidates, idToken, onUpd
         <div className="ml-5 flex flex-wrap md:ml-0">
           <button type="button" className={action} aria-label={`Thêm đợt cho ${candidate.name}`} onClick={() => onAdd(candidate)}>Thêm đợt</button>
           {onTransfer && <button type="button" className={action} aria-label={`Đổi cuộc thi của ${candidate.name}`} onClick={() => onTransfer(candidate)}>Đổi cuộc thi</button>}
+          {onRemove && <button type="button" className={dangerAction} aria-label={`Gỡ ${candidate.name} khỏi kỳ thi`} onClick={() => onRemove(candidate)}>Gỡ khỏi kỳ thi</button>}
         </div>
       </li>)}</ul>
       <TablePagination total={visible.length} page={activePage} onPageChange={setPage} label="thí sinh" />

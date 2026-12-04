@@ -1625,6 +1625,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
             setNotice(result.message);
           }}
           tab={sessionTab === "students" ? "all" : sessionTab}
+          onRemoveFromSession={(candidate) => setDeleteTarget({ kind: "enrollment", id: selected.id, code: candidate.code, name: candidate.name })}
           hideTabs
           session={selected}
           candidates={candidates}

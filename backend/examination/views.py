@@ -2130,7 +2130,7 @@ def round_result_detail(request, pk):
     return Response({'candidate': serialize_candidate(candidate)})
 
 @api_view(['DELETE'])
-@permission_classes([IsAdmin])
+@permission_classes([IsManagerOrAdmin])
 def candidate_remove_from_session(request, pk, session_id):
     try:
         cand = Candidate.objects.get(code=pk)
