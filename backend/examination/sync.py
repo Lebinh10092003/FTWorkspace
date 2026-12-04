@@ -2664,6 +2664,13 @@ def sync_single_sheet(spreadsheet_url, ts_vn, sheet_doc_id=None, session_id=None
             incoming.append(cand)
             if len(incoming) > 1000:
                 raise Exception('Mỗi lần chỉ được xử lý tối đa 1.000 hồ sơ. Hãy chia tab nguồn thành nhiều đợt nhỏ hơn.')
+        from .candidate_merge import merged_code_aliases
+        aliases = merged_code_aliases()
+        for cand in incoming:
+            # A code merged into another profile (chốt 04/12/2026) reads as the kept code.
+            merged_into = aliases.get(clean_txt(cand.get('code')).upper())
+            if merged_into:
+                cand['code'] = merged_into
         fingerprint = 'csv:' + hashlib.sha256(raw.encode('utf-8')).hexdigest()
         skipped = []
         if automatic and not preview:

@@ -48,6 +48,8 @@ def drain_session_sheet_queue(limit=100):
                 members = set(CandidateParticipation.objects.filter(session_id=session_id, candidate_id__in=code_by_id).values_list('candidate_id', flat=True))
                 members |= {pk for pk, ids in Candidate.objects.filter(pk__in=code_by_id).values_list('pk', 'session_ids') if session_id in (ids or [])}
                 removed = [code for pk, code in code_by_id.items() if pk not in members]
+                # Profiles deleted or merged away (their id is their FT code) leave the tab too.
+                removed += [job.candidate_id for job in jobs if job.candidate_id not in code_by_id and str(job.candidate_id).upper().startswith('FT-')]
                 codes = [code for pk, code in code_by_id.items() if pk in members]
                 failures, held = [], set()
                 for sheet in destinations(session_id):
