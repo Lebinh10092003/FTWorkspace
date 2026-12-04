@@ -509,6 +509,18 @@ class SchoolImportTests(TestCase):
         minh.refresh_from_db()
         self.assertEqual((minh.class_name, minh.phone), ('1A5', '0979589798'))
 
+    def test_swapped_date_cell_keeps_the_web_birth_date(self):
+        # Chốt 04/12/2026: a date cell read month-first ("10/04/2020" became 4 Oct) keeps the web's date.
+        from datetime import datetime
+        minh = Candidate.objects.create(id='FT-01138', code='FT-01138', name='Nguyễn Nhật Minh', birth_date='2020-04-10',
+                                        identity='001220020842', class_name='1A5', grade='1', sort_key='minh')
+        rows = [[1, 'Nguyễn Nhật Minh', datetime(2020, 10, 4), '001220020842', '1A5', 'TESTA', 250000, 'Nguyễn Hoa Huệ', '0979589798', 'minh@example.test', '']]
+        preview = self.preview(self.workbook(rows))
+        self.assertTrue(any('đảo ngày/tháng' in issue['message'] for issue in preview.data['issues']))
+        self.commit(self.workbook(rows))
+        minh.refresh_from_db()
+        self.assertEqual(minh.birth_date, '2020-04-10')
+
     def test_faulty_rows_are_skipped_and_other_pupils_import(self):
         rows = [r[:] for r in self.rows]
         rows[0][5] = 'UNKNOWN'

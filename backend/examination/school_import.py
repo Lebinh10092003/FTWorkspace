@@ -471,6 +471,13 @@ def swapped_birth_date(current, value):
     return bool(a and b and a.group(1) == b.group(1) and a.group(2) == b.group(3) and a.group(3) == b.group(2) and a.group(2) != a.group(3))
 
 
+def swapped_birth_date(current, value):
+    """``value`` is ``current`` with day and month exchanged (both ≤ 12)."""
+    a = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', str(current or ''))
+    b = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', str(value or ''))
+    return bool(a and b and a.group(1) == b.group(1) and a.group(2) == b.group(3) and a.group(3) == b.group(2) and a.group(2) != a.group(3))
+
+
 def school_value_replaces(field, current, value):
     """A school-list value replaces the web's when it meets the standard (chốt 30/11/2026), except a
     bare "Lớp 1" over a real class of that grade ("1A5")."""
@@ -666,6 +673,11 @@ def _build_plan(content, options, skip_rows=frozenset()):
         elif matches and not candidate and forced != '__new__':
             issue('error', 'Cần xác nhận hồ sơ có khả năng trùng.', row)
         needs_decision = bool(matches) and not candidate and forced != '__new__'
+        if candidate and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(raw.get('dob') or '').strip()) and swapped_birth_date(candidate.birth_date, profile['birth_date']):
+            # A real date cell that a US-locale Sheet read month-first (10/04 became 4 Oct):
+            # the web's date stays (chốt 04/12/2026). A typed "dd/mm/yyyy" still wins.
+            issue('warning', f'Ô ngày sinh {profile["birth_date"][8:10]}/{profile["birth_date"][5:7]}/{profile["birth_date"][:4]} là ngày bị Google Sheets đảo ngày/tháng; giữ ngày trên web {candidate.birth_date[8:10]}/{candidate.birth_date[5:7]}/{candidate.birth_date[:4]}.', row)
+            profile['birth_date'] = candidate.birth_date
         resolved_code = candidate.code if candidate else ('__new__' if forced == '__new__' or not matches else '')
         same_profiles = [(i, p) for i, p in enumerate(profiles) if (candidate and p['candidateId'] == candidate.pk) or (school_match(p['profile'], profile) or {}).get('status') == 'confirmed']
         if name_only and not same_profiles and len(same_name_in_file) == 1:
