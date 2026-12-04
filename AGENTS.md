@@ -12,6 +12,7 @@
    - Ô trống trên Sheet không xóa dữ liệu web. Hồ sơ không có trên Sheet không bị xóa.
    - Chỉ ghi dòng mới hoặc dòng có thay đổi, không ghi lại cả tab.
    - Dòng không ghép chắc chắn được (mã FT không khớp người, nghi trùng, trùng tên mà thiếu định danh): **chỉ bỏ qua dòng đó** và ghi vào nhật ký kỳ (`LogNote`). Không chặn các dòng khác.
+   - Chống dán nhầm (chốt 04/12/2026, `pasted_profile_reason`, `plausible_person_name`, `duplicated_code_rows` trong `sync.py`): họ tên không hợp lệ ("F", "`", một chữ, có số) không tạo và không đổi tên hồ sơ; dòng có mã FT mà họ tên khác hẳn hồ sơ (chỉ nhận sửa chính tả/tên đệm: giữ họ và tên chính, hoặc gần giống), hoặc đổi cùng lúc ngày sinh và SĐT/email, hoặc một mã nằm ở nhiều dòng với thông tin khác nhau: bỏ qua dòng đó và ghi nhật ký. Sửa SĐT/email riêng lẻ vẫn tự cập nhật.
    - Thay đổi web còn đang chờ ghi ra Sheet (job vừa vào hàng đợi, chưa thử, dưới 10 phút) thì không bị giá trị cũ trên Sheet đè lên.
 
 ### Kích hoạt: theo sự kiện, không quét liên tục

@@ -1919,6 +1919,66 @@ class SheetChangeScanTests(TestCase):
         self.assertEqual(candidate.name, 'Nguyễn Minh An')
         self.assertEqual(candidate.email or '', '')
 
+    def test_stray_character_in_name_cell_creates_and_renames_no_one(self):
+        # Chốt 04/12/2026: "F" dán nhầm vào ô họ tên không tạo thí sinh "F", không đổi tên ai.
+        self.automatic_source()
+        candidate = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', identity='001214012345', sort_key='khuong')
+        raw = ('Mã hồ sơ,Họ và tên,Số CCCD/Hộ chiếu,Email\n'
+               'FT-KHUONG,F,001214012345,k@example.test\n'
+               ',F,,\n'
+               ',Trần Thu Hà,,ha@example.test\n')
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 2)
+        candidate.refresh_from_db()
+        self.assertEqual(candidate.name, 'Nguyễn Hữu Khương')
+        self.assertEqual(candidate.email or '', '')
+        self.assertFalse(Candidate.objects.filter(name__in=['F', 'f']).exists())
+        self.assertTrue(Candidate.objects.filter(name='Trần Thu Hà').exists())
+        self.assertTrue(LogNote.objects.filter(entity_key=f'session-{self.session.pk}', content__contains='không hợp lệ').exists())
+
+    def test_other_pupils_name_pasted_over_a_row_is_skipped_but_typo_fixes_apply(self):
+        # Họ tên học sinh khác dán đè lên dòng (cùng CCCD cũ) không đổi tên hồ sơ; sửa lỗi chính tả vẫn nhận.
+        self.automatic_source()
+        khuong = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', identity='001214012345', sort_key='khuong')
+        dat = Candidate.objects.create(id='FT-DAT', code='FT-DAT', name='Nguyễn Tiến Đath', identity='001213099999', sort_key='dat')
+        nam = Candidate.objects.create(id='FT-NAM', code='FT-NAM', name='Trần Đức Nam', identity='001214088888', sort_key='nam')
+        raw = ('Mã hồ sơ,Họ và tên,Số CCCD/Hộ chiếu\n'
+               'FT-KHUONG,Nguyễn Gia Bảo,001214012345\n'
+               'FT-DAT,Nguyễn Tiến Đạt,001213099999\n'
+               'FT-NAM,Trần Bảo Nam,001214088888\n')
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 1)
+        for candidate in (khuong, dat, nam):
+            candidate.refresh_from_db()
+        self.assertEqual(khuong.name, 'Nguyễn Hữu Khương')
+        self.assertEqual(dat.name, 'Nguyễn Tiến Đạt')
+        self.assertEqual(nam.name, 'Trần Bảo Nam')
+        self.assertFalse(Candidate.objects.filter(name='Nguyễn Gia Bảo').exists())
+
+    def test_birth_date_and_contact_pasted_together_on_a_row_without_cccd_is_skipped(self):
+        self.automatic_source()
+        khuong = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', birth_date='2014-01-13',
+                                          phone='0376194936', email='khuong@example.test', sort_key='khuong')
+        anh = Candidate.objects.create(id='FT-ANH', code='FT-ANH', name='Nguyễn Anh Thư', birth_date='2014-04-03',
+                                       phone='0914571789', email='old@example.test', sort_key='anh')
+        raw = ('Mã hồ sơ,Họ và tên,Ngày sinh,Số điện thoại,Email\n'
+               'FT-KHUONG,Nguyễn Hữu Khương,06/06/2013,0398006945,bao@example.test\n'
+               'FT-ANH,Nguyễn Anh Thư,03/04/2014,0976049899,new@example.test\n')
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 1)
+        khuong.refresh_from_db()
+        anh.refresh_from_db()
+        self.assertEqual((khuong.birth_date, khuong.phone, khuong.email), ('2014-01-13', '0376194936', 'khuong@example.test'))
+        # A contact correction alone (the 03/12 Thành Công fix) still reaches the web.
+        self.assertEqual((anh.phone, anh.email), ('0976049899', 'new@example.test'))
+
+    def test_one_code_on_two_rows_with_different_details_updates_neither(self):
+        self.automatic_source()
+        bao = Candidate.objects.create(id='FT-BAO', code='FT-BAO', name='Nguyễn Gia Bảo', email='bao@example.test', sort_key='bao')
+        raw = ('Mã hồ sơ,Họ và tên,Email\n'
+               'FT-BAO,Nguyễn Gia Bảo,bao@example.test\n'
+               'FT-BAO,Nguyễn Gia Bảo,khuong@example.test\n')
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 2)
+        bao.refresh_from_db()
+        self.assertEqual(bao.email, 'bao@example.test')
+
     def test_source_without_a_candidate_name_header_is_not_imported(self):
         self.automatic_source()
         self.assertEqual(self.scan_csv('Trường,Email\nTrường A,an@example.test\n')['failed'], 1)

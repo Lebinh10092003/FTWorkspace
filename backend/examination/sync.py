@@ -6,6 +6,7 @@ import logging
 import re
 import requests
 import datetime
+import difflib
 import uuid
 import unicodedata
 import urllib.parse
@@ -223,6 +224,69 @@ def code_matches_candidate(incoming, existing):
     if incoming_identity and existing_identity:
         return incoming_identity == existing_identity
     return normalise_str(incoming.get('name')) == normalise_str(existing.name)
+
+
+def name_words(value):
+    """Accent-free lowercase words of a person's name ("Nguyễn Tiến Đạt" -> ["nguyen", "tien", "dat"])."""
+    text = clean_txt(value).casefold().replace(chr(273), 'd')
+    text = ''.join(char for char in unicodedata.normalize('NFD', text) if not unicodedata.combining(char))
+    return re.findall(r'[^\W_]+', text)
+
+
+def plausible_person_name(value):
+    """A full name: at least two words, letters only. A stray "F" or "`" pasted into the cell is not one."""
+    words = name_words(value)
+    return len(words) >= 2 and all(word.isalpha() for word in words)
+
+
+def name_change_is_correction(old, new):
+    """A Sheet edit of a known pupil's name that fixes a typo or a middle name, not a different pupil.
+
+    Accents, a typo ("Đath" -> "Đạt") or a changed middle name ("Trần Đức Nam" ->
+    "Trần Bảo Nam", same family and given name) pass. "Nguyễn Hữu Khương" ->
+    "Nguyễn Gia Bảo" is another pupil's name pasted over the row.
+    """
+    a, b = name_words(old), name_words(new)
+    if not a or a == b:
+        return True
+    if len(a) >= 2 and len(b) >= 2 and a[0] == b[0] and a[-1] == b[-1]:
+        return True
+    return difflib.SequenceMatcher(None, ' '.join(a), ' '.join(b)).ratio() >= 0.85
+
+
+def pasted_profile_reason(item, existing):
+    """Why a coded Sheet row looks like another pupil's data pasted over it ('' when it does not)."""
+    if not existing:
+        return ''
+    if not name_change_is_correction(existing.name, item.get('name')):
+        return (f'Họ tên trên Sheet "{clean_txt(item.get("name"))}" khác hẳn hồ sơ {existing.code} ({existing.name}); '
+                'nghi dán nhầm dòng của học sinh khác, không cập nhật. Nếu đúng là đổi tên, sửa trên web.')
+    _, new_birth = birth_date_parts(item.get('birth_date'))
+    _, old_birth = birth_date_parts(existing.birth_date)
+    contact_changed = any(
+        new and old and new != old
+        for new, old in (
+            (normalized_phone(item.get('phone')), normalized_phone(existing.phone)),
+            (normalized_email(item.get('email')), normalized_email(existing.email)),
+        )
+    )
+    if new_birth and old_birth and new_birth != old_birth and contact_changed:
+        return (f'Dòng {existing.code} ({existing.name}) đổi cùng lúc ngày sinh và số điện thoại/email; '
+                'nghi dán nhầm thông tin học sinh khác, không cập nhật. Nếu đúng, sửa trên web.')
+    return ''
+
+
+def duplicated_code_rows(incoming):
+    """Codes written on several rows of the tab with different pupil details ({code: [names]})."""
+    fields = ('name', 'birth_date', 'identity', 'phone', 'email', 'school', 'class_name')
+    seen = {}
+    for item in incoming:
+        code = clean_txt(item.get('code')).upper()
+        if code:
+            seen.setdefault(code, set()).add(tuple(normalise_str(item.get(field)) for field in fields))
+    return {code for code, versions in seen.items() if len(versions) > 1}
+
+
 def next_code(existing_codes_set, offset=0):
     """Return the next stable, human-readable FermatTech candidate code."""
     numbers = [int(match.group(1)) for code in existing_codes_set if (match := re.fullmatch(r'FT-(\d+)', str(code).strip().upper()))]
@@ -2443,6 +2507,7 @@ def automatic_import_rows(incoming, headers, columns, raw, session_id, source_ur
         normalise_str(name) for name in Candidate.objects.filter(participations__session_id=session_id).values_list('name', flat=True)
     } if session_id else set()
     names_by_code = {}
+    clashing_codes = duplicated_code_rows(incoming)
     selected, skipped, skipped_blocks = [], [], []
     for item, record in zip(incoming, comparison['records']):
         preview = record['_preview']
@@ -2452,13 +2517,20 @@ def automatic_import_rows(incoming, headers, columns, raw, session_id, source_ur
                                'code': item.get('code', ''), 'reason': reason} for reason in preview.get('skippedBlocks') or [])
         code = clean_txt(item.get('code')).upper()
         reason = ''
-        if code:
+        if not plausible_person_name(item.get('name')):
+            # A stray character pasted into the name cell never becomes a pupil or renames one.
+            reason = f'Họ tên "{clean_txt(item.get("name"))}" không hợp lệ (cần đủ họ và tên).'
+        elif code:
             previous_name = names_by_code.setdefault(code, item['name'])
             existing_candidate = existing_by_code.get(code)
             if normalise_str(previous_name) != normalise_str(item['name']):
                 reason = f'Mã hồ sơ {code} đang dùng cho nhiều học sinh khác nhau trên Sheet.'
+            elif code in clashing_codes:
+                reason = f'Mã hồ sơ {code} nằm ở nhiều dòng với thông tin khác nhau; nghi dán trùng dòng, không cập nhật.'
             elif existing_candidate and not code_matches_candidate(item, existing_candidate):
                 reason = f'Mã hồ sơ {code} trên Sheet không khớp họ tên/CCCD của hồ sơ {existing_candidate.name} trên web.'
+            else:
+                reason = pasted_profile_reason(item, existing_candidate)
         if not reason and status == 'conflict':
             reason = 'Có hồ sơ trên web gần giống học sinh này; cần chọn đúng hồ sơ trước khi ghép.'
         if not reason and status == 'new' and normalise_str(item['name']) in session_names:
