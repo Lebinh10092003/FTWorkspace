@@ -261,8 +261,26 @@ def duplicated_code_rows(incoming):
     return {code for code, versions in seen.items() if len(versions) > 1}
 
 
+REUSABLE_CODES_KEY = 'examination-reusable-candidate-codes'
+
+
+def reusable_candidate_codes():
+    """Codes freed by a removed junk profile (FT-00324, chốt 04/12/2026); new pupils take them first."""
+    config = SystemConfig.objects.filter(key=REUSABLE_CODES_KEY).first()
+    codes = (config.data or {}).get('codes') if config else None
+    return [str(code).strip().upper() for code in (codes or []) if str(code).strip()]
+
+
 def next_code(existing_codes_set, offset=0):
-    """Return the next stable, human-readable FermatTech candidate code."""
+    """Return the next stable, human-readable FermatTech candidate code.
+
+    A freed code (see ``reusable_candidate_codes``) is handed out first, once.
+    """
+    if offset <= 0:
+        taken = {str(code).strip().upper() for code in existing_codes_set}
+        for code in reusable_candidate_codes():
+            if code not in taken and not Candidate.objects.filter(code__iexact=code).exists():
+                return code
     numbers = [int(match.group(1)) for code in existing_codes_set if (match := re.fullmatch(r'FT-(\d+)', str(code).strip().upper()))]
     seq = max(numbers, default=0) + 1 + max(offset, 0)
     candidate = f"FT-{seq:05d}"

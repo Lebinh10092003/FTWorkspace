@@ -6,6 +6,32 @@ type LogNote = { id: string; time: string; createdAt?: string; actor: string; ac
 type Props = { entityKey: string; title?: string; systemEvents?: SystemEvent[]; actor?: string | null; canWrite: boolean; idToken?: string | null };
 
 const storageKey = (entityKey: string) => `ft-examination-lognotes:${entityKey}`;
+/** Bản đệm chỉ giữ các dòng mới nhất; toàn bộ lognote vẫn tải từ máy chủ. */
+const CACHE_LIMIT = 200;
+
+/**
+ * Ghi bản đệm lognote vào localStorage mà không bao giờ làm hỏng trang.
+ * Kỳ có hàng nghìn dòng (đồng bộ Sheet) từng vượt hạn mức ~5 MB của trình duyệt:
+ * khi đầy, xóa bản đệm lognote của các trang khác rồi thử lại, vẫn đầy thì bỏ qua.
+ */
+function writeCache(key: string, notes: LogNote[]) {
+  const value = JSON.stringify(notes.slice(0, CACHE_LIMIT));
+  try {
+    localStorage.setItem(key, value);
+    return;
+  } catch {
+    // Hết dung lượng: dọn bản đệm cũ bên dưới.
+  }
+  try {
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const other = localStorage.key(index);
+      if (other && other !== key && other.startsWith('ft-examination-lognotes:')) localStorage.removeItem(other);
+    }
+    localStorage.setItem(key, value);
+  } catch {
+    try { localStorage.removeItem(key); } catch { /* bộ nhớ trình duyệt không dùng được */ }
+  }
+}
 const labels: Record<string, string> = {
   province: 'Tỉnh/Thành phố', ward: 'Phường/Xã', school: 'Trường', level: 'Cấp học', representative: 'Đại diện', phone: 'Số điện thoại', email: 'Email',
   contests: 'Các cuộc thi đã tham gia', studentCounts: 'Số học sinh cộng tác', name: 'Tên lớp', sessionId: 'Kỳ tổ chức', subject: 'Nội dung ôn tập',
@@ -126,7 +152,7 @@ export function appendLogNote(entityKey: string, content: string, actor = 'Hệ 
   const createdAt = new Date().toISOString();
   const optimisticId = `pending-${Date.now()}-${Math.random()}`;
   const next = [{ id: optimisticId, time: new Date(createdAt).toLocaleString('vi-VN'), createdAt, actor, content: readableContent, system, pending: true }, ...current];
-  localStorage.setItem(key, JSON.stringify(next));
+  writeCache(key, next);
   window.dispatchEvent(new CustomEvent('ft-examination-lognote', { detail: entityKey }));
   fetch(`/api/examination/lognotes/${encodeURIComponent(entityKey)}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
@@ -137,12 +163,12 @@ export function appendLogNote(entityKey: string, content: string, actor = 'Hệ 
     let stored: LogNote[] = [];
     try { stored = JSON.parse(localStorage.getItem(key) || '[]'); } catch { stored = []; }
     const reconciled = [body.note as LogNote, ...stored.filter(note => note.id !== optimisticId && note.id !== body.note.id)];
-    localStorage.setItem(key, JSON.stringify(reconciled));
+    writeCache(key, reconciled);
     window.dispatchEvent(new CustomEvent('ft-examination-lognote', { detail: entityKey }));
   }).catch(error => {
     let stored: LogNote[] = [];
     try { stored = JSON.parse(localStorage.getItem(key) || '[]'); } catch { stored = []; }
-    localStorage.setItem(key, JSON.stringify(stored.filter(note => note.id !== optimisticId)));
+    writeCache(key, stored.filter(note => note.id !== optimisticId));
     window.dispatchEvent(new CustomEvent('ft-examination-lognote', { detail: entityKey }));
     window.dispatchEvent(new CustomEvent('ft-examination-lognote-error', { detail: { entityKey, content: readableContent, message: error instanceof Error ? error.message : 'Không thể lưu lognote.' } }));
     console.warn('Không thể lưu lognote:', error);
@@ -179,10 +205,13 @@ export default function LogNotes({ entityKey, title = 'Lognote & lịch sử tha
           if (!Array.isArray(data)) throw new Error('Dữ liệu lognote không đúng định dạng.');
           setNotes(current => {
             const pending = current.filter(note => note.pending);
-            const merged = [...pending, ...data.filter(note => !pending.some(item => item.id === note.id))];
-            localStorage.setItem(storageKey(entityKey), JSON.stringify(merged));
-            return merged;
+            return [...pending, ...data.filter(note => !pending.some(item => item.id === note.id))];
           });
+          // Ghi bản đệm ngoài hàm cập nhật state: lỗi bộ nhớ không làm hỏng khung lognote.
+          let cached: LogNote[] = [];
+          try { cached = JSON.parse(localStorage.getItem(storageKey(entityKey)) || '[]'); } catch { cached = []; }
+          const pending = cached.filter(note => note.pending);
+          writeCache(storageKey(entityKey), [...pending, ...data.filter((note: LogNote) => !pending.some(item => item.id === note.id))]);
           setLoadMessage('');
         })
         .catch(error => setLoadMessage(error instanceof Error ? error.message : 'Không thể tải lognote từ máy chủ.'));
