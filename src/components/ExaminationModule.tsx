@@ -1626,6 +1626,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
           }}
           tab={sessionTab === "students" ? "all" : sessionTab}
           onRemoveFromSession={(candidate) => setDeleteTarget({ kind: "enrollment", id: selected.id, code: candidate.code, name: candidate.name })}
+          onReload={async () => { const refreshed = await api("/bootstrap"); setCandidates(refreshed.candidates || []); setSessions(refreshed.sessions || []); }}
           hideTabs
           session={selected}
           candidates={candidates}
