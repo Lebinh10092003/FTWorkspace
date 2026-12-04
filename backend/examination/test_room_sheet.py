@@ -152,3 +152,17 @@ class RoomSheetTests(TestCase):
         self.assertEqual(saved.data['url'], 'https://docs.google.com/spreadsheets/d/roomfile/edit')  # the general file is unchanged
         self.assertEqual([(item['examDate'], item['url']) for item in saved.data['files']],
                          [('', 'https://docs.google.com/spreadsheets/d/roomfile/edit'), ('2026-12-06', 'https://docs.google.com/spreadsheets/d/dot2File/edit')])
+
+    def test_guest_invigilators_are_listed_and_rooms_follow_their_number(self):
+        later = ExamRoom.objects.create(session=self.session, round_id='round-national', occurrence_id='ca-1', round_name='Vòng loại Quốc gia',
+            common_name='Room', room_number='10', label='Room 10', mode=ExamRoom.MODE_ONLINE, link='https://meet.google.com/x', position=0)
+        ExamRoom.objects.filter(pk=self.rooms['ca-1'].pk).update(position=5)
+        candidate = Candidate.objects.create(id='FT-R8', code='FT-R8', name='Vũ Hà', birth_date='2014-01-01', sort_key='ha')
+        participation = CandidateParticipation.objects.create(candidate=candidate, session=self.session)
+        RoundResult.objects.create(participation=participation, round_id='round-national', round_name='Vòng loại Quốc gia',
+            occurrence_id='ca-1', exam_room=later, exam_date='2026-10-11', time_slot='9:00-10:00')
+        ExamInvigilationShift.objects.create(session=self.session, exam_room=later, occurrence_id='y', round_name='x', label='Ca 1',
+            room_number='10', guest_name='Lê Thị Nga', starts_at=timezone.now(), ends_at=timezone.now() + timezone.timedelta(hours=1))
+        tabs = room_tabs(self.session)
+        self.assertEqual([title for title, _ in tabs], ['Danh sách phòng', 'Ca 1 - Room 1', 'Ca 1 - Room 10', 'Ca 2 - Room 1'])
+        self.assertEqual(tabs[2][1][2][0], 'Giám thị: Lê Thị Nga')

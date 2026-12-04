@@ -74,7 +74,9 @@ def room_tabs(session, only_date='', skip_dates=()):
     rooms = list(ExamRoom.objects.filter(session=session).annotate(seated=Count('assignments')).filter(seated__gt=0))
     if only_date or skip_dates:
         rooms = [room for room in rooms if (room_exam_date(room, slots) == only_date if only_date else room_exam_date(room, slots) not in skip_dates)]
-    rooms.sort(key=lambda room: (round_order.get(room.round_id, 99), slots.get(room.occurrence_id, (99, {}))[0], room.position, room.room_number))
+    # Rooms read in their number order (Phòng thi 01, 02…) within each round and ca.
+    rooms.sort(key=lambda room: (round_order.get(room.round_id, 99), slots.get(room.occurrence_id, (99, {}))[0],
+                                 [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', room.room_number or '')], room.position))
     several_rounds = len({room.round_id for room in rooms}) > 1
     tabs, overview = [], []
     for room in rooms:
@@ -84,8 +86,10 @@ def room_tabs(session, only_date='', skip_dates=()):
         batch = str(slot.get('label') or '').strip() or (first.time_slot if first else '') or 'Ca thi'
         time_text = (first.time_slot if first and first.time_slot else str(slot.get('time') or ''))
         date_text = _date(first.exam_date if first and first.exam_date else slot.get('date'))
-        invigilators = sorted({profile.name or profile.email for shift in ExamInvigilationShift.objects.filter(exam_room=room, enabled=True)
-                               for profile in shift.invigilators.all()})
+        shifts = list(ExamInvigilationShift.objects.filter(exam_room=room, enabled=True).prefetch_related('invigilators'))
+        # Staff with a Workspace account and invigilators who use a guest link.
+        invigilators = sorted({profile.name or profile.email for shift in shifts for profile in shift.invigilators.all()}
+                              | {shift.guest_name.strip() for shift in shifts if (shift.guest_name or '').strip()})
         title = _tab_title(f"{(room.round_name + ' - ') if several_rounds else ''}{batch} - {room.label}")
         values = [
             [f'{session.code} · {room.round_name} · {batch}' + (f' ({time_text})' if time_text else '') + (f' · {date_text}' if date_text else '')],
