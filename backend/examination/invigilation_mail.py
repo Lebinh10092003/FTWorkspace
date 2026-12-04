@@ -272,7 +272,8 @@ def service_account_email():
 @api_view(['GET', 'POST'])
 @permission_classes([IsWorkspaceAuthenticated])
 def room_sheet(request):
-    """Where the room output Sheet of a session is, and attach one from Coi thi."""
+    """Where the room output Sheets of a session are (one per đợt, or one for all), and attach one from Coi thi."""
+    from .room_sheet import batch_dates, room_sheets
     if not can_manage(request):
         return Response({'error': 'Chỉ quản lý khảo thí được gắn Sheet phân phòng.'}, status=403)
     session = get_object_or_404(ExamSession, pk=str(request.query_params.get('sessionId') or request.data.get('sessionId') or ''))
@@ -280,19 +281,27 @@ def room_sheet(request):
         from integrations.google_sheets import extract_spreadsheet_id
         from .views import ensure_room_sheet_source
         url = str(request.data.get('url') or '').strip()
+        exam_date = str(request.data.get('examDate') or '').strip()
         if url and not extract_spreadsheet_id(url):
             return Response({'error': 'Link Google Sheet không hợp lệ.'}, status=400)
-        ensure_room_sheet_source(session, url, created_by=getattr(request.user, 'email', None))
+        if exam_date and exam_date not in batch_dates(session):
+            return Response({'error': 'Đợt thi không thuộc kỳ tổ chức này.'}, status=400)
+        ensure_room_sheet_source(session, url, created_by=getattr(request.user, 'email', None), exam_date=exam_date)
         if url:
             from .room_sheet import mark_room_sheet_dirty
             from .candidate_sheet_queue import launch_candidate_sheet_worker
             mark_room_sheet_dirty(session.pk)
             launch_candidate_sheet_worker()
-    sheet = ExaminationSheet.objects.filter(session_id=session.pk, stage='room-output').first()
-    return Response({
-        'url': sheet.url if sheet else '',
-        'lastExportAt': sheet.last_export_at.isoformat() if sheet and sheet.last_export_at else '',
-        'lastError': sheet.last_error if sheet else '',
-        'pending': bool(sheet and sheet.url and not sheet.last_content_fingerprint),
-        'serviceAccount': service_account_email(),
-    })
+    def state(sheet):
+        return {
+            'url': sheet.url if sheet else '',
+            'examDate': sheet.sheet_tab if sheet else '',
+            'lastExportAt': sheet.last_export_at.isoformat() if sheet and sheet.last_export_at else '',
+            'lastError': sheet.last_error if sheet else '',
+            'pending': bool(sheet and sheet.url and not sheet.last_content_fingerprint),
+        }
+    files = room_sheets(session.pk)
+    general = next((sheet for sheet in files if not sheet.sheet_tab), None)
+    # The top-level fields keep describing the general file (one file for every đợt).
+    return Response({**state(general), 'files': [state(sheet) for sheet in files], 'batches': batch_dates(session),
+                     'serviceAccount': service_account_email()})

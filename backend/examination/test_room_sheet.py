@@ -74,3 +74,81 @@ class RoomSheetTests(TestCase):
         Candidate.objects.filter(code='FT-R1').update(email='moi@example.test')
         self.assertEqual(export_room_sheet(self.session.pk)['tabs'], 3)
         service.spreadsheets().values().batchUpdate.assert_called()
+
+    def _second_batch(self):
+        # Đợt 2 on another day, written to its own file (chốt 04/12/2026).
+        rounds = list(self.session.rounds)
+        rounds[0] = {**rounds[0], 'slots': rounds[0]['slots'] + [{'id': 'd2-ca-1', 'date': '2026-12-06', 'time': '09:00-10:00', 'label': 'Ca 1'}]}
+        self.session.rounds = rounds
+        self.session.save(update_fields=['rounds'])
+        room = ExamRoom.objects.create(session=self.session, round_id='round-national', occurrence_id='d2-ca-1', round_name='Vòng loại Quốc gia',
+            common_name='Phòng thi', room_number='01', label='Phòng thi 01', mode=ExamRoom.MODE_ONLINE, link='https://meet.google.com/gxf-uoqt-trm')
+        candidate = Candidate.objects.create(id='FT-R9', code='FT-R9', name='Đỗ Minh', birth_date='2019-01-02', sort_key='minh')
+        participation = CandidateParticipation.objects.create(candidate=candidate, session=self.session)
+        RoundResult.objects.create(participation=participation, round_id='round-national', round_name='Vòng loại Quốc gia',
+            occurrence_id='d2-ca-1', exam_room=room, sbd='', exam_date='2026-12-06', time_slot='9:00-10:00')
+        return ExaminationSheet.objects.create(id='room-out-2', name='Phân phòng đợt 2', url='https://docs.google.com/spreadsheets/d/roomfile2/edit',
+            session_id=self.session.pk, sheet_tab='2026-12-06', stage='room-output', created_at=timezone.now(), updated_at=timezone.now())
+
+    def test_a_batch_with_its_own_file_leaves_the_general_file(self):
+        self._second_batch()
+        self.assertEqual([title for title, _ in room_tabs(self.session, only_date='2026-12-06')], ['Danh sách phòng', 'Ca 1 - Phòng thi 01'])
+        self.assertEqual([title for title, _ in room_tabs(self.session, skip_dates={'2026-12-06'})], ['Danh sách phòng', 'Ca 1 - Room 1', 'Ca 2 - Room 1'])
+        self.assertEqual(len(room_tabs(self.session)), 4)
+
+    @patch('examination.invigilation.sheet_service')
+    def test_a_file_without_permission_does_not_stop_the_other_batch_file(self, build):
+        second = self._second_batch()
+        written = []
+
+        class Denied(Exception):
+            pass
+
+        def service_for():
+            service = MagicMock()
+            def get(spreadsheetId, fields):
+                response = MagicMock()
+                if spreadsheetId == 'roomfile':
+                    response.execute.side_effect = Denied('The caller does not have permission')
+                else:
+                    written.append(spreadsheetId)
+                    response.execute.return_value = {'sheets': [{'properties': {'title': 'Trang tính1', 'sheetId': 0}}]}
+                return response
+            service.spreadsheets().get = get
+            service.spreadsheets().values().get().execute.return_value = {'values': []}
+            def batch_update(spreadsheetId, body):
+                response = MagicMock()
+                response.execute.return_value = {'replies': [
+                    {'addSheet': {'properties': {'title': item['addSheet']['properties']['title'], 'sheetId': index + 1}}}
+                    for index, item in enumerate(body['requests']) if 'addSheet' in item]}
+                return response
+            service.spreadsheets().batchUpdate = batch_update
+            return service
+        build.side_effect = service_for
+        from .room_sheet import refresh_room_sheet_safely
+        self.assertIsNone(refresh_room_sheet_safely(self.session.pk))
+        self.assertEqual(written, ['roomfile2'])
+        second.refresh_from_db()
+        general = ExaminationSheet.objects.get(pk='room-out')
+        self.assertEqual(second.last_error, '')
+        self.assertNotEqual(second.last_content_fingerprint, '')
+        self.assertIn('permission', general.last_error)
+        self.assertEqual(general.last_content_fingerprint, '')  # stays queued
+
+    def test_room_file_of_one_batch_is_attached_from_coi_thi(self):
+        self._second_batch()
+        ExaminationSheet.objects.filter(pk='room-out-2').delete()
+        manager = UserProfile.objects.create(email='lead-room@example.test', name='Lead', role='ADMIN')
+        from rest_framework.test import APIClient
+        client = APIClient()
+        client.force_authenticate(user=manager)
+        url = f'/api/examination/invigilation/room-sheet?sessionId={self.session.pk}'
+        with patch('examination.invigilation_mail.can_manage', return_value=True), \
+             patch('examination.candidate_sheet_queue.launch_candidate_sheet_worker'):
+            self.assertEqual(client.post(url, {'url': 'https://docs.google.com/spreadsheets/d/abc/edit', 'examDate': '2027-01-01'}, format='json').status_code, 400)
+            saved = client.post(url, {'url': 'https://docs.google.com/spreadsheets/d/dot2File/edit', 'examDate': '2026-12-06'}, format='json')
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertEqual(saved.data['batches'], ['2026-10-11', '2026-12-06'])
+        self.assertEqual(saved.data['url'], 'https://docs.google.com/spreadsheets/d/roomfile/edit')  # the general file is unchanged
+        self.assertEqual([(item['examDate'], item['url']) for item in saved.data['files']],
+                         [('', 'https://docs.google.com/spreadsheets/d/roomfile/edit'), ('2026-12-06', 'https://docs.google.com/spreadsheets/d/dot2File/edit')])

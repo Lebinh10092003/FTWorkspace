@@ -5,6 +5,10 @@ and schools. Each tab holds the room's time, link and invigilators, then its
 candidates with contact details, attendance and notes. Nothing is read back.
 Only the A:L block of each tab is written, so columns people add on the right
 stay; tabs of rooms that no longer exist are removed.
+
+A session may have one file per đợt (``sheet_tab`` holds that đợt's exam date,
+chốt 04/12/2026). The file without a date holds the đợt that have no file of
+their own. One file failing never stops the others.
 """
 import hashlib
 import json
@@ -33,12 +37,43 @@ def _tab_title(text):
     return re.sub(r"[\[\]\*\?:/\\']", ' ', text).strip()[:95]
 
 
-def room_tabs(session):
-    """[(title, values)] in round, batch and room order; the room overview comes first."""
+def _slots(session):
     rounds = [item for item in (session.rounds or []) if isinstance(item, dict)]
+    return rounds, {str(slot.get('id')): (index, slot) for item in rounds for index, slot in enumerate(item.get('slots') or []) if isinstance(slot, dict)}
+
+
+def room_exam_date(room, slots):
+    """The đợt (exam date) a room belongs to: its slot's date, else its candidates' date."""
+    date = str(slots.get(room.occurrence_id, (0, {}))[1].get('date') or '')
+    if not date:
+        date = str(RoundResult.objects.filter(exam_room=room).exclude(exam_date='').values_list('exam_date', flat=True).first() or '')
+    return date[:10]
+
+
+def batch_dates(session):
+    """Exam dates of the session's đợt, in order, for choosing a per-đợt room file."""
+    dates = []
+    for item in _slots(session)[0]:
+        for slot in item.get('slots') or []:
+            date = str((slot or {}).get('date') or '')[:10] if isinstance(slot, dict) else ''
+            if re.fullmatch(r'\d{4}-\d{2}-\d{2}', date) and date not in dates:
+                dates.append(date)
+    return dates
+
+
+def room_sheets(session_id):
+    return list(ExaminationSheet.objects.filter(session_id=session_id, stage='room-output').exclude(url='').order_by('sheet_tab', 'created_at'))
+
+
+def room_tabs(session, only_date='', skip_dates=()):
+    """[(title, values)] in round, batch and room order; the room overview comes first.
+
+    ``only_date`` keeps the rooms of one đợt; ``skip_dates`` leaves out đợt written to their own file."""
+    rounds, slots = _slots(session)
     round_order = {str(item.get('id')): index for index, item in enumerate(rounds)}
-    slots = {str(slot.get('id')): (index, slot) for item in rounds for index, slot in enumerate(item.get('slots') or []) if isinstance(slot, dict)}
     rooms = list(ExamRoom.objects.filter(session=session).annotate(seated=Count('assignments')).filter(seated__gt=0))
+    if only_date or skip_dates:
+        rooms = [room for room in rooms if (room_exam_date(room, slots) == only_date if only_date else room_exam_date(room, slots) not in skip_dates)]
     rooms.sort(key=lambda room: (round_order.get(room.round_id, 99), slots.get(room.occurrence_id, (99, {}))[0], room.position, room.room_number))
     several_rounds = len({room.round_id for room in rooms}) > 1
     tabs, overview = [], []
@@ -75,13 +110,30 @@ def room_tabs(session):
 
 
 def export_room_sheet(session_id, force=False):
-    sheet = ExaminationSheet.objects.filter(session_id=session_id, stage='room-output').exclude(url='').first()
+    """Write every room file of the session. A failing file keeps its error and stays
+    queued; the other files are still written, then the first error is raised."""
+    sheets = room_sheets(session_id)
     session = ExamSession.objects.filter(pk=session_id).first()
-    if not sheet or not session:
+    if not sheets or not session:
         return None
+    dedicated = {sheet.sheet_tab for sheet in sheets if sheet.sheet_tab}
+    results, errors = [], []
+    for sheet in sheets:
+        try:
+            tabs = room_tabs(session, only_date=sheet.sheet_tab, skip_dates=() if sheet.sheet_tab else dedicated)
+            results.append(_export_file(sheet, session, tabs, force))
+        except Exception as exc:
+            logger.warning('Không ghi được Sheet phân phòng %s của %s: %s', sheet.pk, session_id, exc)
+            ExaminationSheet.objects.filter(pk=sheet.pk).update(last_error=str(exc)[:1000], updated_at=timezone.now())
+            errors.append(exc)
+    if errors:
+        raise errors[0]
+    return results[0] if len(results) == 1 else {'files': results}
+
+
+def _export_file(sheet, session, tabs, force=False):
     from integrations.google_sheets import extract_spreadsheet_id
     from .invigilation import sheet_service
-    tabs = room_tabs(session)
     fingerprint = hashlib.sha256(json.dumps(tabs, ensure_ascii=False, default=str).encode()).hexdigest()
     if not force and fingerprint == sheet.last_content_fingerprint:
         return {'tabs': len(tabs), 'unchanged': True}
@@ -160,6 +212,6 @@ def refresh_room_sheet_safely(session_id):
     try:
         return export_room_sheet(session_id)
     except Exception as exc:
+        # The failing file already holds its own error (export_room_sheet).
         logger.warning('Không ghi được Sheet phân phòng của %s: %s', session_id, exc)
-        ExaminationSheet.objects.filter(session_id=session_id, stage='room-output').update(last_error=str(exc)[:1000])
         return None

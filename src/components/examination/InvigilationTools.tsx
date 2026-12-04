@@ -3,57 +3,78 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, ExternalLink, FileSpreadsheet, Loader2, Mail, Send, X } from 'lucide-react';
 
-type RoomSheet = { url: string; lastExportAt: string; lastError: string; pending: boolean; serviceAccount: string };
+type RoomFile = { url: string; examDate: string; lastExportAt: string; lastError: string; pending: boolean };
+type RoomSheet = RoomFile & { files?: RoomFile[]; batches?: string[]; serviceAccount: string };
 type Recipient = { name: string; email: string; kind: 'guest' | 'staff'; gmailUrl: string; subject: string; html: string; text: string };
 type NotifyItem = { shiftId: string; room: string; startsAt: string; enabled: boolean; recipients: Recipient[]; notifiedAt: string; hasGuest: boolean; guestOpenedAt: string; previewHtml: string; previewSubject: string };
 
 const time = (iso: string) => (iso ? new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }).format(new Date(iso)) : '');
 const input = 'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm focus:border-[#001e40] focus:outline-none';
 
-/** Where the room output Sheet is; attach or change it without leaving Coi thi. */
+/** Where the room output Sheets are (one per đợt, or one for every đợt); attach or change one without leaving Coi thi. */
 export function RoomSheetBar({ token, sessionId }: { token: string; sessionId: string }) {
-  const [sheet, setSheet] = useState<RoomSheet | null>(null), [editing, setEditing] = useState(false), [url, setUrl] = useState('');
+  const [sheet, setSheet] = useState<RoomSheet | null>(null), [editing, setEditing] = useState<string | null>(null), [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [copied, setCopied] = useState(false);
   const endpoint = `/api/examination/invigilation/room-sheet?sessionId=${encodeURIComponent(sessionId)}`;
   const load = useCallback(async () => {
     try {
       const response = await fetch(endpoint, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
       const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Chưa đọc được Sheet phân phòng.');
-      setSheet(data); setUrl(data.url); setError('');
+      setSheet(data); setError('');
     } catch (e) { setError(e instanceof Error ? e.message : 'Chưa đọc được Sheet phân phòng.'); }
   }, [endpoint, token]);
   useEffect(() => { void load(); }, [load]);
+  const batches = sheet?.batches || [];
+  const files = sheet?.files || (sheet?.url ? [sheet] : []);
+  const fileOf = (examDate: string) => files.find(file => file.examDate === examDate);
+  const label = (examDate: string) => {
+    if (!examDate) return batches.length > 1 && files.some(file => file.examDate) ? 'Các đợt còn lại' : batches.length > 1 ? 'Tất cả các đợt' : '';
+    const index = batches.indexOf(examDate);
+    return `Đợt ${index + 1} · ${examDate.split('-').reverse().join('/')}`;
+  };
+  const startEdit = (examDate: string) => { setEditing(examDate); setUrl(fileOf(examDate)?.url || ''); };
   const save = async () => {
+    if (editing === null) return;
     setBusy(true); setError('');
     try {
-      const response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, url: url.trim() }) });
+      const response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId, url: url.trim(), examDate: editing }) });
       const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Chưa gắn được Sheet.');
-      setSheet(data); setEditing(false);
+      setSheet(data); setEditing(null);
     } catch (e) { setError(e instanceof Error ? e.message : 'Chưa gắn được Sheet.'); }
     finally { setBusy(false); }
   };
   const copyAccount = async () => { try { await navigator.clipboard.writeText(sheet?.serviceAccount || ''); setCopied(true); window.setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); } };
   if (!sheet && !error) return null;
+  const missing = batches.length > 1 ? batches.filter(date => !fileOf(date)) : [];
   return <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
     <div className="flex flex-wrap items-center gap-2">
       <FileSpreadsheet size={17} className="text-emerald-700" />
       <b className="text-[#001e40]">Sheet phân phòng</b>
-      {sheet?.url && !editing && <>
-        <a href={sheet.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white"><ExternalLink size={14} />Mở file</a>
-        <span className="text-slate-500">{sheet.pending ? 'Đang chờ ghi bản mới…' : sheet.lastExportAt ? `Cập nhật lần cuối ${time(sheet.lastExportAt)}` : 'Chưa ghi lần nào'}</span>
-        <button type="button" onClick={() => setEditing(true)} className="ml-auto rounded-lg border px-3 py-1.5 font-bold">Đổi file</button>
-      </>}
-      {!sheet?.url && !editing && <><span className="text-amber-700">Chưa gắn file. Mỗi phòng sẽ có một tab: giờ thi, link, giám thị, danh sách thí sinh và điểm danh.</span><button type="button" onClick={() => setEditing(true)} className="ml-auto rounded-lg bg-[#001e40] px-3 py-1.5 font-bold text-white">Gắn file</button></>}
+      {!files.length && editing === null && <><span className="text-amber-700">Chưa gắn file. Mỗi phòng sẽ có một tab: giờ thi, link, giám thị, danh sách thí sinh và điểm danh.</span><button type="button" onClick={() => startEdit('')} className="ml-auto rounded-lg bg-[#001e40] px-3 py-1.5 font-bold text-white">Gắn file</button></>}
     </div>
-    {editing && <div className="mt-3 space-y-2">
+    {files.length > 0 && <ul className="mt-2 space-y-2">
+      {files.map(file => <li key={file.examDate || 'all'} className="flex flex-wrap items-center gap-2">
+        {label(file.examDate) && <span className="rounded-md bg-slate-100 px-2 py-1 text-xs font-bold text-slate-700">{label(file.examDate)}</span>}
+        <a href={file.url} target="_blank" rel="noreferrer" className="flex min-h-9 items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white"><ExternalLink size={14} />Mở file</a>
+        <span className="text-slate-500">{file.pending ? 'Đang chờ ghi bản mới…' : file.lastExportAt ? `Cập nhật lần cuối ${time(file.lastExportAt)}` : 'Chưa ghi lần nào'}</span>
+        <button type="button" onClick={() => startEdit(file.examDate)} className="ml-auto min-h-9 rounded-lg border px-3 py-1.5 font-bold">Đổi file</button>
+        {file.lastError && <p role="alert" className="w-full text-xs text-rose-700">Lần ghi gần nhất bị lỗi: {file.lastError}. Kiểm tra file đã chia sẻ quyền chỉnh sửa cho tài khoản hệ thống chưa.</p>}
+      </li>)}
+    </ul>}
+    {files.length > 0 && missing.length > 0 && editing === null && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+      <span>Gắn file riêng cho:</span>
+      {missing.map(date => <button key={date} type="button" onClick={() => startEdit(date)} className="min-h-9 rounded-lg border border-dashed border-[#001e40] px-3 py-1.5 font-bold text-[#001e40]">{label(date)}</button>)}
+    </div>}
+    {editing !== null && <div className="mt-3 space-y-2">
+      {label(editing) && <p className="font-bold text-[#001e40]">File cho {label(editing).toLowerCase()}</p>}
       <ol className="list-decimal space-y-1 pl-5 text-slate-600">
         <li>Tạo một file Google Sheets mới (để trống), đặt tên ví dụ “Phân phòng FIEO 18/10”.</li>
         <li>Bấm Chia sẻ → thêm quyền <b>Người chỉnh sửa</b> cho tài khoản hệ thống: {sheet?.serviceAccount ? <><code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{sheet.serviceAccount}</code> <button type="button" onClick={() => void copyAccount()} className="inline-flex items-center gap-1 text-xs font-bold text-[#0055da]"><Copy size={12} />{copied ? 'Đã chép' : 'Chép'}</button></> : 'tài khoản dịch vụ của Workspace'}.</li>
-        <li>Dán link file vào ô dưới rồi Lưu. Web tự tạo các tab và ghi lại mỗi khi có điểm danh.</li>
+        <li>Dán link file vào ô dưới rồi Lưu. Web tự tạo các tab và ghi lại mỗi khi có điểm danh.{editing ? ' File này chỉ chứa các phòng của đợt đã chọn.' : ''}</li>
       </ol>
-      <div className="flex flex-wrap gap-2"><input type="url" className={`${input} min-w-0 flex-1`} value={url} onChange={e => setUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" /><button type="button" disabled={busy} onClick={() => void save()} className="rounded-lg bg-[#001e40] px-4 py-2 font-bold text-white disabled:opacity-50">{busy ? 'Đang lưu…' : 'Lưu'}</button><button type="button" onClick={() => { setEditing(false); setUrl(sheet?.url || ''); }} className="rounded-lg border px-4 py-2 font-bold">Hủy</button></div>
+      <div className="flex flex-wrap gap-2"><input type="url" aria-label="Link Google Sheet phân phòng" className={`${input} min-w-0 flex-1`} value={url} onChange={e => setUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" /><button type="button" disabled={busy} onClick={() => void save()} className="rounded-lg bg-[#001e40] px-4 py-2 font-bold text-white disabled:opacity-50">{busy ? 'Đang lưu…' : 'Lưu'}</button><button type="button" onClick={() => setEditing(null)} className="rounded-lg border px-4 py-2 font-bold">Hủy</button></div>
     </div>}
-    {(error || sheet?.lastError) && <p role="alert" className="mt-2 text-xs text-rose-700">{error || `Lần ghi gần nhất bị lỗi: ${sheet?.lastError}. Kiểm tra file đã chia sẻ quyền chỉnh sửa cho tài khoản hệ thống chưa.`}</p>}
+    {error && <p role="alert" className="mt-2 text-xs text-rose-700">{error}</p>}
   </section>;
 }
 

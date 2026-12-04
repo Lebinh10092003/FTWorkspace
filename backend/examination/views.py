@@ -740,10 +740,13 @@ def ensure_output_sheet_source(session, url, sheet_tab='', created_by=None):
         created_by=created_by or None,
     )
 
-def ensure_room_sheet_source(session, url, created_by=None):
-    """The room output file (one tab per room), separate from the data Sheet."""
+def ensure_room_sheet_source(session, url, created_by=None, exam_date=''):
+    """The room output file (one tab per room), separate from the data Sheet.
+
+    ``exam_date`` attaches the file of one đợt; blank is the file for the other đợt."""
     url = str(url or '').strip()
-    existing = ExaminationSheet.objects.filter(session_id=session.id, stage='room-output').first()
+    exam_date = str(exam_date or '').strip()
+    existing = ExaminationSheet.objects.filter(session_id=session.id, stage='room-output', sheet_tab=exam_date).first()
     if not url:
         if existing:
             existing.delete()
@@ -756,8 +759,8 @@ def ensure_room_sheet_source(session, url, created_by=None):
             existing.save(update_fields=['url', 'last_content_fingerprint', 'updated_at'])
         return existing
     return ExaminationSheet.objects.create(
-        id=f"sheet-{uuid.uuid4().hex[:10]}", name=f'Phan phong - {session.code} - {session.name}', url=url, status='idle',
-        session_id=session.id, sheet_tab='', stage='room-output', created_at=timezone.now(), updated_at=timezone.now(),
+        id=f"sheet-{uuid.uuid4().hex[:10]}", name=f'Phan phong - {session.code} - {session.name}' + (f' - {exam_date}' if exam_date else ''),
+        url=url, status='idle', session_id=session.id, sheet_tab=exam_date, stage='room-output', created_at=timezone.now(), updated_at=timezone.now(),
         created_by=created_by or None,
     )
 
@@ -861,7 +864,7 @@ def serialize_session(sess, include_private=True):
         'registrationSheetTab': sess.registration_sheet_tab if include_private else '',
         'outputSheetUrl': (output_sheet.url if output_sheet else '') if include_private else '',
         'outputSheetTab': (output_sheet.sheet_tab if output_sheet else '') if include_private else '',
-        'roomSheetUrl': (ExaminationSheet.objects.filter(session_id=sess.id, stage='room-output').values_list('url', flat=True).first() or '') if include_private else '',
+        'roomSheetUrl': (ExaminationSheet.objects.filter(session_id=sess.id, stage='room-output', sheet_tab='').values_list('url', flat=True).first() or '') if include_private else '',
         'rounds': sess.rounds or [],
         'sortKey': sess.sort_key,
         'createdBy': sess.created_by,
