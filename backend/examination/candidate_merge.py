@@ -136,6 +136,15 @@ def merge_candidates(keep_code, drop_code, note=''):
             summary.append(f'chuyển khoản lệ phí đã xử lý của lượt {participation.session.code}')
         if participation.school_registration_id:
             groups.add(participation.school_registration)
+            from .school_import import has_individual_accounting
+            if not kept.school_registration_id and not has_individual_accounting(kept):
+                # The school listed this pupil: an unpaid individual registration joins
+                # the school group so the school's total stays whole (chốt 01/12/2026).
+                CandidateParticipation.objects.filter(pk=kept.pk).update(
+                    school_registration=participation.school_registration,
+                    registration_method=participation.registration_method or kept.registration_method,
+                    registration_unit=participation.registration_unit or kept.registration_unit)
+                summary.append(f'lượt {participation.session.code} vào nhóm trường {participation.school_registration.school}')
         participation.delete()  # Signals queue the removal of the dropped code's row from this session's tab.
         summary.append(f'bỏ lượt trùng {participation.session.code} ({participation.session.time})')
 

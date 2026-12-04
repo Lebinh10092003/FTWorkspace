@@ -139,6 +139,31 @@ def standard_value(field, value):
     return True
 
 
+def name_only_row(raw):
+    """A school row giving the pupil's name but no CCCD, phone, email or full birth date."""
+    return not any(str(raw.get(field) or '').strip() for field in ('cccd', 'phone', 'email')) and \
+        not re.fullmatch(r'\d{4}-\d{2}-\d{2}', parse_dob(raw.get('dob', '')) or '')
+
+
+CLASS_IN_NOTE = re.compile(r'\s*\d{1,2}\s*[A-Za-zĐđ]{1,3}\s*\d{0,2}\s*')
+
+
+def class_from_note(class_name, note):
+    """Schools sometimes write the real class ("1A5") in Ghi chú and only "Lớp 1" (or nothing) in Lớp."""
+    note = str(note or '').strip()
+    if CLASS_IN_NOTE.fullmatch(note) and (not str(class_name or '').strip() or re.fullmatch(r'(?:l[oớ]p\s*)?\d{1,2}', str(class_name).strip(), re.IGNORECASE)):
+        return re.sub(r'\s+', '', note).upper()
+    return class_name
+
+
+def birth_date_by_grade(birth_date, grade):
+    """An impossible birth year (2024, 2026…) becomes 2021 − khối for 2026-2027, keeping day and month (chốt 30/11/2026)."""
+    match = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', str(birth_date or ''))
+    if not match or standard_value('birth_date', birth_date) or not str(grade or '').strip().isdigit():
+        return birth_date
+    return f'{2021 - int(grade)}-{match.group(2)}-{match.group(3)}'
+
+
 def has_individual_accounting(participation):
     """An individual registration keeps its own billing only once money or
     accounting work exists (amount, transfer/invoice status, proof). An empty
@@ -548,8 +573,9 @@ def _build_plan(content, options, skip_rows=frozenset()):
                 continue
             known_fees.setdefault(norm(single[0]), Counter())[fee] += 1
     known_fees = {contest: counts.most_common(1)[0][0] for contest, counts in known_fees.items()}
-    for raw in raw_rows:
+    for raw in sorted(raw_rows, key=name_only_row):
         row = raw['row']
+        name_only = name_only_row(raw)
         if row in skip_rows:
             continue
         profile = {
@@ -560,6 +586,11 @@ def _build_plan(content, options, skip_rows=frozenset()):
             'address': raw.get('fullAddress', ''), 'nationality': raw.get('nationality', ''),
             'grade': raw.get('grade') or (re.search(r'\d+', raw.get('className', '')) or [''])[0],
         }
+        profile['class_name'] = class_from_note(profile['class_name'], raw.get('generalNote') or raw.get('note'))
+        corrected = birth_date_by_grade(profile['birth_date'], profile['grade'])
+        if corrected != profile['birth_date']:
+            issue('warning', f'Năm sinh {profile["birth_date"][:4]} vô lý với khối {profile["grade"]}; tính theo khối thành {corrected[8:10]}/{corrected[5:7]}/{corrected[:4]}.', row)
+            profile['birth_date'] = corrected
         if not valid_candidate_name(profile['name']):
             issue('error', 'Họ tên thí sinh không hợp lệ.', row)
         if raw.get('dob') and not re.fullmatch(r'\d{4}(?:-\d{2}-\d{2})?', profile['birth_date']):
@@ -597,6 +628,12 @@ def _build_plan(content, options, skip_rows=frozenset()):
             assessment = school_match(candidate.__dict__, profile)
             if assessment:
                 matches.append((candidate, assessment))
+        same_name_in_file = [p for p in profiles if norm(p['profile']['name']) == norm(profile['name'])] if name_only else []
+        if name_only and not matches and not same_name_in_file:
+            # A row with only a name never silently becomes a second profile of a
+            # pupil already on the web (chốt 04/12/2026): someone picks the profile.
+            matches = [(c, {'status': 'possible', 'reason': 'Dòng chỉ có họ tên, trùng họ tên hồ sơ đã có; chọn đúng hồ sơ hoặc tạo mới.'})
+                       for c in sorted(candidate_index.get(('name', normalise_str(profile['name'])), []), key=lambda c: position[c.pk])]
         coded = [c for c in existing if raw.get('code') and c.code.casefold() == raw['code'].casefold()]
         if coded and not any(c.pk == coded[0].pk for c, _ in matches):
             issue('error', 'Mã hồ sơ không khớp danh tính trong file.', row)
@@ -610,6 +647,10 @@ def _build_plan(content, options, skip_rows=frozenset()):
         needs_decision = bool(matches) and not candidate and forced != '__new__'
         resolved_code = candidate.code if candidate else ('__new__' if forced == '__new__' or not matches else '')
         same_profiles = [(i, p) for i, p in enumerate(profiles) if (candidate and p['candidateId'] == candidate.pk) or (school_match(p['profile'], profile) or {}).get('status') == 'confirmed']
+        if name_only and not same_profiles and len(same_name_in_file) == 1:
+            # The same pupil listed twice in this list, once with details: one profile.
+            same_profiles = [(profiles.index(same_name_in_file[0]), same_name_in_file[0])]
+            issue('warning', 'Dòng chỉ có họ tên trùng một dòng đủ thông tin trong cùng danh sách; dùng chung một hồ sơ.', row)
         if len(same_profiles) > 1:
             issue('error', 'Danh tính khớp nhiều học sinh trong file.', row)
         if same_profiles:

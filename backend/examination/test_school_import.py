@@ -466,6 +466,37 @@ class SchoolImportTests(TestCase):
         self.assertEqual(Candidate.objects.count(), 1)
         self.assertEqual(CandidateParticipation.objects.count(), 1)
 
+    def test_name_only_row_matching_a_profile_on_the_web_waits_for_a_choice(self):
+        # Chốt 04/12/2026: TH Hoàng Diệu listed pupils by name only and created second profiles.
+        existing = Candidate.objects.create(id='FT-01133', code='FT-01133', name='Đào Nguyễn Tùng Lâm', birth_date='2020-12-23',
+                                            identity='001220088646', school='TH Hoàng Diệu', class_name='1A5', sort_key='lam')
+        rows = [[1, 'Đào Nguyễn Tùng Lâm', '', '', '', 'TESTA', 250000, '', '', '', '1A5']]
+        preview = self.preview(self.workbook(rows))
+        self.assertFalse(preview.data['canCommit'])
+        row = preview.data['rows'][0]
+        self.assertTrue(row['needsDecision'])
+        self.assertEqual([match['code'] for match in row['matches']], ['FT-01133'])
+        self.commit(self.workbook(rows), options=self.options | {'candidateMatches': {'2': 'FT-01133'}})
+        self.assertEqual(Candidate.objects.filter(name='Đào Nguyễn Tùng Lâm').count(), 1)
+        self.assertTrue(CandidateParticipation.objects.filter(candidate=existing).exists())
+
+    def test_name_only_row_and_a_full_row_of_the_same_pupil_make_one_profile(self):
+        rows = [[1, 'Lê Hồng Duy', '', '', '', 'TESTA', 250000, '', '', '', '1A5'],
+                [2, 'Lê Hồng Duy', '14/03/2020', '001220028775', 'Lớp 1', 'TESTA', 250000, 'Nguyễn Quỳnh Chi', '0868130299', 'duy@example.test', '1A5']]
+        preview = self.preview(self.workbook(rows))
+        self.assertEqual(preview.data['summary']['newCandidates'], 1)
+        self.commit(self.workbook(rows))
+        self.assertEqual(Candidate.objects.filter(name='Lê Hồng Duy').count(), 1)
+        self.assertEqual(Candidate.objects.get(name='Lê Hồng Duy').class_name, '1A5')
+
+    def test_impossible_birth_year_follows_the_grade(self):
+        rows = [[1, 'Lê Thu Giang', '10/02/2026', '038315008565', 'Lớp 6', 'TESTA', 250000, 'Nguyễn Thị Loan', '0904741558', 'giang@example.test', '6A3']]
+        preview = self.preview(self.workbook(rows))
+        self.assertTrue(any('tính theo khối' in issue['message'] for issue in preview.data['issues']))
+        self.commit(self.workbook(rows))
+        giang = Candidate.objects.get(name='Lê Thu Giang')
+        self.assertEqual((giang.birth_date, giang.class_name), ('2015-02-10', '6A3'))
+
     def test_faulty_rows_are_skipped_and_other_pupils_import(self):
         rows = [r[:] for r in self.rows]
         rows[0][5] = 'UNKNOWN'
