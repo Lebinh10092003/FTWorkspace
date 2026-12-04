@@ -464,6 +464,27 @@ PROFILE_LABELS = {
 }
 
 
+def swapped_birth_date(current, value):
+    """The school's date is the web's with day and month swapped (10/04 read as 4 Oct by a US-locale Sheet)."""
+    a = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', str(current or ''))
+    b = re.fullmatch(r'(\d{4})-(\d{2})-(\d{2})', str(value or ''))
+    return bool(a and b and a.group(1) == b.group(1) and a.group(2) == b.group(3) and a.group(3) == b.group(2) and a.group(2) != a.group(3))
+
+
+def school_value_replaces(field, current, value):
+    """A school-list value replaces the web's when it meets the standard (chốt 30/11/2026), except a
+    bare "Lớp 1" over a real class of that grade ("1A5")."""
+    if not value:
+        return False
+    if not current:
+        return True
+    if field == 'class_name':
+        bare = re.fullmatch(r'(?:l[oớ]p\s*)?(\d{1,2})', str(value).strip(), re.IGNORECASE)
+        if bare and re.match(rf'{bare.group(1)}\D', str(current).strip()):
+            return False
+    return standard_value(field, value)
+
+
 def profile_changes(candidate, profile):
     """What importing this row writes on an existing profile, as commit_plan applies it:
     a standard value from the school list replaces the web's, any value fills an empty field."""
@@ -473,7 +494,7 @@ def profile_changes(candidate, profile):
         current = current_values.get(field, getattr(candidate, field, '') or '')
         if not value or norm(current) == norm(value):
             continue
-        if not current or standard_value(field, value):
+        if school_value_replaces(field, current, value):
             changes.append({'field': field, 'label': PROFILE_LABELS.get(field, field), 'old': str(current), 'new': str(value)})
     return changes
 
@@ -843,7 +864,7 @@ def commit_plan(plan, request, filename):
             for field, value in profile.items():
                 # The school's current list wins for every standard value;
                 # malformed ones only fill an empty field.
-                if value and (not getattr(candidate, field) or standard_value(field, value)):
+                if school_value_replaces(field, getattr(candidate, field), value):
                     setattr(candidate, field, value)
         else:
             code = next_code(codes)

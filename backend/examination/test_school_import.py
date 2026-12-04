@@ -497,6 +497,18 @@ class SchoolImportTests(TestCase):
         giang = Candidate.objects.get(name='Lê Thu Giang')
         self.assertEqual((giang.birth_date, giang.class_name), ('2015-02-10', '6A3'))
 
+    def test_bare_class_never_overwrites_the_real_class(self):
+        # Chốt 04/12/2026: "Lớp 1" in the school list overwrote "1A5" on the web.
+        minh = Candidate.objects.create(id='FT-01138', code='FT-01138', name='Nguyễn Nhật Minh', birth_date='2020-04-10',
+                                        identity='001220020842', class_name='1A5', grade='1', sort_key='minh')
+        rows = [[1, 'Nguyễn Nhật Minh', '10/04/2020', '001220020842', 'Lớp 1', 'TESTA', 250000, 'Nguyễn Hoa Huệ', '0979589798', 'minh@example.test', '']]
+        preview = self.preview(self.workbook(rows))
+        changed = {change['field'] for row in preview.data['rows'] for change in row['changes']}
+        self.assertNotIn('class_name', changed)
+        self.commit(self.workbook(rows))
+        minh.refresh_from_db()
+        self.assertEqual((minh.class_name, minh.phone), ('1A5', '0979589798'))
+
     def test_faulty_rows_are_skipped_and_other_pupils_import(self):
         rows = [r[:] for r in self.rows]
         rows[0][5] = 'UNKNOWN'
