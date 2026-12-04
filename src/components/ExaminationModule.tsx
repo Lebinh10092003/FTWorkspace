@@ -23,6 +23,7 @@ import SessionRoster from "./examination/SessionRoster";
 import RegistrationPageStudio from "./examination/RegistrationPageStudio";
 import ConfirmModal from "./ConfirmModal";
 import ModuleShellHeader from "./layout/ModuleShellHeader";
+import SheetNameChangeAlerts from "./examination/SheetNameChangeAlerts";
 import { EXAMINATION_NAV, EXAMINATION_PAGE_TO_NAV, filterModuleNav } from "../config/workspaceNavigation";
 import SearchableSelect from "./SearchableSelect";
 import UnmatchedTransfers from "./finance/UnmatchedTransfers";
@@ -2238,6 +2239,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
       <main className="min-w-0 flex-1">
         <div className="ft-module-content mx-auto p-5 md:p-8">
           {bootstrapError && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-900">{bootstrapError}</div>}
+          {canManage && <SheetNameChangeAlerts idToken={idToken} onResolved={(row) => { setCandidates((list) => list.map((item) => (item.code === row.code ? row : item))); if (student.code === row.code) setStudent(row); }} />}
           {page !== 'registration-forms' && sessions === initialSessions && !bootstrapError ? (
             <div className="grid min-h-[60vh] place-items-center text-sm font-semibold text-slate-500">
               <span className="inline-flex items-center gap-3">

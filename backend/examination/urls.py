@@ -7,6 +7,7 @@ from .fimo_batch_confirmation import fimo_batch_2_confirmation
 from .school_import import school_import
 from .school_sheet_import import school_sheet_import
 from .contest_number_views import contest_numbers
+from .sheet_name_changes import resolve_sheet_name_change, sheet_name_changes
 
 urlpatterns = [
     path('examination/invigilation/my-shifts', invigilation.my_shifts),
@@ -108,5 +109,7 @@ urlpatterns = [
     path('examination/contest-numbers', contest_numbers),
     path('examination/import/candidates', views.import_candidates, name='import_candidates'),
     path('examination/lognotes/<str:entityKey>', views.lognotes_detail, name='lognotes_detail'),
+    path('examination/sheet-name-changes', sheet_name_changes),
+    path('examination/sheet-name-changes/<int:pk>', resolve_sheet_name_change),
     path('examination/<str:resource>', views.get_resource_list, name='get_resource_list'),
 ]

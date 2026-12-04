@@ -12,7 +12,8 @@
    - Ô trống trên Sheet không xóa dữ liệu web. Hồ sơ không có trên Sheet không bị xóa.
    - Chỉ ghi dòng mới hoặc dòng có thay đổi, không ghi lại cả tab.
    - Dòng không ghép chắc chắn được (mã FT không khớp người, nghi trùng, trùng tên mà thiếu định danh): **chỉ bỏ qua dòng đó** và ghi vào nhật ký kỳ (`LogNote`). Không chặn các dòng khác.
-   - Chống dán nhầm (chốt 04/12/2026, `pasted_profile_reason`, `plausible_person_name`, `duplicated_code_rows` trong `sync.py`): họ tên không hợp lệ ("F", "`", một chữ, có số) không tạo và không đổi tên hồ sơ; dòng có mã FT mà họ tên khác hẳn hồ sơ (chỉ nhận sửa chính tả/tên đệm: giữ họ và tên chính, hoặc gần giống), hoặc đổi cùng lúc ngày sinh và SĐT/email, hoặc một mã nằm ở nhiều dòng với thông tin khác nhau: bỏ qua dòng đó và ghi nhật ký. Sửa SĐT/email riêng lẻ vẫn tự cập nhật.
+   - **Đổi họ tên từ Sheet phải xác nhận trên web** (chốt 04/12/2026, `sheet_name_changes.py`, `SheetNameChangeAlerts.tsx`): dòng có mã FT mà họ tên khác hồ sơ (kể cả "F" dán nhầm, kể cả sửa chính tả) không tự cập nhật; cả dòng được giữ thành `SheetNameChange` và trang Khảo thí hiện cảnh báo "Thí sinh … vừa bị đổi tên trong Sheet thành …, vui lòng kiểm tra và xác nhận". Bấm vào mở form thông tin trước/sau và các cuộc thi đang tham gia. Xác nhận thì hồ sơ nhận thông tin của dòng; không xác nhận thì web giữ tên cũ và ghi lại ra Sheet. Đây là ngoại lệ duy nhất của quy tắc "không chờ duyệt"; các trường khác (SĐT, email, ngày sinh…) vẫn tự cập nhật.
+   - Dòng không có mã mà họ tên không hợp lệ ("F", "`", một chữ) không tạo hồ sơ; một mã FT nằm ở nhiều dòng với thông tin khác nhau thì bỏ qua các dòng đó và ghi nhật ký; CCCD trên Sheet khác CCCD hồ sơ cùng mã thì bỏ qua dòng.
    - Thay đổi web còn đang chờ ghi ra Sheet (job vừa vào hàng đợi, chưa thử, dưới 10 phút) thì không bị giá trị cũ trên Sheet đè lên.
 
 ### Kích hoạt: theo sự kiện, không quét liên tục

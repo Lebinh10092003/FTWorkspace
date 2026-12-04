@@ -6,7 +6,6 @@ import logging
 import re
 import requests
 import datetime
-import difflib
 import uuid
 import unicodedata
 import urllib.parse
@@ -239,41 +238,16 @@ def plausible_person_name(value):
     return len(words) >= 2 and all(word.isalpha() for word in words)
 
 
-def name_change_is_correction(old, new):
-    """A Sheet edit of a known pupil's name that fixes a typo or a middle name, not a different pupil.
-
-    Accents, a typo ("Đath" -> "Đạt") or a changed middle name ("Trần Đức Nam" ->
-    "Trần Bảo Nam", same family and given name) pass. "Nguyễn Hữu Khương" ->
-    "Nguyễn Gia Bảo" is another pupil's name pasted over the row.
-    """
-    a, b = name_words(old), name_words(new)
-    if not a or a == b:
-        return True
-    if len(a) >= 2 and len(b) >= 2 and a[0] == b[0] and a[-1] == b[-1]:
-        return True
-    return difflib.SequenceMatcher(None, ' '.join(a), ' '.join(b)).ratio() >= 0.85
+def identity_conflict(incoming, existing):
+    """Both the Sheet row and the profile carry a CCCD/passport, and they differ."""
+    incoming_identity = normalized_identity(incoming.get('identity'))
+    existing_identity = normalized_identity(existing.identity)
+    return bool(incoming_identity and existing_identity and incoming_identity != existing_identity)
 
 
-def pasted_profile_reason(item, existing):
-    """Why a coded Sheet row looks like another pupil's data pasted over it ('' when it does not)."""
-    if not existing:
-        return ''
-    if not name_change_is_correction(existing.name, item.get('name')):
-        return (f'Họ tên trên Sheet "{clean_txt(item.get("name"))}" khác hẳn hồ sơ {existing.code} ({existing.name}); '
-                'nghi dán nhầm dòng của học sinh khác, không cập nhật. Nếu đúng là đổi tên, sửa trên web.')
-    _, new_birth = birth_date_parts(item.get('birth_date'))
-    _, old_birth = birth_date_parts(existing.birth_date)
-    contact_changed = any(
-        new and old and new != old
-        for new, old in (
-            (normalized_phone(item.get('phone')), normalized_phone(existing.phone)),
-            (normalized_email(item.get('email')), normalized_email(existing.email)),
-        )
-    )
-    if new_birth and old_birth and new_birth != old_birth and contact_changed:
-        return (f'Dòng {existing.code} ({existing.name}) đổi cùng lúc ngày sinh và số điện thoại/email; '
-                'nghi dán nhầm thông tin học sinh khác, không cập nhật. Nếu đúng, sửa trên web.')
-    return ''
+def person_name_changed(old, new):
+    """The Sheet spells a different name (case and spacing aside)."""
+    return format_person_name(old) != format_person_name(new)
 
 
 def duplicated_code_rows(incoming):
@@ -2506,8 +2480,11 @@ def automatic_import_rows(incoming, headers, columns, raw, session_id, source_ur
     session_names = {
         normalise_str(name) for name in Candidate.objects.filter(participations__session_id=session_id).values_list('name', flat=True)
     } if session_id else set()
+    from .sheet_name_changes import hold_name_change, pending_name_changes, web_is_ahead, withdraw_name_change
     names_by_code = {}
     clashing_codes = duplicated_code_rows(incoming)
+    name_waits = pending_name_changes(session_id) if session_id else {}
+    held_by_web = pending_ids
     selected, skipped, skipped_blocks = [], [], []
     for item, record in zip(incoming, comparison['records']):
         preview = record['_preview']
@@ -2517,20 +2494,27 @@ def automatic_import_rows(incoming, headers, columns, raw, session_id, source_ur
                                'code': item.get('code', ''), 'reason': reason} for reason in preview.get('skippedBlocks') or [])
         code = clean_txt(item.get('code')).upper()
         reason = ''
-        if not plausible_person_name(item.get('name')):
-            # A stray character pasted into the name cell never becomes a pupil or renames one.
-            reason = f'Họ tên "{clean_txt(item.get("name"))}" không hợp lệ (cần đủ họ và tên).'
-        elif code:
+        existing_candidate = existing_by_code.get(code) if code else None
+        if code:
             previous_name = names_by_code.setdefault(code, item['name'])
-            existing_candidate = existing_by_code.get(code)
             if normalise_str(previous_name) != normalise_str(item['name']):
                 reason = f'Mã hồ sơ {code} đang dùng cho nhiều học sinh khác nhau trên Sheet.'
             elif code in clashing_codes:
                 reason = f'Mã hồ sơ {code} nằm ở nhiều dòng với thông tin khác nhau; nghi dán trùng dòng, không cập nhật.'
-            elif existing_candidate and not code_matches_candidate(item, existing_candidate):
-                reason = f'Mã hồ sơ {code} trên Sheet không khớp họ tên/CCCD của hồ sơ {existing_candidate.name} trên web.'
-            else:
-                reason = pasted_profile_reason(item, existing_candidate)
+            elif existing_candidate and identity_conflict(item, existing_candidate):
+                reason = f'Mã hồ sơ {code} trên Sheet không khớp CCCD của hồ sơ {existing_candidate.name} trên web.'
+            elif existing_candidate and person_name_changed(existing_candidate.name, item['name']):
+                # A name is never changed from the Sheet alone: the row waits for a
+                # person to confirm it on the web (chốt 04/12/2026).
+                if existing_candidate.pk not in held_by_web and not web_is_ahead(existing_candidate.pk, session_id):
+                    hold_name_change(existing_candidate, item, session_id, source_url, sheet_tab,
+                                     item.get('_sheetRow', preview['sourceRow']))
+                continue
+            elif existing_candidate and existing_candidate.pk in name_waits:
+                withdraw_name_change(name_waits[existing_candidate.pk])
+        elif not plausible_person_name(item.get('name')):
+            # A stray character pasted into the name cell never becomes a pupil.
+            reason = f'Họ tên "{clean_txt(item.get("name"))}" không hợp lệ (cần đủ họ và tên).'
         if not reason and status == 'conflict':
             reason = 'Có hồ sơ trên web gần giống học sinh này; cần chọn đúng hồ sơ trước khi ghép.'
         if not reason and status == 'new' and normalise_str(item['name']) in session_names:

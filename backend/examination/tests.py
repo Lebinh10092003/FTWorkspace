@@ -8,7 +8,7 @@ from rest_framework.authtoken.models import Token
 from rest_framework.test import APIClient
 from unittest.mock import MagicMock, patch
 
-from .models import Candidate, CandidateParticipation, Competition, ExamRoom, ExamSession, ExaminationBillingRecord, ExaminationSheet, LogNote, RoundResult, SessionSheetOutbox
+from .models import Candidate, CandidateParticipation, Competition, ExamRoom, ExamSession, ExaminationBillingRecord, ExaminationSheet, LogNote, RoundResult, SessionSheetOutbox, SheetNameChange
 
 
 class AysbcOrganisationBatchMigrationTests(TestCase):
@@ -1914,60 +1914,103 @@ class SheetChangeScanTests(TestCase):
         self.automatic_source()
         candidate = Candidate.objects.create(id='FT-CODE', code='FT-CODE', name='Nguyễn Minh An', sort_key='code')
         raw = 'Mã hồ sơ,Họ và tên,Email\nFT-CODE,Trần Minh Bình,binh@example.test\n'
-        self.assertEqual(self.scan_csv(raw)['needsReview'], 1)
+        self.scan_csv(raw)
+        # Chốt 04/12/2026: the renamed row waits for confirmation on the web instead of applying.
+        self.assertTrue(SheetNameChange.objects.filter(candidate=candidate, status='pending', new_name='Trần Minh Bình').exists())
         candidate.refresh_from_db()
         self.assertEqual(candidate.name, 'Nguyễn Minh An')
         self.assertEqual(candidate.email or '', '')
 
-    def test_stray_character_in_name_cell_creates_and_renames_no_one(self):
-        # Chốt 04/12/2026: "F" dán nhầm vào ô họ tên không tạo thí sinh "F", không đổi tên ai.
+    def name_change(self, candidate):
+        return SheetNameChange.objects.filter(candidate=candidate, status='pending').first()
+
+    def resolve(self, change, action):
+        from .sheet_name_changes import resolve_sheet_name_change
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        request = APIRequestFactory().post(f'/api/examination/sheet-name-changes/{change.pk}', {'action': action}, format='json')
+        with patch('authentication.permissions.IsManagerOrAdmin.has_permission', return_value=True):
+            return resolve_sheet_name_change(request, pk=change.pk)
+
+    def test_stray_character_in_name_cell_waits_for_confirmation_and_creates_no_one(self):
+        # Chốt 04/12/2026: "F" dán nhầm vào ô họ tên không tạo thí sinh "F", không tự đổi tên ai.
         self.automatic_source()
         candidate = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', identity='001214012345', sort_key='khuong')
         raw = ('Mã hồ sơ,Họ và tên,Số CCCD/Hộ chiếu,Email\n'
                'FT-KHUONG,F,001214012345,k@example.test\n'
                ',F,,\n'
                ',Trần Thu Hà,,ha@example.test\n')
-        self.assertEqual(self.scan_csv(raw)['needsReview'], 2)
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 1)
         candidate.refresh_from_db()
         self.assertEqual(candidate.name, 'Nguyễn Hữu Khương')
         self.assertEqual(candidate.email or '', '')
         self.assertFalse(Candidate.objects.filter(name__in=['F', 'f']).exists())
         self.assertTrue(Candidate.objects.filter(name='Trần Thu Hà').exists())
-        self.assertTrue(LogNote.objects.filter(entity_key=f'session-{self.session.pk}', content__contains='không hợp lệ').exists())
+        self.assertEqual(self.name_change(candidate).new_name, 'F')
 
-    def test_other_pupils_name_pasted_over_a_row_is_skipped_but_typo_fixes_apply(self):
-        # Họ tên học sinh khác dán đè lên dòng (cùng CCCD cũ) không đổi tên hồ sơ; sửa lỗi chính tả vẫn nhận.
+    def test_name_change_from_sheet_waits_and_rejecting_writes_the_web_name_back(self):
         self.automatic_source()
-        khuong = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', identity='001214012345', sort_key='khuong')
-        dat = Candidate.objects.create(id='FT-DAT', code='FT-DAT', name='Nguyễn Tiến Đath', identity='001213099999', sort_key='dat')
-        nam = Candidate.objects.create(id='FT-NAM', code='FT-NAM', name='Trần Đức Nam', identity='001214088888', sort_key='nam')
-        raw = ('Mã hồ sơ,Họ và tên,Số CCCD/Hộ chiếu\n'
-               'FT-KHUONG,Nguyễn Gia Bảo,001214012345\n'
-               'FT-DAT,Nguyễn Tiến Đạt,001213099999\n'
-               'FT-NAM,Trần Bảo Nam,001214088888\n')
-        self.assertEqual(self.scan_csv(raw)['needsReview'], 1)
-        for candidate in (khuong, dat, nam):
-            candidate.refresh_from_db()
+        khuong = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', identity='001214012345',
+                                          email='khuong@example.test', session_ids=[self.session.pk], sort_key='khuong')
+        CandidateParticipation.objects.create(candidate=khuong, session=self.session)
+        SessionSheetOutbox.objects.all().delete()
+        raw = ('Mã hồ sơ,Họ và tên,Số CCCD/Hộ chiếu,Email\n'
+               'FT-KHUONG,Nguyễn Gia Bảo,001214012345,bao@example.test\n')
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 0)
+        khuong.refresh_from_db()
+        # The whole row waits: neither the name nor the pasted email reaches the profile.
+        self.assertEqual((khuong.name, khuong.email), ('Nguyễn Hữu Khương', 'khuong@example.test'))
+        change = self.name_change(khuong)
+        self.assertEqual((change.old_name, change.new_name, change.sheet_profile['email']), ('Nguyễn Hữu Khương', 'Nguyễn Gia Bảo', 'bao@example.test'))
+        # A second scan of the same Sheet refreshes the one pending change.
+        self.scan_csv(raw + '\n')
+        self.assertEqual(SheetNameChange.objects.filter(candidate=khuong).count(), 1)
+        with patch('examination.session_sheet_queue.destinations') as destinations, \
+             patch('examination.session_sheet_queue.launch_candidate_sheet_worker'):
+            destinations.return_value.exists.return_value = True
+            response = self.resolve(change, 'reject')
+        self.assertEqual(response.status_code, 200)
+        khuong.refresh_from_db()
         self.assertEqual(khuong.name, 'Nguyễn Hữu Khương')
-        self.assertEqual(dat.name, 'Nguyễn Tiến Đạt')
-        self.assertEqual(nam.name, 'Trần Bảo Nam')
-        self.assertFalse(Candidate.objects.filter(name='Nguyễn Gia Bảo').exists())
+        self.assertTrue(SessionSheetOutbox.objects.filter(candidate_id=khuong.pk, session_id=self.session.pk).exists())
+        # While the web name is on its way back to the Sheet, the old row is not raised again.
+        self.scan_csv(raw + '\n\n')
+        self.assertIsNone(self.name_change(khuong))
 
-    def test_birth_date_and_contact_pasted_together_on_a_row_without_cccd_is_skipped(self):
+    def test_confirmed_name_change_takes_the_sheet_row(self):
         self.automatic_source()
-        khuong = Candidate.objects.create(id='FT-KHUONG', code='FT-KHUONG', name='Nguyễn Hữu Khương', birth_date='2014-01-13',
-                                          phone='0376194936', email='khuong@example.test', sort_key='khuong')
+        dat = Candidate.objects.create(id='FT-DAT', code='FT-DAT', name='Nguyễn Tiến Đath', identity='001213099999',
+                                       phone='0902066799', sort_key='dat')
+        raw = ('Mã hồ sơ,Họ và tên,Số CCCD/Hộ chiếu,Số điện thoại,Email\n'
+               'FT-DAT,Nguyễn Tiến Đạt,001213099999,0902066799,dat@example.test\n')
+        self.scan_csv(raw)
+        dat.refresh_from_db()
+        self.assertEqual(dat.name, 'Nguyễn Tiến Đath')
+        response = self.resolve(self.name_change(dat), 'confirm')
+        self.assertEqual(response.status_code, 200)
+        dat.refresh_from_db()
+        self.assertEqual((dat.name, dat.email, dat.phone), ('Nguyễn Tiến Đạt', 'dat@example.test', '0902066799'))
+        self.assertEqual(SheetNameChange.objects.get(candidate=dat).status, 'confirmed')
+        self.assertEqual(self.resolve(SheetNameChange.objects.get(candidate=dat), 'confirm').status_code, 409)
+
+    def test_name_fixed_back_on_the_sheet_withdraws_the_pending_change(self):
+        self.automatic_source()
+        an = Candidate.objects.create(id='FT-AN', code='FT-AN', name='Nguyễn Minh An', sort_key='an')
+        self.scan_csv('Mã hồ sơ,Họ và tên\nFT-AN,Trần Minh Bình\n')
+        self.assertIsNotNone(self.name_change(an))
+        self.scan_csv('Mã hồ sơ,Họ và tên\nFT-AN,Nguyễn Minh An\n')
+        self.assertIsNone(self.name_change(an))
+        self.assertEqual(SheetNameChange.objects.get(candidate=an).status, 'withdrawn')
+
+    def test_other_fields_still_update_from_the_sheet_without_confirmation(self):
+        self.automatic_source()
         anh = Candidate.objects.create(id='FT-ANH', code='FT-ANH', name='Nguyễn Anh Thư', birth_date='2014-04-03',
                                        phone='0914571789', email='old@example.test', sort_key='anh')
         raw = ('Mã hồ sơ,Họ và tên,Ngày sinh,Số điện thoại,Email\n'
-               'FT-KHUONG,Nguyễn Hữu Khương,06/06/2013,0398006945,bao@example.test\n'
-               'FT-ANH,Nguyễn Anh Thư,03/04/2014,0976049899,new@example.test\n')
-        self.assertEqual(self.scan_csv(raw)['needsReview'], 1)
-        khuong.refresh_from_db()
+               'FT-ANH,Nguyễn Anh Thư,06/11/2013,0976049899,new@example.test\n')
+        self.assertEqual(self.scan_csv(raw)['needsReview'], 0)
         anh.refresh_from_db()
-        self.assertEqual((khuong.birth_date, khuong.phone, khuong.email), ('2014-01-13', '0376194936', 'khuong@example.test'))
-        # A contact correction alone (the 03/12 Thành Công fix) still reaches the web.
-        self.assertEqual((anh.phone, anh.email), ('0976049899', 'new@example.test'))
+        self.assertEqual((anh.birth_date, anh.phone, anh.email), ('2013-11-06', '0976049899', 'new@example.test'))
+        self.assertFalse(SheetNameChange.objects.exists())
 
     def test_one_code_on_two_rows_with_different_details_updates_neither(self):
         self.automatic_source()

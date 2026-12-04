@@ -799,6 +799,35 @@ class LandingLead(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class SheetNameChange(models.Model):
+    """Họ tên của thí sinh bị đổi trên Sheet, chờ xác nhận trên web (chốt 04/12/2026).
+
+    ``sheet_profile`` giữ thông tin của dòng Sheet; xác nhận thì hồ sơ nhận các
+    giá trị đó, không xác nhận thì web ghi lại tên cũ ra Sheet.
+    """
+    STATUS_CHOICES = [('pending', 'Chờ xác nhận'), ('confirmed', 'Đã xác nhận'), ('rejected', 'Không xác nhận'),
+                      ('withdrawn', 'Sheet đã sửa lại')]
+    candidate = models.ForeignKey(Candidate, on_delete=models.CASCADE, related_name='sheet_name_changes')
+    session_id = models.CharField(max_length=255, blank=True, default='')
+    sheet_tab = models.CharField(max_length=255, blank=True, default='')
+    source_url = models.TextField(blank=True, default='')
+    sheet_row = models.PositiveIntegerField(null=True, blank=True)
+    old_name = models.CharField(max_length=255)
+    new_name = models.CharField(max_length=255)
+    sheet_profile = models.JSONField(default=dict)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    resolved_by = models.CharField(max_length=255, blank=True, default='')
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['candidate', 'session_id'], condition=models.Q(status='pending'),
+                                    name='one_pending_sheet_name_change'),
+        ]
+
+
 class ContestNumber(models.Model):
     """SBD của học sinh cho các cuộc thi FermatTech trong một năm học (chốt 03/12/2026).
 
