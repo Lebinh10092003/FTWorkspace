@@ -72,6 +72,16 @@ class QuilgoWebhookTests(TestCase):
         fields = parse_payload({'participant__email': 'x@y.vn', 'participant__name': 'An', 'test__title': 'FIMO K3', 'result__score': '7'})
         self.assertEqual((fields['email'], fields['name'], fields['test_name'], fields['score']), ('x@y.vn', 'An', 'FIMO K3', '7'))
 
+    def test_profile_with_two_addresses_matches_either(self):
+        candidate = self.results['FT-Q3'].participation.candidate
+        candidate.email = 'me2@example.test, an@example.test'
+        candidate.save()
+        self.assertEqual(self.post({'email': 'an@example.test', 'score': '5'}).data['candidateCodes'], ['FT-Q3'])
+        self.assertEqual(self.post({'email': 'me2@example.test', 'score': '5'}).data['candidateCodes'], ['FT-Q3'])
+
+    def test_similar_address_is_not_a_match(self):
+        self.assertEqual(self.post({'email': 'n@example.test'}).data['status'], QuilgoSubmission.STATUS_UNMATCHED)
+
     def test_link_made_by_name_only_matches_by_name(self):
         response = self.post({'name': 'Le An', 'test': 'FIMO - Khối 6', 'score': '20.0'})
         self.assertEqual(response.status_code, 201, response.data)

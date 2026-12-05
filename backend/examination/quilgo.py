@@ -91,7 +91,9 @@ def match_submission(submission):
     window = {(day + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)}
     scope = RoundResult.objects.filter(exam_room__isnull=False, exam_date__in=window).select_related('participation__candidate')
     if submission.email:
-        results = list(scope.filter(participation__candidate__email__iexact=submission.email))
+        # A profile may hold two addresses ("a@x.com, b@y.com"); match any one of them exactly.
+        results = [r for r in scope.filter(participation__candidate__email__icontains=submission.email)
+                   if submission.email.lower() in {e.lower() for e in EMAIL.findall(r.participation.candidate.email or '')}]
     elif submission.name:
         # Links created by name only (pupils without an e-mail of their own).
         results = [r for r in scope if _norm(r.participation.candidate.name) == _norm(submission.name)]
