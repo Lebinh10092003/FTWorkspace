@@ -301,7 +301,12 @@ export default function InvigilationWorkspace({ token, userName, onBack, embedde
     if (query.length < 2) return [];
     return shifts.flatMap(s => s.roster.filter(e => fold([e.sbd, e.code, e.name, e.phone, e.email].join(' ')).includes(query)).map(e => ({ shift: s, entry: e }))).slice(0, 12);
   }, [globalQuery, shifts]);
-  const jumpTo = (shift: Shift, entry: Entry) => { setCaChoice(groupKey(shift)); setSelectedId(shift.id); setFocus(entry.code); setGlobalQuery(''); };
+  const rosterPanel = useRef<HTMLElement>(null);
+  const jumpTo = (shift: Shift, entry: Entry) => {
+    setCaChoice(groupKey(shift)); setSelectedId(shift.id); setFocus(entry.code); setGlobalQuery('');
+    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.setTimeout(() => rosterPanel.current?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' }), 80);
+  };
   const edit = (shift: Shift) => setForm({ id: shift.id, revision: shift.revision, examRoomId: shift.examRoomId || '', label: shift.label, roundName: shift.roundName, occurrenceId: shift.occurrenceId, roomNumber: shift.roomNumber, startsAt: localInput(shift.startsAt), endsAt: localInput(shift.endsAt), roomLink: shift.roomLink, invigilatorEmails: shift.invigilators.map(u => u.email), enabled: shift.enabled, guestName: shift.guestName || '', guestEmail: shift.guestEmail || '' });
   const saveConfig = async (event: React.FormEvent) => {
     event.preventDefault(); if (!form) return; setConfigSaving(true); setError('');
@@ -380,7 +385,7 @@ export default function InvigilationWorkspace({ token, userName, onBack, embedde
         })}</div>
       </section>)}
 
-      {selected && <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+      {selected && <section ref={rosterPanel} className="scroll-mt-4 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b p-4">
           <div><h2 className="text-lg font-extrabold text-[#001e40]">{selected.competitionCode} · {selected.label} · {roomTitle(selected.roomNumber)}</h2><p className="mt-1 text-sm text-slate-500">{selected.roundName} · {dutyTime(selected.startsAt)}–{dutyTime(selected.endsAt)} {dutyDate(selected.startsAt)} · Giám thị: {[...selected.invigilators.map(u => u.name), ...(selected.guestName ? [`${selected.guestName} (giám thị ngoài)`] : [])].join(', ') || 'chưa phân công'}</p></div>
           <div className="flex flex-wrap gap-2">{selected.roomLink && <a href={selected.roomLink} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white"><ExternalLink size={15} />Vào phòng thi</a>}{canManage && <button type="button" onClick={() => edit(selected)} className="flex items-center gap-1 rounded-lg border px-3 py-2 text-sm font-bold"><Settings2 size={15} />Lịch & giám thị</button>}</div>
