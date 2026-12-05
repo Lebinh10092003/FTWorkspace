@@ -2548,7 +2548,51 @@ def automatic_import_rows(incoming, headers, columns, raw, session_id, source_ur
     return selected, skipped, skipped_blocks
 
 
-def sync_single_sheet(spreadsheet_url, ts_vn, sheet_doc_id=None, session_id=None, preview=False, sheet_tab='', preview_update_mode='replace-nonempty', preview_import_empty_values=True, automatic=False):
+def fetch_sheet_csv(spreadsheet_url, sheet_tab=''):
+    """Download one tab as CSV (raises with a readable message).
+
+    Kept apart so callers can fetch before opening a database transaction:
+    the import takes SQLite's writer lock, and holding it during this HTTP call
+    made attendance and score saves wait or fail ("database is locked")."""
+    spreadsheet_url = canonical_import_sheet_url(spreadsheet_url, sheet_tab)
+    candidate_urls = get_google_sheet_csv_urls(spreadsheet_url, sheet_tab)
+    if not candidate_urls:
+        raise Exception('Đường dẫn Google Sheets không hợp lệ.')
+        
+    raw = ''
+    last_error = None
+    
+    for csv_url in candidate_urls:
+        try:
+            res = requests.get(csv_url, headers={
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            }, timeout=15)
+            
+            if res.status_code in [401, 403]:
+                raise Exception('Sheet chưa mở quyền truy cập công khai. Vui lòng chia sẻ công khai.')
+            res.raise_for_status()
+            
+            res.encoding = 'utf-8'
+            trimmed = res.text.strip()
+            if 'accounts.google.com' in res.url or 'ServiceLogin' in res.url or trimmed.startswith('<!DOCTYPE html') or trimmed.startswith('<html'):
+                raise Exception('Sheet yêu cầu đăng nhập Google (Chưa mở quyền công khai).')
+            if not trimmed:
+                raise Exception('Google Sheets trả về nội dung trống.')
+                
+            raw = res.text
+            last_error = None
+            break
+        except Exception as err:
+            last_error = err
+            if 'quyền truy cập' in str(err) or 'đăng nhập' in str(err):
+                break
+                
+    if not raw and last_error:
+        raise last_error
+    return raw
+
+
+def sync_single_sheet(spreadsheet_url, ts_vn, sheet_doc_id=None, session_id=None, preview=False, sheet_tab='', preview_update_mode='replace-nonempty', preview_import_empty_values=True, automatic=False, raw_csv=None):
     def update_state(data):
         if sheet_doc_id:
             try:
@@ -2563,40 +2607,7 @@ def sync_single_sheet(spreadsheet_url, ts_vn, sheet_doc_id=None, session_id=None
 
     try:
         spreadsheet_url = canonical_import_sheet_url(spreadsheet_url, sheet_tab)
-        candidate_urls = get_google_sheet_csv_urls(spreadsheet_url, sheet_tab)
-        if not candidate_urls:
-            raise Exception('Đường dẫn Google Sheets không hợp lệ.')
-            
-        raw = ''
-        last_error = None
-        
-        for csv_url in candidate_urls:
-            try:
-                res = requests.get(csv_url, headers={
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-                }, timeout=15)
-                
-                if res.status_code in [401, 403]:
-                    raise Exception('Sheet chưa mở quyền truy cập công khai. Vui lòng chia sẻ công khai.')
-                res.raise_for_status()
-                
-                res.encoding = 'utf-8'
-                trimmed = res.text.strip()
-                if 'accounts.google.com' in res.url or 'ServiceLogin' in res.url or trimmed.startswith('<!DOCTYPE html') or trimmed.startswith('<html'):
-                    raise Exception('Sheet yêu cầu đăng nhập Google (Chưa mở quyền công khai).')
-                if not trimmed:
-                    raise Exception('Google Sheets trả về nội dung trống.')
-                    
-                raw = res.text
-                last_error = None
-                break
-            except Exception as err:
-                last_error = err
-                if 'quyền truy cập' in str(err) or 'đăng nhập' in str(err):
-                    break
-                    
-        if not raw and last_error:
-            raise last_error
+        raw = raw_csv if raw_csv else fetch_sheet_csv(spreadsheet_url, sheet_tab)
             
         # Parse CSV
         f = io.StringIO(raw)

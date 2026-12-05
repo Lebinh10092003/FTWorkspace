@@ -10,6 +10,7 @@ from .sync import (
     session_export_rows,
     remote_sheet_fingerprint,
     sheet_values_fingerprint,
+    fetch_sheet_csv,
     sync_single_sheet,
     tab_content_fingerprint,
 )
@@ -92,9 +93,15 @@ def import_registration_sheet(sheet, now, observed_fingerprint=''):
     raises a "needs manual import" banner.
     """
     timestamp = timezone.localtime(now).strftime('%d/%m/%Y %H:%M:%S')
+    # Download before the transaction: inside it SQLite holds the writer lock,
+    # and every attendance or score save would wait for Google to answer.
+    try:
+        raw = fetch_sheet_csv(sheet.url, sheet.sheet_tab)
+    except Exception:
+        raw = None  # sync_single_sheet downloads again and reports the error as before
     with transaction.atomic():
         result = sync_single_sheet(sheet.url, timestamp, sheet.id, sheet.session_id,
-                                   sheet_tab=sheet.sheet_tab, automatic=True)
+                                   sheet_tab=sheet.sheet_tab, automatic=True, raw_csv=raw)
         if not result.get('success'):
             transaction.set_rollback(True)
         elif result.get('updatedIds'):
