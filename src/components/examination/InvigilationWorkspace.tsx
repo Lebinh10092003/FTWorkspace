@@ -91,10 +91,11 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
     queued.current = { ...(queued.current || {}), ...patch };
     if (now) void flush();
   };
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState('');
   const copyLink = async () => {
-    try { await navigator.clipboard.writeText(entry.examLink || ''); setCopied(true); window.setTimeout(() => setCopied(false), 2000); }
-    catch { window.prompt('Chép link thi của thí sinh:', entry.examLink || ''); }
+    try { await navigator.clipboard.writeText(entry.examLink || ''); setCopied('Đã chép link thi'); }
+    catch { setCopied('Không chép được, bấm nút mở link bên cạnh'); }
+    window.setTimeout(() => setCopied(''), 2500);
   };
   const commitText = (key: 'score' | 'note') => {
     typing.current = false;
@@ -124,7 +125,7 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
       })}</div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {entry.examLink
-          ? <><button type="button" onClick={() => void copyLink()} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-sky-300 bg-white px-2.5 text-xs font-bold text-sky-800 hover:bg-sky-50"><Copy size={13} />{copied ? 'Đã chép link thi' : 'Lấy link thi'}</button>
+          ? <><button type="button" onClick={() => void copyLink()} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-sky-300 bg-white px-2.5 text-xs font-bold text-sky-800 hover:bg-sky-50"><Copy size={13} />{copied || 'Lấy link thi'}</button>
             <a href={entry.examLink} target="_blank" rel="noreferrer" aria-label={`Mở link thi của ${entry.name}`} className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-2 text-slate-600 hover:bg-slate-50"><ExternalLink size={13} /></a></>
           : <span className="text-xs text-slate-400">Chưa có link thi</span>}
         {entry.submittedAt && <span title={entry.submissionUncertain ? 'Bài nộp từ email dùng chung cho nhiều thí sinh; chưa rõ của em nào.' : 'Quilgo báo đã nộp bài'} className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-bold ${entry.submissionUncertain ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}`}><CheckCircle2 size={13} />{entry.submissionUncertain ? 'Có bài nộp (email chung)' : 'Đã nộp bài'} {new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' }).format(new Date(entry.submittedAt))}</span>}
