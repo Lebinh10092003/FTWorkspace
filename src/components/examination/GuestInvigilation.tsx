@@ -60,38 +60,38 @@ export default function GuestInvigilation({ token }: { token: string }) {
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-3">
         <img src="/logo.png" alt="FermatTech" className="h-9 w-auto" />
-        <div className="min-w-0"><p className="text-xs font-bold uppercase tracking-wider text-slate-500">Coi thi</p><p className="truncate text-sm font-extrabold text-[#001e40]">{shift ? `${shift.competitionCode} · ${roomTitle(shift.roomNumber)}` : 'FermatTech'}</p></div>
+        <div className="min-w-0"><p className="text-xs font-bold uppercase tracking-wider text-slate-500">Coi thi</p><p className="truncate text-sm font-extrabold text-[var(--ft-navy)]">{shift ? `${shift.competitionCode} · ${roomTitle(shift.roomNumber)}` : 'FermatTech'}</p></div>
         {(email || name) && <button type="button" onClick={signOut} className="ml-auto flex items-center gap-1 rounded-lg border px-3 py-1.5 text-sm font-bold text-slate-600"><LogOut size={14} />Đổi người</button>}
       </div>
     </header>
     <main className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
       {state === 'loading' && <p className="flex items-center justify-center gap-2 py-16 text-slate-500"><Loader2 className="animate-spin" size={18} />Đang mở phòng thi…</p>}
-      {state === 'closed' && <div className={card}><h1 className="text-lg font-extrabold text-[#001e40]">Không mở được phòng thi</h1><p className="mt-2 text-sm text-slate-600">{message}</p></div>}
+      {state === 'closed' && <div className={card}><h1 className="text-lg font-extrabold text-[var(--ft-navy)]">Không mở được phòng thi</h1><p className="mt-2 text-sm text-slate-600">{message}</p></div>}
       {state === 'needEmail' && <form onSubmit={submitEmail} className={card}>
-        <h1 className="text-lg font-extrabold text-[#001e40]">Xác nhận giám thị</h1>
+        <h1 className="text-lg font-extrabold text-[var(--ft-navy)]">Xác nhận giám thị</h1>
         <p className="mt-2 text-sm text-slate-600">Nhập email Ban tổ chức đã dùng để phân công bạn coi thi phòng này.</p>
-        <input required type="email" autoComplete="email" value={draftEmail} onChange={e => setDraftEmail(e.target.value)} placeholder="email@gmail.com" className="mt-4 w-full rounded-lg border border-slate-300 px-3 py-3 text-base focus:border-[#001e40] focus:outline-none" />
-        {message && <p role="alert" className="mt-2 text-sm text-rose-700">{message}</p>}
-        <button type="submit" className="mt-4 w-full rounded-lg bg-[#001e40] py-3 font-bold text-white">Mở phòng thi</button>
+        <input required type="email" autoComplete="email" value={draftEmail} onChange={e => setDraftEmail(e.target.value)} placeholder="email@gmail.com" className="mt-4 w-full rounded-lg border border-slate-300 px-3 py-3 text-base focus:border-[var(--ft-navy)] focus:outline-none" />
+        {message && <p role="alert" className="mt-2 text-sm text-[var(--ft-status-error-text)]">{message}</p>}
+        <button type="submit" className="mt-4 w-full rounded-lg bg-[var(--ft-navy)] py-3 font-bold text-white">Mở phòng thi</button>
       </form>}
       {needsName && <form onSubmit={submitName} className={card}>
-        <h1 className="text-lg font-extrabold text-[#001e40]">Họ tên giám thị</h1>
+        <h1 className="text-lg font-extrabold text-[var(--ft-navy)]">Họ tên giám thị</h1>
         <p className="mt-2 text-sm text-slate-600">Tên của bạn được ghi kèm mỗi lần điểm danh để Ban tổ chức đối chiếu.</p>
-        <input required autoComplete="name" value={draftName} onChange={e => setDraftName(e.target.value)} placeholder="Ví dụ: Nguyễn Văn A" className="mt-4 w-full rounded-lg border border-slate-300 px-3 py-3 text-base focus:border-[#001e40] focus:outline-none" />
-        <button type="submit" className="mt-4 w-full rounded-lg bg-[#001e40] py-3 font-bold text-white">Tiếp tục</button>
+        <input required autoComplete="name" value={draftName} onChange={e => setDraftName(e.target.value)} placeholder="Ví dụ: Nguyễn Văn A" className="mt-4 w-full rounded-lg border border-slate-300 px-3 py-3 text-base focus:border-[var(--ft-navy)] focus:outline-none" />
+        <button type="submit" className="mt-4 w-full rounded-lg bg-[var(--ft-navy)] py-3 font-bold text-white">Tiếp tục</button>
       </form>}
       {state === 'ready' && shift && !needsName && <>
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4">
           <div>
-            <h1 className="text-lg font-extrabold text-[#001e40]">{shift.competitionCode} · {shift.label} · {roomTitle(shift.roomNumber)}</h1>
+            <h1 className="text-lg font-extrabold text-[var(--ft-navy)]">{shift.competitionCode} · {shift.label} · {roomTitle(shift.roomNumber)}</h1>
             <p className="mt-1 text-sm text-slate-500">{shift.roundName} · {dutyTime(shift.startsAt)}–{dutyTime(shift.endsAt)} {dutyDate(shift.startsAt)} · Giám thị: {shift.guestName || name}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => void load()} className="flex items-center gap-1 rounded-lg border px-3 py-2 text-sm font-bold"><RefreshCw size={15} />Tải lại</button>
-            {shift.roomLink && <a href={shift.roomLink} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-2 text-sm font-bold text-white"><ExternalLink size={15} />Vào phòng thi</a>}
+            {shift.roomLink && <a href={shift.roomLink} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-lg bg-[var(--ft-blue)] px-3 py-2 text-sm font-bold text-white hover:bg-[var(--ft-blue-hover)]"><ExternalLink size={15} />Vào phòng thi</a>}
           </div>
         </section>
-        {message && <p role="status" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">{message}</p>}
+        {message && <p role="status" className="rounded-xl bg-[var(--ft-status-due-bg)] p-3 text-sm text-[var(--ft-status-due-text)]">{message}</p>}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <RosterBoard shift={shift} api={api} onEntrySaved={onEntrySaved} onBegin={() => { edits.current++; }} onEnd={() => { edits.current = Math.max(0, edits.current - 1); }} onBulkEnd={() => void load()} />
         </section>
