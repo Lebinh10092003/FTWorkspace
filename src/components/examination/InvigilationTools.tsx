@@ -82,6 +82,8 @@ type QuilgoItem = { id: string; receivedAt: string; submittedAt: string; email: 
 type QuilgoState = { url: string; header: string; total: number; unmatched: QuilgoItem[]; recent: QuilgoItem[] };
 
 /** Zapier → Workspace: the webhook to paste into Zapier and the latest Quilgo submissions (chốt 05/12/2026). */
+/** Zapier webhook address and the submission log; not shown on Coi thi any more
+ *  (bài nộp và điểm hiện ở từng thí sinh, chốt 05/12/2026). Kept for setting up Zapier again. */
 export function QuilgoBar({ token }: { token: string }) {
   const [state, setState] = useState<QuilgoState | null>(null), [open, setOpen] = useState(false), [error, setError] = useState(''), [copied, setCopied] = useState(false);
   const load = useCallback(async () => {

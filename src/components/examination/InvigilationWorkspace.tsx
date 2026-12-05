@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, BellRing, CheckCircle2, Copy, DoorOpen, ExternalLink, Link2, Loader2, Mail, Phone, Plus, RefreshCw, Search, Send, Settings2, X } from 'lucide-react';
 import type { Duty } from './InvigilationReminders';
 import { dutyDate, dutyTime, roomTitle } from './invigilationTiming';
-import { NotifyDialog, QuilgoBar, RoomSheetBar } from './InvigilationTools';
+import { NotifyDialog, RoomSheetBar } from './InvigilationTools';
 
 export type Entry = { code: string; sbd?: string; name: string; school: string; grade: string; className?: string; birthDate?: string; email?: string; phone?: string; parent?: string; attendance: string; score: string; note: string; revision: string; updatedBy?: string; updatedAt?: string; autoAbsent?: boolean; examLink?: string; submittedAt?: string; submissionUncertain?: boolean };
 export type Shift = Duty & { roster: Entry[]; pendingSheetCount: number; sheetError: boolean; revision: string; occurrenceId: string; sheetTab?: string; examRoomId?: string; guestUrl?: string; guestName?: string; guestEmail?: string; guestOpenedAt?: string; guestSeenAt?: string };
@@ -354,7 +354,6 @@ export default function InvigilationWorkspace({ token, userName, onBack, embedde
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Ẩn thông báo"><X size={16} /></button></p>}
       {canManage && sessionId && <RoomSheetBar key={sessionId} token={token} sessionId={sessionId} />}
-      {canManage && <QuilgoBar token={token} />}
       {loading && <p className="py-12 text-center text-slate-500">Đang tải ca thi…</p>}
       {!loading && !shifts.length && <p className="rounded-2xl border bg-white p-8 text-center text-slate-500">{canManage ? 'Chưa có ca coi thi nào trong thời gian này.' : 'Bạn chưa được phân công ca coi thi nào.'}</p>}
 
