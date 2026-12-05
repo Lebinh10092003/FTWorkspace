@@ -108,7 +108,7 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
     : error ? <button type="button" onClick={() => { setError(''); void flush(); }} className="rounded-md bg-blue-600 px-2 py-0.5 font-bold text-white">Lưu lại</button>
     : entry.updatedAt ? <span title={entry.updatedBy} className={`flex items-center gap-1 ${entry.autoAbsent ? 'text-rose-700' : 'text-slate-400'}`}><CheckCircle2 size={12} />{entry.autoAbsent ? 'Tự động vắng' : 'Đã lưu'} {clock(entry.updatedAt)}</span> : null;
   const details = [entry.code, birth(entry.birthDate), entry.className || (entry.grade ? `Khối ${entry.grade}` : ''), entry.school].filter(Boolean).join(' · ');
-  return <li className={`rounded-xl border px-3 py-2 transition-colors lg:grid lg:grid-cols-[1.5rem_minmax(0,1.5fr)_minmax(0,1fr)_auto_minmax(16rem,1.3fr)] lg:items-center lg:gap-3 ${tone}`}>
+  return <li className={`rounded-xl border px-3 py-2 transition-colors lg:grid lg:grid-cols-[1.5rem_minmax(0,1.3fr)_minmax(0,0.85fr)_auto_minmax(23rem,1.7fr)] lg:items-center lg:gap-3 ${tone}`}>
     <span className="hidden text-xs text-slate-400 lg:block">{index}</span>
     <div className="min-w-0">
       <p className="truncate font-semibold text-slate-900" title={entry.name}><span className="mr-1.5 font-mono text-[13px] font-bold text-[#001e40]">{entry.sbd || '—'}</span>{entry.name}</p>
@@ -193,7 +193,7 @@ export function RosterBoard({ shift, api, onEntrySaved, onBegin, onEnd, onBulkEn
       {bulk && <span role="status" className="text-sm font-semibold text-slate-600">{bulk.done < bulk.total ? 'Đang lưu' : 'Đã lưu'} {bulk.done - bulk.failed}/{bulk.total}{bulk.failed ? ` · ${bulk.failed} em chưa lưu được, hãy bấm lại ở từng dòng` : ''}</span>}
     </div>
     <div className="p-3 sm:p-4">
-      <div className="mb-1.5 hidden grid-cols-[1.5rem_minmax(0,1.5fr)_minmax(0,1fr)_auto_minmax(16rem,1.3fr)] gap-3 px-3 text-xs font-bold uppercase text-slate-500 lg:grid"><span>#</span><span>SBD · Thí sinh · Trường</span><span>Liên hệ</span><span className="w-[13.5rem]">Điểm danh</span><span>Link thi · Bài nộp · Ghi chú</span></div>
+      <div className="mb-1.5 hidden grid-cols-[1.5rem_minmax(0,1.3fr)_minmax(0,0.85fr)_auto_minmax(23rem,1.7fr)] gap-3 px-3 text-xs font-bold uppercase text-slate-500 lg:grid"><span>#</span><span>SBD · Thí sinh · Trường</span><span>Liên hệ</span><span className="w-[13.5rem]">Điểm danh</span><span>Link thi · Bài nộp · Ghi chú</span></div>
       <ol className="space-y-1.5">{filtered.map((e, i) => <RosterRow key={`${shift.id}:${e.code}`} index={i + 1} entry={e} api={api} onBegin={onBegin} onEnd={onEnd} onSaved={onEntrySaved} />)}</ol>
       {!filtered.length && <p className="p-8 text-center text-sm text-slate-500">Không có thí sinh phù hợp.</p>}
     </div>
