@@ -853,8 +853,9 @@ class QuilgoSubmission(models.Model):
 
     Matched to the candidate's exam result by e-mail (Quilgo restricted mode
     invites each candidate by e-mail), then by the grade in the test name and the
-    name when siblings share a parent's e-mail. Only shows "đã nộp bài" on the
-    invigilation page; it never writes scores.
+    name when siblings share a parent's e-mail (links made by name only match by
+    name). Shows "đã nộp bài" on the invigilation page; a submission matched to
+    one result writes its score there (quilgo.apply_score).
     """
     STATUS_MATCHED = 'matched'
     STATUS_AMBIGUOUS = 'ambiguous'

@@ -1,11 +1,16 @@
-"""Quilgo "Test Submitted" events from Zapier → "đã nộp bài" on the invigilation page.
+"""Quilgo "Test Submitted" events from Zapier → "đã nộp bài" and the score.
 
 Chốt 05/12/2026: Zapier (trigger Quilgo "Test Submitted", action Webhooks by
 Zapier POST) sends each submission here with the secret key. Quilgo restricted
 mode invites every candidate by e-mail, so the e-mail finds the candidate; when
 siblings share a parent's e-mail the grade in the test name ("Khối 4") and the
-name decide. A submission that still fits several candidates is kept as
-"ambiguous" and shown on each of them. Nothing here writes scores or Sheets.
+name decide. Links created by name only (no e-mail) are found by the name.
+A submission that still fits several candidates is kept as "ambiguous" and
+shown on each of them, without a score.
+
+A submission matched to exactly one result writes its score into that result
+(the "Điểm" cell, then the Sheet through the normal queue) unless someone has
+already typed a different score there; the invigilation page shows it.
 """
 import hmac
 import re
@@ -70,7 +75,7 @@ def parse_payload(data):
         'email': (match.group(0) if match else '').lower(),
         'name': _pick(flat, [r'^(full )?name$', r'participant', r'ho ten', r'ten', r'name'], exclude=[r'test', r'quiz', r'email', r'title']),
         'test_name': _pick(flat, [r'test', r'quiz', r'title', r'exam']),
-        'score': _pick(flat, [r'score', r'point', r'diem'], exclude=[r'max', r'total']),
+        'score': clean_score(_pick(flat, [r'^score$', r'score', r'point', r'diem'], exclude=[r'max', r'total', r'percent', r'rate', r'possible'])),
         'submitted_at': when,
     }
 
@@ -84,9 +89,14 @@ def match_submission(submission):
     """Sets status/result/candidate_codes from the e-mail, the test's grade and the name."""
     day = timezone.localtime(submission.submitted_at or submission.received_at or timezone.now()).date()
     window = {(day + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)}
-    results = [result for result in RoundResult.objects.filter(
-        participation__candidate__email__iexact=submission.email, exam_room__isnull=False,
-    ).select_related('participation__candidate') if submission.email and str(result.exam_date)[:10] in window]
+    scope = RoundResult.objects.filter(exam_room__isnull=False, exam_date__in=window).select_related('participation__candidate')
+    if submission.email:
+        results = list(scope.filter(participation__candidate__email__iexact=submission.email))
+    elif submission.name:
+        # Links created by name only (pupils without an e-mail of their own).
+        results = [r for r in scope if _norm(r.participation.candidate.name) == _norm(submission.name)]
+    else:
+        results = []
     grade = _grade_in(submission.test_name)
     if len(results) > 1 and grade:
         results = [r for r in results if str(r.participation.candidate.grade).strip() == grade] or results
@@ -100,6 +110,39 @@ def match_submission(submission):
         submission.status = QuilgoSubmission.STATUS_AMBIGUOUS if results else QuilgoSubmission.STATUS_UNMATCHED
         submission.result = None
     return submission
+
+
+def clean_score(value):
+    """"18", "18.0", "18 / 25" or "72%" as Quilgo sends it, without trailing zeros."""
+    text = ' '.join(str(value or '').split())[:100]
+    return re.sub(r'(\d+)\.0+\b', r'\1', text)
+
+
+def apply_score(submission):
+    """Write the Quilgo score into the matched result; returns what happened.
+
+    Never overwrites a different score someone already entered (the earlier
+    Quilgo score of the same result may be replaced, e.g. a resent submission).
+    The post_save signal queues the Sheet row as for any other edit."""
+    result = submission.result
+    score = clean_score(submission.score)
+    if submission.status != QuilgoSubmission.STATUS_MATCHED or not result or not score:
+        return 'skipped'
+    current = str(result.score or '').strip()
+    if current == score:
+        return 'same'
+    previous = {clean_score(s) for s in QuilgoSubmission.objects.filter(result=result).exclude(pk=submission.pk)
+                .values_list('score', flat=True)}
+    if current and current not in previous:
+        return 'kept'
+    result.score = score
+    result.save(update_fields=['score', 'updated_at'])
+    from .views import append_audit
+    candidate = result.participation.candidate
+    content = f'Quilgo: {candidate.code} ({candidate.name}) nộp bài "{submission.test_name}", điểm {score}' + (
+        f' (thay {current}).' if current else '.')
+    append_audit(f'candidate-{candidate.code}', content, system=True, actor='Quilgo (Zapier)')
+    return 'written'
 
 
 def submissions_by_result(results):
@@ -130,7 +173,7 @@ def entry_fields(submissions):
 def serialize(item):
     return {'id': str(item.pk), 'receivedAt': item.received_at.isoformat(),
             'submittedAt': item.submitted_at.isoformat() if item.submitted_at else '',
-            'email': item.email, 'name': item.name, 'testName': item.test_name, 'status': item.status,
+            'email': item.email, 'name': item.name, 'testName': item.test_name, 'score': item.score, 'status': item.status,
             'candidateCodes': item.candidate_codes or []}
 
 
@@ -144,12 +187,18 @@ def quilgo_webhook(request):
         return Response({'error': 'Khóa webhook không hợp lệ.'}, status=403)
     data = request.data if isinstance(request.data, dict) else {}
     fields = parse_payload(data)
-    if not fields['email']:
-        return Response({'error': 'Thiếu email người làm bài.'}, status=400)
+    if not fields['email'] and not fields['name']:
+        return Response({'error': 'Thiếu email hoặc họ tên người làm bài.'}, status=400)
+    # Zapier retries a step that timed out; the same submission is stored once.
+    duplicate = QuilgoSubmission.objects.filter(email=fields['email'], name=fields['name'], test_name=fields['test_name'],
+                                                score=fields['score'], submitted_at=fields['submitted_at']).first()
+    if duplicate and fields['submitted_at']:
+        return Response({'status': duplicate.status, 'candidateCodes': duplicate.candidate_codes, 'duplicate': True})
     submission = QuilgoSubmission(payload={str(k): v for k, v in data.items()}, **fields)
     match_submission(submission)
     submission.save()
-    return Response({'status': submission.status, 'candidateCodes': submission.candidate_codes}, status=201)
+    score = apply_score(submission)
+    return Response({'status': submission.status, 'candidateCodes': submission.candidate_codes, 'score': score}, status=201)
 
 
 @api_view(['GET', 'POST'])
