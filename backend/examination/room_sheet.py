@@ -2,9 +2,10 @@
 
 A separate file (stage ``room-output``) that can be shared with invigilators
 and schools. Each tab holds the room's time, link and invigilators, then its
-candidates with contact details, attendance and notes. Nothing is read back.
-Only the A:L block of each tab is written, so columns people add on the right
-stay; tabs of rooms that no longer exist are removed.
+candidates with contact details, attendance, notes, the Quilgo submission time and
+the score (chốt 05/12/2026). Nothing is read back. Only the A:N block of each tab is
+written, so columns people add on the right stay; tabs of rooms that no longer exist
+are removed.
 
 A session may have one file per đợt (``sheet_tab`` holds that đợt's exam date,
 chốt 04/12/2026). The file without a date holds the đợt that have no file of
@@ -22,7 +23,9 @@ from .models import ExaminationSheet, ExamInvigilationShift, ExamRoom, ExamSessi
 
 logger = logging.getLogger(__name__)
 
-HEADER = ['STT', 'SBD', 'Mã FT', 'Họ và tên', 'Ngày sinh', 'Lớp', 'Trường', 'Số điện thoại', 'Email', 'Phụ huynh', 'Điểm danh', 'Ghi chú']
+HEADER = ['STT', 'SBD', 'Mã FT', 'Họ và tên', 'Ngày sinh', 'Lớp', 'Trường', 'Số điện thoại', 'Email', 'Phụ huynh', 'Điểm danh', 'Ghi chú',
+          'Bài nộp', 'Điểm']
+LAST_COLUMN = 'N'  # column of the last HEADER cell
 HEADER_ROW = 6
 OVERVIEW = 'Danh sách phòng'
 OVERVIEW_HEADER = ['Ca', 'Ngày thi', 'Giờ thi', 'Phòng', 'Link phòng thi', 'Giám thị', 'Số thí sinh', 'Tab danh sách']
@@ -31,6 +34,16 @@ OVERVIEW_HEADER = ['Ca', 'Ngày thi', 'Giờ thi', 'Phòng', 'Link phòng thi', 
 def _date(value):
     match = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', str(value or ''))
     return f'{match[3]}/{match[2]}/{match[1]}' if match else str(value or '')
+
+
+def _submission_text(submissions):
+    """'Đã nộp 09:47', or '(email chung)' when the e-mail belongs to several candidates."""
+    if not submissions:
+        return ''
+    from .models import QuilgoSubmission
+    latest = max(submissions, key=lambda s: s.submitted_at or s.received_at)
+    when = timezone.localtime(latest.submitted_at or latest.received_at).strftime('%H:%M')
+    return f'Đã nộp {when}' + (' (email chung)' if latest.status == QuilgoSubmission.STATUS_AMBIGUOUS else '')
 
 
 def _tab_title(text):
@@ -82,6 +95,8 @@ def room_tabs(session, only_date='', skip_dates=()):
     for room in rooms:
         slot = slots.get(room.occurrence_id, (0, {}))[1]
         results = list(RoundResult.objects.filter(exam_room=room).select_related('participation__candidate').order_by('sbd', 'participation__candidate__name'))
+        from .quilgo import submissions_by_result
+        submitted = submissions_by_result(results)
         first = results[0] if results else None
         batch = str(slot.get('label') or '').strip() or (first.time_slot if first else '') or 'Ca thi'
         time_text = (first.time_slot if first and first.time_slot else str(slot.get('time') or ''))
@@ -103,7 +118,8 @@ def room_tabs(session, only_date='', skip_dates=()):
             candidate = result.participation.candidate
             values.append([index, result.sbd, candidate.code, candidate.name, _date(candidate.birth_date), candidate.class_name,
                            candidate.school, candidate.phone, candidate.email, candidate.parent,
-                           result.attendance or 'Chưa điểm danh', result.note])
+                           result.attendance or 'Chưa điểm danh', result.note,
+                           _submission_text(submitted.get(result.pk, [])), result.score])
         tabs.append((title, values))
         overview.append([batch, date_text, time_text, room.label, room.link or room.exam_link or room.location,
                          ', '.join(invigilators) or 'chưa phân công', len(results), title])
@@ -154,8 +170,8 @@ def _export_file(sheet, session, tabs, force=False):
     for title, sheet_id in existing.items():
         if title in wanted:
             continue
-        head = service.spreadsheets().values().get(spreadsheetId=sid, range=f"'{title}'!A{HEADER_ROW}:L{HEADER_ROW}").execute().get('values', [])
-        if head and head[0] == HEADER:
+        head = service.spreadsheets().values().get(spreadsheetId=sid, range=f"'{title}'!A{HEADER_ROW}:{LAST_COLUMN}{HEADER_ROW}").execute().get('values', [])
+        if head and head[0][:12] == HEADER[:12]:  # tabs written before the Quilgo columns too
             stale.append(sheet_id)
     if len(existing) + len(created) - len(stale) < 1:
         stale = stale[1:]  # a spreadsheet must keep one tab
@@ -174,8 +190,8 @@ def _export_file(sheet, session, tabs, force=False):
             values[1] = [f'Cập nhật {stamp}']
         else:
             values[3] = [f'{values[3][0]} · Cập nhật {stamp}']
-        data.append({'range': f"'{title}'!A1:L{len(values)}", 'values': [row + [''] * (12 - len(row)) for row in values]})
-        clears.append(f"'{title}'!A{len(values) + 1}:L2000")
+        data.append({'range': f"'{title}'!A1:{LAST_COLUMN}{len(values)}", 'values': [row + [''] * (len(HEADER) - len(row)) for row in values]})
+        clears.append(f"'{title}'!A{len(values) + 1}:{LAST_COLUMN}2000")
     if data:
         service.spreadsheets().values().batchUpdate(spreadsheetId=sid, body={'valueInputOption': 'RAW', 'data': data}).execute()
         service.spreadsheets().values().batchClear(spreadsheetId=sid, body={'ranges': clears}).execute()
@@ -195,7 +211,7 @@ def _export_file(sheet, session, tabs, force=False):
 
 
 def mark_room_sheet_dirty(session_id):
-    """Queue a room Sheet rewrite (attendance, notes). A blank fingerprint never
+    """Queue a room Sheet rewrite (attendance, notes, Quilgo submissions). A blank fingerprint never
     matches, so the next queue run writes the file; a failed write stays queued."""
     return ExaminationSheet.objects.filter(session_id=session_id, stage='room-output').exclude(url='').update(
         last_content_fingerprint='')

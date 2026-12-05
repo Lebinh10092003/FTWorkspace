@@ -44,8 +44,21 @@ class RoomSheetTests(TestCase):
         self.assertEqual(values[2][0], 'Giám thị: Trần Hoàng Minh Tiến')
         self.assertEqual(values[5], HEADER)
         self.assertEqual(values[6], [1, '140000', 'FT-R0', 'Trần Bình', '19/02/2014', '7T5', 'THCS Cầu Giấy B', '0976626340',
-                                     'r0@example.test', 'Phụ huynh', 'Có mặt', ''])
+                                     'r0@example.test', 'Phụ huynh', 'Có mặt', '', '', ''])
         self.assertEqual(values[7][10], 'Chưa điểm danh')
+
+    def test_quilgo_submission_and_score_columns(self):
+        from datetime import datetime
+        from django.utils import timezone as tz
+        from .models import QuilgoSubmission, RoundResult
+        result = RoundResult.objects.filter(participation__candidate__code='FT-R0').first()
+        result.score = '18'
+        result.save()
+        QuilgoSubmission.objects.create(email='r0@example.test', status=QuilgoSubmission.STATUS_MATCHED, result=result,
+                                        submitted_at=tz.make_aware(datetime(2026, 10, 11, 9, 47)))
+        values = room_tabs(self.session)[1][1]
+        self.assertEqual(values[5][-2:], ['Bài nộp', 'Điểm'])
+        self.assertEqual(values[6][-2:], ['Đã nộp 09:47', '18'])
 
     @patch('examination.invigilation.sheet_service')
     def test_export_creates_tabs_removes_gone_rooms_and_skips_when_unchanged(self, build):
@@ -66,7 +79,7 @@ class RoomSheetTests(TestCase):
         requests = service.spreadsheets().batchUpdate.call_args_list[-2].kwargs['body']['requests']
         self.assertIn({'deleteSheet': {'sheetId': 9}}, requests)
         data = service.spreadsheets().values().batchUpdate.call_args.kwargs['body']['data']
-        self.assertEqual([item['range'] for item in data], ["'Danh sách phòng'!A1:L5", "'Ca 1 - Room 1'!A1:L8", "'Ca 2 - Room 1'!A1:L7"])
+        self.assertEqual([item['range'] for item in data], ["'Danh sách phòng'!A1:N5", "'Ca 1 - Room 1'!A1:N8", "'Ca 2 - Room 1'!A1:N7"])
         service.spreadsheets().values().batchUpdate.reset_mock()
         self.assertEqual(export_room_sheet(self.session.pk), {'tabs': 3, 'unchanged': True})
         service.spreadsheets().values().batchUpdate.assert_not_called()

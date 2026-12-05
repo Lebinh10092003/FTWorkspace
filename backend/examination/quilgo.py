@@ -200,6 +200,14 @@ def quilgo_webhook(request):
     match_submission(submission)
     submission.save()
     score = apply_score(submission)
+    if submission.candidate_codes:
+        # The room Sheet shows "Bài nộp" and "Điểm"; one queued rewrite covers a burst of submissions.
+        from .candidate_sheet_queue import launch_candidate_sheet_worker
+        from .room_sheet import mark_room_sheet_dirty
+        sessions = set(RoundResult.objects.filter(participation__candidate__code__in=submission.candidate_codes,
+                                                  exam_room__isnull=False).values_list('participation__session_id', flat=True))
+        if any([mark_room_sheet_dirty(session_id) for session_id in sessions]):
+            launch_candidate_sheet_worker()
     return Response({'status': submission.status, 'candidateCodes': submission.candidate_codes, 'score': score}, status=201)
 
 
