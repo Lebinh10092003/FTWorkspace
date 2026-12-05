@@ -78,6 +78,42 @@ export function RoomSheetBar({ token, sessionId }: { token: string; sessionId: s
   </section>;
 }
 
+type QuilgoItem = { id: string; receivedAt: string; submittedAt: string; email: string; name: string; testName: string; status: string; candidateCodes: string[] };
+type QuilgoState = { url: string; header: string; total: number; unmatched: QuilgoItem[]; recent: QuilgoItem[] };
+
+/** Zapier → Workspace: the webhook to paste into Zapier and the latest Quilgo submissions (chốt 05/12/2026). */
+export function QuilgoBar({ token }: { token: string }) {
+  const [state, setState] = useState<QuilgoState | null>(null), [open, setOpen] = useState(false), [error, setError] = useState(''), [copied, setCopied] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const response = await fetch('/api/examination/invigilation/quilgo', { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Chưa đọc được nhật ký nộp bài.');
+      setState(data); setError('');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Chưa đọc được nhật ký nộp bài.'); }
+  }, [token]);
+  useEffect(() => { if (open) { void load(); const timer = window.setInterval(() => void load(), 60_000); return () => window.clearInterval(timer); } }, [open, load]);
+  const copy = async () => { try { await navigator.clipboard.writeText(state?.url || ''); setCopied(true); window.setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); } };
+  const status = (item: QuilgoItem) => item.status === 'matched' ? <span className="text-emerald-700">{item.candidateCodes.join(', ')}</span>
+    : item.status === 'ambiguous' ? <span className="text-amber-700">Email chung: {item.candidateCodes.join(', ')}</span> : <span className="text-rose-700">Chưa ghép được</span>;
+  return <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
+    <div className="flex flex-wrap items-center gap-2">
+      <Send size={16} className="text-sky-700" /><b className="text-[#001e40]">Nộp bài Quilgo (Zapier)</b>
+      {state && <span className="text-slate-500">Đã nhận {state.total} bài{state.unmatched.length ? ` · ${state.unmatched.length} bài cần xem` : ''}</span>}
+      <button type="button" onClick={() => setOpen(!open)} className="ml-auto min-h-9 rounded-lg border px-3 py-1.5 font-bold">{open ? 'Thu gọn' : 'Xem nhật ký'}</button>
+    </div>
+    {open && state && <div className="mt-3 space-y-3">
+      <div className="rounded-xl bg-slate-50 p-3">
+        <p className="font-semibold text-slate-700">Trong Zapier: trigger <b>Quilgo · Test Submitted</b> → action <b>Webhooks by Zapier · POST</b>, Payload type JSON, URL:</p>
+        <div className="mt-2 flex flex-wrap gap-2"><code className="min-w-0 flex-1 break-all rounded bg-white px-2 py-1.5 text-xs">{state.url}</code><button type="button" onClick={() => void copy()} className="inline-flex items-center gap-1 rounded-lg border bg-white px-3 py-1.5 text-xs font-bold"><Copy size={12} />{copied ? 'Đã chép' : 'Chép'}</button></div>
+        <p className="mt-2 text-xs text-slate-500">Data: gửi các trường email, tên, tên bài thi, thời gian nộp của Quilgo. Web ghép theo email; email dùng chung thì theo khối trong tên bài (vd "Khối 4") và họ tên. Link này là khóa bí mật, không chia sẻ.</p>
+      </div>
+      {state.unmatched.length > 0 && <div><p className="mb-1 font-bold text-amber-800">Cần xem ({state.unmatched.length})</p><ul className="divide-y rounded-xl border">{state.unmatched.map(item => <li key={item.id} className="flex flex-wrap gap-x-3 px-3 py-2 text-xs"><span>{time(item.submittedAt || item.receivedAt)}</span><b>{item.name || '—'}</b><span className="break-all">{item.email}</span><span>{item.testName}</span>{status(item)}</li>)}</ul></div>}
+      <div><p className="mb-1 font-bold text-slate-700">Bài mới nhận</p>{state.recent.length ? <ul className="divide-y rounded-xl border">{state.recent.map(item => <li key={item.id} className="flex flex-wrap gap-x-3 px-3 py-2 text-xs"><span>{time(item.submittedAt || item.receivedAt)}</span><b>{item.name || '—'}</b><span className="break-all">{item.email}</span><span>{item.testName}</span>{status(item)}</li>)}</ul> : <p className="text-xs text-slate-500">Chưa có bài nộp nào gửi về.</p>}</div>
+    </div>}
+    {error && <p role="alert" className="mt-2 text-xs text-rose-700">{error}</p>}
+  </section>;
+}
+
 /** Every room's invigilators with their message: send by e-mail in one click, or open a Gmail draft. */
 export function NotifyDialog({ token, sessionId, onClose, onDone }: { token: string; sessionId: string; onClose: () => void; onDone: (summary: string) => void }) {
   const [items, setItems] = useState<NotifyItem[] | null>(null), [mailConfigured, setMailConfigured] = useState(false);

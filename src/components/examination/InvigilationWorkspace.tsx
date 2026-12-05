@@ -2,9 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, BellRing, CheckCircle2, Copy, DoorOpen, ExternalLink, Link2, Loader2, Mail, Phone, Plus, RefreshCw, Search, Send, Settings2, X } from 'lucide-react';
 import type { Duty } from './InvigilationReminders';
 import { dutyDate, dutyTime, roomTitle } from './invigilationTiming';
-import { NotifyDialog, RoomSheetBar } from './InvigilationTools';
+import { NotifyDialog, QuilgoBar, RoomSheetBar } from './InvigilationTools';
 
-export type Entry = { code: string; sbd?: string; name: string; school: string; grade: string; className?: string; birthDate?: string; email?: string; phone?: string; parent?: string; attendance: string; score: string; note: string; revision: string; updatedBy?: string; updatedAt?: string; autoAbsent?: boolean };
+export type Entry = { code: string; sbd?: string; name: string; school: string; grade: string; className?: string; birthDate?: string; email?: string; phone?: string; parent?: string; attendance: string; score: string; note: string; revision: string; updatedBy?: string; updatedAt?: string; autoAbsent?: boolean; examLink?: string; submittedAt?: string; submissionUncertain?: boolean };
 export type Shift = Duty & { roster: Entry[]; pendingSheetCount: number; sheetError: boolean; revision: string; occurrenceId: string; sheetTab?: string; examRoomId?: string; guestUrl?: string; guestName?: string; guestEmail?: string; guestOpenedAt?: string; guestSeenAt?: string };
 type Room = { id: string; label: string; roomNumber: string; roundName: string; occurrenceId: string; link: string; candidateCount: number };
 type Employee = { email: string; name: string; employeeCode: string };
@@ -91,6 +91,11 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
     queued.current = { ...(queued.current || {}), ...patch };
     if (now) void flush();
   };
+  const [copied, setCopied] = useState(false);
+  const copyLink = async () => {
+    try { await navigator.clipboard.writeText(entry.examLink || ''); setCopied(true); window.setTimeout(() => setCopied(false), 2000); }
+    catch { window.prompt('Chép link thi của thí sinh:', entry.examLink || ''); }
+  };
   const commitText = (key: 'score' | 'note') => {
     typing.current = false;
     if ((draft[key] ?? '') !== (confirmed.current[key] ?? '')) change({ [key]: draft[key] ?? '' });
@@ -117,8 +122,14 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
         const active = draft.attendance === option.value;
         return <button key={option.value} type="button" aria-pressed={active} onClick={() => change({ attendance: active ? 'Chưa điểm danh' : option.value })} className={`min-h-11 whitespace-nowrap rounded-lg border px-2 text-sm font-bold transition active:scale-95 ${active ? option.active : 'border-slate-200 bg-white text-slate-600 hover:border-slate-400'}`}>{option.short}</button>;
       })}</div>
-      <div className="mt-2 grid grid-cols-[5rem_minmax(0,1fr)] gap-1.5">
-        <input aria-label={`Điểm ${entry.name}`} inputMode="decimal" className={inputClass} value={draft.score ?? ''} placeholder="Điểm" onFocus={() => { typing.current = true; }} onChange={e => setDraft({ ...draft, score: e.target.value })} onBlur={() => commitText('score')} />
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {entry.examLink
+          ? <><button type="button" onClick={() => void copyLink()} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-sky-300 bg-white px-2.5 text-xs font-bold text-sky-800 hover:bg-sky-50"><Copy size={13} />{copied ? 'Đã chép link thi' : 'Lấy link thi'}</button>
+            <a href={entry.examLink} target="_blank" rel="noreferrer" aria-label={`Mở link thi của ${entry.name}`} className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-2 text-slate-600 hover:bg-slate-50"><ExternalLink size={13} /></a></>
+          : <span className="text-xs text-slate-400">Chưa có link thi</span>}
+        {entry.submittedAt && <span title={entry.submissionUncertain ? 'Bài nộp từ email dùng chung cho nhiều thí sinh; chưa rõ của em nào.' : 'Quilgo báo đã nộp bài'} className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-bold ${entry.submissionUncertain ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-800'}`}><CheckCircle2 size={13} />{entry.submissionUncertain ? 'Có bài nộp (email chung)' : 'Đã nộp bài'} {new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit' }).format(new Date(entry.submittedAt))}</span>}
+      </div>
+      <div className="mt-1.5">
         <input aria-label={`Ghi chú ${entry.name}`} className={inputClass} value={draft.note ?? ''} placeholder="Ghi chú sự cố" onFocus={() => { typing.current = true; }} onChange={e => setDraft({ ...draft, note: e.target.value })} onBlur={() => commitText('note')} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
       </div>
       <div className="mt-1 min-h-4 text-xs">{status}</div>
@@ -174,7 +185,7 @@ export function RosterBoard({ shift, api, onEntrySaved, onBegin, onEnd, onBulkEn
       <label className="ml-auto flex w-full max-w-sm items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 sm:w-auto"><Search size={15} className="text-slate-400" /><input aria-label="Tìm thí sinh trong phòng" className="w-full text-sm outline-none" value={search} onChange={e => setSearch(e.target.value)} placeholder="SBD, tên, SĐT, email…" /></label>
     </div>
     <div className="p-3 sm:p-4">
-      <div className="mb-2 hidden grid-cols-[2.25rem_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.2fr)_19rem] gap-3 px-3 text-xs font-bold uppercase text-slate-500 md:grid"><span>#</span><span>SBD · Thí sinh</span><span>Trường</span><span>Liên hệ</span><span>Điểm danh · Điểm · Ghi chú</span></div>
+      <div className="mb-2 hidden grid-cols-[2.25rem_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1.2fr)_19rem] gap-3 px-3 text-xs font-bold uppercase text-slate-500 md:grid"><span>#</span><span>SBD · Thí sinh</span><span>Trường</span><span>Liên hệ</span><span>Điểm danh · Link thi · Ghi chú</span></div>
       <ol className="space-y-2">{filtered.map((e, i) => <RosterRow key={`${shift.id}:${e.code}`} index={i + 1} entry={e} api={api} onBegin={onBegin} onEnd={onEnd} onSaved={onEntrySaved} />)}</ol>
       {!filtered.length && <p className="p-8 text-center text-sm text-slate-500">Không có thí sinh phù hợp.</p>}
     </div>
@@ -309,6 +320,7 @@ export default function InvigilationWorkspace({ token, userName, onBack, embedde
       {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{error}</p>}
       {notice && <p role="status" className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800"><span>{notice}</span><button type="button" onClick={() => setNotice('')} aria-label="Ẩn thông báo"><X size={16} /></button></p>}
       {canManage && sessionId && <RoomSheetBar key={sessionId} token={token} sessionId={sessionId} />}
+      {canManage && <QuilgoBar token={token} />}
       {loading && <p className="py-12 text-center text-slate-500">Đang tải ca thi…</p>}
       {!loading && !shifts.length && <p className="rounded-2xl border bg-white p-8 text-center text-slate-500">{canManage ? 'Chưa có ca coi thi nào trong thời gian này.' : 'Bạn chưa được phân công ca coi thi nào.'}</p>}
 

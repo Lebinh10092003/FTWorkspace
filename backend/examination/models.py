@@ -846,3 +846,31 @@ class ContestNumber(models.Model):
             models.UniqueConstraint(fields=['academic_year', 'candidate'], name='unique_contest_number_candidate'),
             models.UniqueConstraint(fields=['academic_year', 'sequence'], name='unique_contest_number_sequence'),
         ]
+
+
+class QuilgoSubmission(models.Model):
+    """A Quilgo "Test Submitted" event sent by Zapier (chốt 05/12/2026).
+
+    Matched to the candidate's exam result by e-mail (Quilgo restricted mode
+    invites each candidate by e-mail), then by the grade in the test name and the
+    name when siblings share a parent's e-mail. Only shows "đã nộp bài" on the
+    invigilation page; it never writes scores.
+    """
+    STATUS_MATCHED = 'matched'
+    STATUS_AMBIGUOUS = 'ambiguous'
+    STATUS_UNMATCHED = 'unmatched'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    received_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    email = models.CharField(max_length=255, blank=True, default='', db_index=True)
+    name = models.CharField(max_length=255, blank=True, default='')
+    test_name = models.CharField(max_length=500, blank=True, default='')
+    score = models.CharField(max_length=100, blank=True, default='')
+    payload = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, default=STATUS_UNMATCHED)
+    result = models.ForeignKey(RoundResult, null=True, blank=True, on_delete=models.SET_NULL, related_name='quilgo_submissions')
+    candidate_codes = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ['-received_at']

@@ -53,7 +53,8 @@ class RegistrationBatchTests(TestCase):
 
     def test_form_registration_enters_open_batch_with_date_only(self):
         row = [''] * 17
-        row[0], row[2], row[3], row[4], row[12] = '25/11/2026 9:00:00', 'Trần Thị Thử', '01/01/2017', '001201099999', 'FIMO'
+        # Gửi Form hôm nay (ngày cố định cũ làm test hỏng khi lịch trôi qua hạn đợt 1).
+        row[0], row[2], row[3], row[4], row[12] = f'{self.today:%d/%m/%Y} 9:00:00', 'Trần Thị Thử', '01/01/2017', '001201099999', 'FIMO'
         with patch.dict('os.environ', {'EXAMINATION_REGISTRATION_WEBHOOK_SECRET': 'test-secret'}):
             response = self.client.post('/api/examination/form-registration/webhook', {
                 'spreadsheetId': SPREADSHEET_ID, 'sheetTab': 'FIMO, FIEO', 'rows': [{'rowNumber': 2, 'values': row}],

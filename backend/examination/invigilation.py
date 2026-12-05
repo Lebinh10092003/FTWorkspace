@@ -55,14 +55,21 @@ def visible_shifts(request):
     return qs.distinct()
 
 
-def live_entry(result, audit=None):
-    """A room candidate read straight from Khảo thí; the result row is the truth."""
+def live_entry(result, audit=None, submissions=None):
+    """A room candidate read straight from Khảo thí; the result row is the truth.
+
+    ``examLink`` is the candidate's own exam link (column "Link thi"); the
+    Quilgo submissions sent by Zapier show as "đã nộp bài" (chốt 05/12/2026)."""
+    from .quilgo import entry_fields, submissions_by_result
     candidate = result.participation.candidate
+    if submissions is None:
+        submissions = submissions_by_result([result]).get(result.pk, [])
     entry = {
         'code': candidate.code, 'sbd': result.sbd, 'name': candidate.name, 'school': candidate.school,
         'grade': candidate.grade, 'className': candidate.class_name, 'birthDate': candidate.birth_date,
         'email': candidate.email, 'phone': candidate.phone, 'parent': candidate.parent, 'attendance': result.attendance or ATTENDANCE[0], 'score': result.score,
         'note': result.note, 'revision': result.updated_at.isoformat(), 'resultId': str(result.pk),
+        'examLink': result.link, **entry_fields(submissions),
     }
     if audit:
         automatic = audit.actor_id is None and not audit.actor_label
@@ -140,8 +147,11 @@ def room_results(shift):
 def shift_roster(shift):
     if not shift.exam_room_id:
         return shift.roster
+    from .quilgo import submissions_by_result
     audits = {audit.candidate_code: audit for audit in shift.audit.select_related('actor').order_by('created_at')}
-    return [live_entry(result, audits.get(result.participation.candidate.code)) for result in room_results(shift)]
+    results = list(room_results(shift))
+    submitted = submissions_by_result(results)
+    return [live_entry(result, audits.get(result.participation.candidate.code), submitted.get(result.pk, [])) for result in results]
 
 
 def guest_url(shift):
