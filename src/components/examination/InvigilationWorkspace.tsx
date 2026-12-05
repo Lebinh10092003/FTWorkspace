@@ -123,9 +123,9 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
         const active = draft.attendance === option.value;
         return <button key={option.value} type="button" aria-pressed={active} onClick={() => change({ attendance: active ? 'Chưa điểm danh' : option.value })} className={`min-h-10 whitespace-nowrap rounded-lg border px-2.5 text-sm font-bold transition active:scale-95 lg:min-h-9 ${active ? option.active : 'border-slate-200 bg-white text-slate-600 hover:border-slate-400'}`}>{option.short}</button>;
       })}</div>
-      <div className="mt-0.5 min-h-4 text-[11px]">{status}</div>
+      {status && <div className="mt-0.5 text-[11px] leading-4">{status}</div>}
     </div>
-    <div className="mt-1 min-w-0 space-y-1.5 lg:mt-0">
+    <div className="mt-1 min-w-0 lg:mt-0">
       <div className="flex flex-wrap items-center gap-1.5">
         {entry.examLink
           ? <span className="inline-flex"><button type="button" onClick={() => void copyLink()} className="inline-flex min-h-8 items-center gap-1 rounded-l-lg border border-sky-300 bg-white px-2 text-xs font-bold text-sky-800 hover:bg-sky-50"><Copy size={12} />{copied || 'Lấy link thi'}</button><a href={entry.examLink} target="_blank" rel="noreferrer" aria-label={`Mở link thi của ${entry.name}`} className="inline-flex min-h-8 items-center rounded-r-lg border border-l-0 border-sky-300 bg-white px-1.5 text-sky-800 hover:bg-sky-50"><ExternalLink size={12} /></a></span>
@@ -134,10 +134,10 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
           ? <span title={entry.submissionUncertain ? 'Bài nộp từ email dùng chung cho nhiều thí sinh; chưa rõ của em nào.' : 'Quilgo báo đã nhận bài'} className={`inline-flex min-h-8 items-center gap-1 rounded-lg px-2 text-xs font-bold ${entry.submissionUncertain ? 'bg-amber-100 text-amber-900' : 'bg-emerald-600 text-white'}`}><CheckCircle2 size={12} />{entry.submissionUncertain ? 'Có bài (email chung)' : 'Đã nộp'} {clock(entry.submittedAt)}</span>
           : entry.examLink ? <span className="inline-flex min-h-8 items-center rounded-lg bg-slate-100 px-2 text-xs font-semibold text-slate-500">Chưa nộp</span> : null}
         {entry.score && <span title="Điểm Quilgo, đã ghi vào kết quả vòng thi" className="inline-flex min-h-8 items-center rounded-lg bg-sky-100 px-2 text-xs font-bold text-sky-900">Điểm {entry.score}</span>}
+        <input aria-label={`Ghi chú ${entry.name}`} className="min-h-8 min-w-[9rem] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-sm text-slate-900 focus:border-[#001e40] focus:outline-none" value={draft.note ?? ''} placeholder="Ghi chú sự cố" onFocus={() => { typing.current = true; }} onChange={e => setDraft({ ...draft, note: e.target.value })} onBlur={() => commitText('note')} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
       </div>
-      <input aria-label={`Ghi chú ${entry.name}`} className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-sm text-slate-900 focus:border-[#001e40] focus:outline-none" value={draft.note ?? ''} placeholder="Ghi chú sự cố" onFocus={() => { typing.current = true; }} onChange={e => setDraft({ ...draft, note: e.target.value })} onBlur={() => commitText('note')} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
-      {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
-      {notice && <p role="status" className="text-xs text-amber-800">{notice}</p>}
+      {error && <p role="alert" className="mt-1 text-xs text-rose-700">{error}</p>}
+      {notice && <p role="status" className="mt-1 text-xs text-amber-800">{notice}</p>}
     </div>
   </li>;
 }
