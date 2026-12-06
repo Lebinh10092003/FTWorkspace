@@ -1,0 +1,35 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { loadTsModule } = require('./load-ts-module.cjs');
+
+// Chạy trên chính src/lib/searchText.ts.
+const { matchesSearch } = loadTsModule('src/lib/searchText.ts');
+
+// Candidate rows are searched as code + name + school + contests glued together.
+const row = (code, name, school, contests) => code + name + school + contests;
+
+test('several words must match whole words, the last one may be a prefix', () => {
+  const query = 'Đào Tự An';
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), query), true);
+  assert.equal(matchesSearch(row('FT-00468', 'Đào Tuấn Hùng', 'Trường THCS Phú Túc', 'SIAIO'), query), false);
+  assert.equal(matchesSearch(row('FT-00910', 'Đào Sơn Tùng', 'TRƯỜNG THCS XUÂN MAI', 'FIEO'), query), false);
+  assert.equal(matchesSearch(row('FT-00939', 'Đào Anh Tuyết', 'THCS BA ĐÌNH', 'FIEO'), query), false);
+  assert.equal(matchesSearch(row('FT-01133', 'Đào Nguyễn Tùng Lâm', 'Trường Tiểu Học Hoàng Diệu', 'FIMO'), query), false);
+  // Still typing the last word.
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'dao tu'), true);
+  assert.equal(matchesSearch('Nguyễn Thị Hằng', 'nguyen thi h'), true);
+});
+
+test('one piece of text still matches anywhere, without accents', () => {
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'FT-01030'), true);
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), '01030'), true);
+  assert.equal(matchesSearch('Đào Tuấn Hùng', 'uan'), true);
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'thanh cong fimo'), true);
+  assert.equal(matchesSearch('anything', ''), true);
+});
+
+test('words may come in any order and across fields', () => {
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'an thanh cong'), true);
+  assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'fimo dao'), true);
+});
