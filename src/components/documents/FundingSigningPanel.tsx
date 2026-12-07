@@ -69,7 +69,7 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
     if (await appDialog.confirm('Ký phiếu này bằng chữ ký đã lưu trong hồ sơ của bạn?', { title: 'Ký phiếu', confirmText: 'Ký' })) await call('/sign');
   };
   const reject = async () => {
-    const reason = window.prompt('Lý do từ chối (bắt buộc):', '');
+    const reason = await appDialog.prompt('Lý do từ chối (bắt buộc):', { title: 'Từ chối phiếu', defaultValue: '', confirmText: 'Từ chối' });
     if (reason && reason.trim()) await call('/reject', { reason: reason.trim() });
   };
   const revoke = async () => {
