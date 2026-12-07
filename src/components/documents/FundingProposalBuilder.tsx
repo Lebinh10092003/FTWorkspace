@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Loader2, Plus, RotateCcw, Save, Trash2, TriangleAlert, ZoomIn, ZoomOut } from 'lucide-react';
+import { Download, Loader2, Plus, RotateCcw, Trash2, TriangleAlert, ZoomIn, ZoomOut } from 'lucide-react';
 import { appDialog } from '../AppDialog';
 import ModuleShellHeader from '../layout/ModuleShellHeader';
 import { ADMINISTRATION_NAV, type ModuleNavItem } from '../../config/workspaceNavigation';
 import FundingProposalPreview from './FundingProposalPreview';
+import FundingSigningPanel, { type SigningState } from './FundingSigningPanel';
 import {
   ATTACHMENT_OPTIONS, CURRENCIES, DECISION_OPTIONS, FundingProposal, ProposalItem,
   blankProposal, currencyUnit, lineAmount, money, moneySymbolMismatch, newItem,
@@ -74,6 +75,8 @@ export default function FundingProposalBuilder({
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [draftError, setDraftError] = useState(false);
   const [completed, setCompleted] = useState(false);
+  const [signState, setSignState] = useState<SigningState | null>(null);
+  const signLocked = !!signState?.locked;
   const [completedDriveUrl, setCompletedDriveUrl] = useState('');
   const completedDraftId = useRef('');
 
@@ -226,30 +229,6 @@ export default function FundingProposalBuilder({
     }
   };
 
-  const saveToDrive = async () => {
-    if (!validate()) return;
-    const fileTitle = await chooseFileTitle();
-    if (fileTitle === null) return;
-    setSavingToDrive(true);
-    setError('');
-    setSaveNotice('');
-    try {
-      const response = await fetch('/api/documents/funding-proposal/drive', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
-        body: JSON.stringify(toPayload({ ...value, fileTitle })),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Không lưu được phiếu vào Drive.');
-      setValue(current => ({ ...current, documentNumber: result.documentNumber, driveUrl: result.driveUrl }));
-      finishDraft(`Đã lưu ${result.documentNumber} vào Drive. Bản nháp đã được xóa; lần sau mở sẽ là phiếu mới.`, result.driveUrl);
-    } catch (cause: any) {
-      setError(cause.message || 'Không lưu được phiếu vào Drive.');
-    } finally {
-      setSavingToDrive(false);
-    }
-  };
-
   const adjusting = value.kind === 'adjustment';
 
   return (
@@ -271,11 +250,6 @@ export default function FundingProposalBuilder({
             }}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 min-h-[44px] shrink-0">
               <RotateCcw className="h-4 w-4" /><span>{completed ? 'Tạo phiếu mới' : 'Làm lại'}</span>
-            </button>
-            <button type="button" onClick={() => void saveToDrive()} disabled={downloading || savingToDrive}
-              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs sm:text-sm font-bold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 disabled:opacity-50 min-h-[44px] shrink-0">
-              {savingToDrive ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              {savingToDrive ? 'Đang lưu…' : 'Lưu vào Drive'}
             </button>
             <button type="button" onClick={() => void download()} disabled={downloading || savingToDrive}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 min-h-[44px] shrink-0">
@@ -309,8 +283,17 @@ export default function FundingProposalBuilder({
           </p>}
 
           <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+            <div className="min-w-0 space-y-5 xl:col-span-2">
+              <FundingSigningPanel idToken={idToken} draftId={value.draftId}
+                buildPayload={() => (validate() ? toPayload(value) as Record<string, unknown> : null)}
+                onState={state => {
+                  setSignState(state);
+                  if (state?.documentNumber) setValue(c => ({ ...c, documentNumber: state.documentNumber, driveUrl: state.driveUrl || c.driveUrl }));
+                }}
+                onPrint={() => void download()} />
+            </div>
             {/* ---------- Form ---------- */}
-            <fieldset disabled={completed || downloading || savingToDrive} className="min-w-0 space-y-5">
+            <fieldset disabled={completed || signLocked || downloading || savingToDrive} className="min-w-0 space-y-5">
               <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <h2 className="text-sm font-extrabold uppercase tracking-wide text-blue-700">1. Thông tin đề xuất</h2>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -542,7 +525,7 @@ export default function FundingProposalBuilder({
               </div>
               <div className="fp-viewport">
                 <div className="fp-scale" style={{ transform: `scale(${zoom})`, width: `${100 / zoom}%` }}>
-                  <FundingProposalPreview value={value} />
+                  <FundingProposalPreview value={value} signed={signState?.signatures} />
                 </div>
               </div>
             </div>
