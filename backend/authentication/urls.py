@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import signatures, views
 
 urlpatterns = [
     path("health", views.health, name="health"),
@@ -10,6 +10,7 @@ urlpatterns = [
     path("auth/me", views.auth_me, name="auth_me"),
     path("auth/sync", views.auth_sync, name="auth_sync"),
     path("auth/profile", views.update_profile, name="update_profile"),
+    path("auth/my-signature", signatures.my_signature, name="my_signature"),
     path("auth/change-password", views.change_password, name="change_password"),
     path("auth/assignable-staff", views.assignable_staff, name="assignable_staff"),
     path("auth/users", views.manage_users, name="manage_users"),

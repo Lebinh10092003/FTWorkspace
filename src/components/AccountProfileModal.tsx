@@ -21,6 +21,7 @@ import { appDialog } from './AppDialog';
 import McpConnectGuide from './McpConnectGuide';
 import ZaloSettingsTab from './zalo/ZaloSettingsTab';
 import OfficeSettingsTab from './office/OfficeSettingsTab';
+import MySignaturePanel from './MySignaturePanel';
 
 type AccountUser = { email: string; displayName: string; photoURL?: string | null };
 
@@ -778,6 +779,7 @@ export default function AccountProfileModal({
             <McpConnectGuide mcpUrl={mcpUrl} apiKey={newlyCreatedKey} idToken={idToken} />
           </div>
         )}
+        {activeTab === 'profile' && <MySignaturePanel idToken={idToken} />}
 
         {/* TAB 3: Zalo Bot Integration */}
         {activeTab === 'zalo' && (
