@@ -113,6 +113,8 @@ CACHES = {
 }
 # Keep under nginx's 12 MB request cap. Email-builder uploads are optimised in
 # the browser first; this remains a server-side guard for every caller.
+# Accountants who sign step 3 of a funding proposal and may archive it to Drive.
+FUNDING_ACCOUNTANT_EMAILS = [email.lower() for email in env_list("FUNDING_ACCOUNTANT_EMAILS", "hanh@fermat.edu.vn")]
 MAX_UPLOAD_SIZE = int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024)))
 # Work-schedule rows are currently treated as unconfirmed training suggestions.
 # Keep direct/customer-created Digital Training sessions authoritative while the

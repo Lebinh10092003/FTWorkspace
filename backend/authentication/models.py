@@ -117,3 +117,14 @@ class LoginThrottle(models.Model):
     window_started_at = models.DateTimeField()
     locked_until = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class UserSignature(models.Model):
+    """Personal signature image (PNG) used to sign documents. Owner-only."""
+
+    user = models.OneToOneField(UserProfile, on_delete=models.CASCADE, related_name='signature', primary_key=True)
+    image_png = models.BinaryField(editable=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f'Signature of {self.user_id}'

@@ -424,12 +424,14 @@ class FundingProposalDocxTests(TestCase):
         self.assertIn(quote("3. Phiếu đề xuất kinh phí TK AI TH Đại Mỗ.docx"),
                       renamed_download["Content-Disposition"])
 
-        with mock.patch("documents.views.save_proposal", return_value=(
+        # Archiving is limited to accountants once the proposal is fully signed.
+        FundingProposalRecord.objects.update(status=FundingProposalRecord.STATUS_DONE)
+        with self.settings(FUNDING_ACCOUNTANT_EMAILS=["funding@example.com"]), mock.patch("documents.views.save_proposal", return_value=(
             "drive-file-1", "https://drive.google.com/file/d/drive-file-1/view",
         )) as save:
             for _ in range(2):
                 saved = self.client.post(
-                    "/api/documents/funding-proposal/drive", payload,
+                    "/api/documents/funding-proposal/drive", {"draftId": payload["draftId"]},
                     content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {token}",
                 )
                 self.assertEqual(saved.status_code, 200)

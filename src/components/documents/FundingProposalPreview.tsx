@@ -6,7 +6,8 @@ import {
 
 /** A4 rendering of the form: the same content the .docx carries, so what the
  *  user approves on screen is what Word prints. */
-export default function FundingProposalPreview({ value }: { value: FundingProposal }) {
+export default function FundingProposalPreview({ value, signed = [] }: { value: FundingProposal; signed?: { step: string; name: string; signed_at: string }[] }) {
+  const stamp = (step: string) => { const s = signed.find(x => x.step === step); return s ? <><br /><i>Đã ký: {s.name}<br />{s.signed_at}</i></> : null; };
   const totals = totalsOf(value);
   const unit = currencyUnit(value.currency);
   const box = (checked: boolean, label: string) => (
@@ -163,13 +164,13 @@ export default function FundingProposalPreview({ value }: { value: FundingPropos
       <table className="fp-signatures">
         <tbody>
           <tr>
-            {['NGƯỜI LẬP PHIẾU', 'PHỤ TRÁCH BỘ PHẬN'].map(label => (
-              <td key={label}><b>{label}</b><div className="fp-sign-space" />…………………</td>
+            {[['NGƯỜI LẬP PHIẾU', 'owner'], ['PHỤ TRÁCH BỘ PHẬN', 'manager']].map(([label, step]) => (
+              <td key={label}><b>{label}</b><div className="fp-sign-space" />{stamp(step) || '…………………'}</td>
             ))}
           </tr>
           <tr>
-            {['KẾ TOÁN KIỂM TRA', 'NGƯỜI PHÊ DUYỆT'].map(label => (
-              <td key={label}><b>{label}</b><div className="fp-sign-space" />…………………</td>
+            {[['KẾ TOÁN KIỂM TRA', 'accountant'], ['NGƯỜI PHÊ DUYỆT', '']].map(([label, step]) => (
+              <td key={label}><b>{label}</b><div className="fp-sign-space" />{(step && stamp(step)) || '…………………'}</td>
             ))}
           </tr>
         </tbody>

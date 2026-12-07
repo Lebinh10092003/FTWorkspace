@@ -40,11 +40,17 @@ class FundingManualNumberTests(TestCase):
         self.assertEqual(self.download({**self.payload, 'documentNumber': '30'}).status_code, 400)
 
     def test_drive_failure_preserves_issued_number_for_retry(self):
-        with patch('documents.views.save_proposal', side_effect=RuntimeError('temporary Drive outage')):
-            response = self.client.post('/api/documents/funding-proposal/drive', self.payload, format='json')
-        self.assertEqual(response.status_code, 502)
-        self.assertEqual(FundingProposalRecord.objects.get().sequence_number, 31)
-        with patch('documents.views.save_proposal', return_value=('test-file', 'https://drive.google.com/file/d/test-file/view')):
-            response = self.client.post('/api/documents/funding-proposal/drive', self.payload, format='json')
+        self.assertEqual(self.download().status_code, 200)
+        record = FundingProposalRecord.objects.get()
+        record.status = FundingProposalRecord.STATUS_DONE
+        record.save(update_fields=['status'])
+        body = {'draftId': self.payload['draftId']}
+        with self.settings(FUNDING_ACCOUNTANT_EMAILS=['funding-qa@example.test']):
+            with patch('documents.views.save_proposal', side_effect=RuntimeError('temporary Drive outage')):
+                response = self.client.post('/api/documents/funding-proposal/drive', body, format='json')
+            self.assertEqual(response.status_code, 502)
+            self.assertEqual(FundingProposalRecord.objects.get().sequence_number, 31)
+            with patch('documents.views.save_proposal', return_value=('test-file', 'https://drive.google.com/file/d/test-file/view')):
+                response = self.client.post('/api/documents/funding-proposal/drive', body, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['documentNumber'], '31/PĐXKP-FT')

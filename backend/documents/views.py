@@ -23,6 +23,7 @@ from authentication.permissions import IsWorkspaceAuthenticated
 from work_schedule.models import WorkItem
 from news_posts.document_parser import extract_text_from_file
 
+from . import funding_signing
 from .funding_proposal import build_funding_proposal, file_title
 from .funding_archive import save_proposal
 from .funding_numbering import assign_funding_number
@@ -119,7 +120,7 @@ def funding_proposal_docx(request):
     record, error = _numbered_funding_proposal(request, payload)
     if error:
         return error
-    filename, content = build_funding_proposal(payload)
+    filename, content = build_funding_proposal(payload, signatures=record.signatures if record else None)
     response = HttpResponse(
         content,
         content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -152,6 +153,9 @@ def _numbered_funding_proposal(request, payload):
         draft_id = uuid.UUID(draft_text)
     except ValueError:
         return None, Response({"error": "Mã bản nháp không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+    existing = FundingProposalRecord.objects.filter(draft_id=draft_id).first()
+    if existing and (existing.locked or existing.status == FundingProposalRecord.STATUS_DONE):
+        return _locked_funding_proposal(request, payload, existing)
     proposer = str(payload.get("proposer") or "").strip()
     project = str(payload.get("project") or payload.get("purpose") or "").strip()
     if not proposer or not project:
@@ -178,6 +182,23 @@ def _numbered_funding_proposal(request, payload):
     return record, None
 
 
+def _locked_funding_proposal(request, payload, record):
+    """A signed/locked proposal is rendered from the stored content only."""
+    if not funding_signing.can_view(record, request):
+        return None, Response({"error": "Bạn không có quyền với phiếu này."}, status=status.HTTP_403_FORBIDDEN)
+    if funding_signing.has_content(payload):
+        stored = record.signatures[0].get("content_hash") if record.signatures else funding_signing.content_hash(record.payload)
+        if funding_signing.content_hash(payload) != stored:
+            return None, Response(
+                {"error": "Phiếu đã ký và đang khóa nên không thể đổi nội dung. Hãy hủy chữ ký để sửa.", "code": "locked"},
+                status=status.HTTP_409_CONFLICT)
+    payload.clear()
+    payload.update(record.payload or {})
+    payload["documentNumber"] = record.document_number
+    payload["fileTitle"] = record.file_title or payload.get("fileTitle") or file_title({})
+    return record, None
+
+
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
 def funding_proposal_save_to_drive(request):
@@ -187,12 +208,25 @@ def funding_proposal_save_to_drive(request):
         payload["fileTitle"] = file_title(payload)
     except ValueError as exc:
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-    if not payload.get("draftId"):
-        return Response({"error": "Thiếu mã bản nháp."}, status=status.HTTP_400_BAD_REQUEST)
-    record, error = _numbered_funding_proposal(request, payload)
-    if error:
-        return error
-    filename, content = build_funding_proposal(payload)
+    try:
+        draft_id = uuid.UUID(str(payload.get("draftId") or ""))
+    except ValueError:
+        return Response({"error": "Thiếu hoặc sai mã bản nháp."}, status=status.HTTP_400_BAD_REQUEST)
+    email = funding_signing.email_of(request.user)
+    if not (funding_signing.is_accountant(email) or funding_signing.is_admin(request)):
+        return Response({"error": "Chỉ kế toán được lưu phiếu lên BNDC."}, status=status.HTTP_403_FORBIDDEN)
+    record = FundingProposalRecord.objects.filter(draft_id=draft_id).first()
+    if not record or record.status != FundingProposalRecord.STATUS_DONE:
+        return Response({"error": "Chỉ lưu lên BNDC sau khi phiếu đủ chữ ký."}, status=status.HTTP_409_CONFLICT)
+    submitted = dict(request.data) if isinstance(request.data, dict) else {}
+    if funding_signing.has_content(submitted) and funding_signing.content_hash(submitted) != (
+            record.signatures[0].get("content_hash") if record.signatures else ""):
+        return Response({"error": "Phiếu đã ký và đang khóa nên không thể đổi nội dung.", "code": "locked"},
+                        status=status.HTTP_409_CONFLICT)
+    payload = dict(record.payload or {})
+    payload["documentNumber"] = record.document_number
+    payload["fileTitle"] = record.file_title or file_title(payload)
+    filename, content = build_funding_proposal(payload, signatures=record.signatures)
     try:
         file_id, drive_url = save_proposal(
             draft_id=record.draft_id, filename=filename, content=content,
@@ -204,7 +238,8 @@ def funding_proposal_save_to_drive(request):
                         status=status.HTTP_502_BAD_GATEWAY)
     record.drive_file_id = file_id
     record.drive_url = drive_url
-    record.save(update_fields=["drive_file_id", "drive_url", "updated_at"])
+    record.saved_to_drive_at = timezone.now()
+    record.save(update_fields=["drive_file_id", "drive_url", "saved_to_drive_at", "updated_at"])
     return Response({"documentNumber": record.document_number, "driveUrl": drive_url, "fileName": filename})
 
 
