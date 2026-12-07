@@ -1,0 +1,224 @@
+import base64
+import struct
+import uuid
+import zlib
+from io import BytesIO
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase, override_settings
+from docx import Document
+from rest_framework.test import APIClient
+
+from authentication.models import UserProfile, UserSignature, WorkspaceNotification
+from .models import FundingProposalRecord
+
+BASE = '/api/documents/funding-proposal'
+
+
+def png_bytes():
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack('>I', len(data)) + body + struct.pack('>I', zlib.crc32(body) & 0xffffffff)
+    raw = b'\x00' + b'\xff\x00\x00\xff' * 4
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 4, 1, 8, 6, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b''))
+
+
+@override_settings(FUNDING_ACCOUNTANT_EMAILS=['ketoan@example.test'])
+class FundingSigningTests(TestCase):
+    def make_user(self, email, name, manager=None, signature=True):
+        user = get_user_model().objects.create_user(username=email, email=email)
+        profile = UserProfile.objects.create(email=email, name=name, role='EMPLOYEE', manager=manager)
+        if signature:
+            UserSignature.objects.create(user=profile, image_png=png_bytes())
+        client = APIClient()
+        client.force_authenticate(user)
+        return profile, client
+
+    def setUp(self):
+        self.boss, self.boss_c = self.make_user('boss@example.test', 'Sếp Tổng')
+        self.head, self.head_c = self.make_user('head@example.test', 'Trưởng Ban', manager=self.boss)
+        self.staff, self.staff_c = self.make_user('staff@example.test', 'Nhân Viên', manager=self.head)
+        self.acc, self.acc_c = self.make_user('ketoan@example.test', 'Kế Toán')
+        self.other, self.other_c = self.make_user('other@example.test', 'Người Lạ')
+        self.draft = str(uuid.uuid4())
+        self.payload = {'proposer': 'Nhân Viên', 'project': 'Dự án A', 'purpose': 'Mua sắm', 'items': []}
+
+    def url(self, action=''):
+        return f'{BASE}/{self.draft}' + (f'/{action}' if action else '')
+
+    def submit(self, client=None, payload=None):
+        return (client or self.staff_c).post(self.url('submit'), payload or self.payload, format='json')
+
+    def record(self):
+        return FundingProposalRecord.objects.get(draft_id=self.draft)
+
+    def finish(self):
+        self.assertEqual(self.submit().status_code, 200)
+        self.assertEqual(self.head_c.post(self.url('sign')).status_code, 200)
+        return self.acc_c.post(self.url('sign'))
+
+    def test_full_flow_with_notifications(self):
+        response = self.submit()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['status'], 'wait_manager')
+        self.assertTrue(response.data['locked'])
+        self.assertEqual(WorkspaceNotification.objects.get().target_emails, ['head@example.test'])
+        self.assertEqual(self.head_c.post(self.url('sign')).data['status'], 'wait_accountant')
+        self.assertTrue(WorkspaceNotification.objects.filter(target_emails=['ketoan@example.test']).exists())
+        done = self.acc_c.post(self.url('sign'))
+        self.assertEqual(done.data['status'], 'done')
+        self.assertTrue(WorkspaceNotification.objects.filter(target_emails=['staff@example.test']).exists())
+        self.assertEqual([s['step'] for s in self.record().signatures], [1, 2, 3])
+
+    def test_head_without_manager_signs_both_boxes(self):
+        response = self.submit(self.boss_c, {**self.payload, 'proposer': 'Sếp Tổng'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['status'], 'wait_accountant')
+        record = self.record()
+        self.assertEqual([s['step'] for s in record.signatures], [1, 2])
+        self.assertEqual({s['email'] for s in record.signatures}, {'boss@example.test'})
+        self.assertEqual(WorkspaceNotification.objects.get().target_emails, ['ketoan@example.test'])
+
+    def test_missing_signature_blocks_submit_and_sign(self):
+        UserSignature.objects.filter(user=self.staff).delete()
+        response = self.submit()
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'signature_required')
+        self.assertFalse(FundingProposalRecord.objects.exists())
+        UserSignature.objects.create(user=self.staff, image_png=png_bytes())
+        self.submit()
+        UserSignature.objects.filter(user=self.head).delete()
+        response = self.head_c.post(self.url('sign'))
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.data['code'], 'signature_required')
+        self.assertEqual(self.record().status, 'wait_manager')
+
+    def test_wrong_signer_is_forbidden(self):
+        self.submit()
+        for client in (self.staff_c, self.acc_c, self.other_c, self.boss_c):
+            response = client.post(self.url('sign'))
+            self.assertIn(response.status_code, (400, 403))
+        self.assertEqual(self.other_c.post(self.url('sign')).status_code, 403)
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 403)  # not yet accountant's turn
+        self.assertEqual(self.record().status, 'wait_manager')
+        self.head_c.post(self.url('sign'))
+        self.assertEqual(self.head_c.post(self.url('sign')).status_code, 400)
+        self.assertEqual(self.other_c.post(self.url('sign')).status_code, 403)  # not an accountant
+        self.assertEqual(self.record().status, 'wait_accountant')
+
+    def test_double_sign_is_rejected(self):
+        self.submit()
+        self.assertEqual(self.head_c.post(self.url('sign')).status_code, 200)
+        self.assertEqual(self.head_c.post(self.url('sign')).status_code, 400)
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 400)
+        self.assertEqual(len(self.record().signatures), 3)
+
+    def test_non_accountant_cannot_complete_step_three(self):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        self.assertEqual(self.head_c.post(self.url('sign')).status_code, 400)
+        self.assertEqual(self.other_c.post(self.url('sign')).status_code, 403)
+        self.assertEqual(self.record().status, 'wait_accountant')
+
+    def test_editing_after_signing_is_blocked_with_409(self):
+        self.submit()
+        changed = {**self.payload, 'draftId': self.draft, 'project': 'Đã bị sửa'}
+        self.assertEqual(self.staff_c.post('/api/documents/funding-proposal.docx', changed, format='json').status_code, 409)
+        self.head_c.post(self.url('sign'))
+        self.acc_c.post(self.url('sign'))
+        with patch('documents.views.save_proposal') as save:
+            self.assertEqual(self.acc_c.post(f'{BASE}/drive', changed, format='json').status_code, 409)
+            save.assert_not_called()
+        self.assertEqual(self.submit(payload={**self.payload, 'project': 'Sửa'}).status_code, 409)
+        self.assertEqual(self.record().project, 'Dự án A')
+
+    def test_locked_docx_uses_stored_content_and_embeds_signatures(self):
+        self.finish()
+        response = self.acc_c.post('/api/documents/funding-proposal.docx', {'draftId': self.draft}, format='json')
+        self.assertEqual(response.status_code, 200)
+        document = Document(BytesIO(response.content))
+        text = '\n'.join(p.text for t in document.tables for c in t._cells for p in c.paragraphs)
+        for name in ('Nhân Viên', 'Trưởng Ban', 'Kế Toán'):
+            self.assertIn(name, text)
+        self.assertIn('Ký ngày', text)
+        self.assertIn(f'Mã phiếu: {self.record().document_number}', text)
+        self.assertEqual(len(document.inline_shapes), 3)
+        self.assertEqual(self.other_c.post('/api/documents/funding-proposal.docx', {'draftId': self.draft}, format='json').status_code, 403)
+
+    def test_unsigned_docx_has_no_signature_images(self):
+        response = self.staff_c.post('/api/documents/funding-proposal.docx', {**self.payload, 'draftId': self.draft}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(Document(BytesIO(response.content)).inline_shapes), 0)
+
+    def test_signature_snapshot_survives_later_signature_change(self):
+        self.finish()
+        before = self.record().signatures[0]['image']
+        UserSignature.objects.filter(user=self.staff).update(image_png=b'changed')
+        self.assertEqual(self.record().signatures[0]['image'], before)
+
+    def test_revoke_unlocks_and_clears(self):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        self.assertEqual(self.head_c.post(self.url('revoke')).status_code, 403)
+        response = self.staff_c.post(self.url('revoke'))
+        self.assertEqual(response.status_code, 200)
+        record = self.record()
+        self.assertEqual((record.status, record.locked, record.signatures), ('draft', False, []))
+        self.assertEqual(self.staff_c.post(self.url('revoke')).status_code, 400)
+        edited = {**self.payload, 'draftId': self.draft, 'project': 'Đã sửa'}
+        self.assertEqual(self.staff_c.post('/api/documents/funding-proposal.docx', edited, format='json').status_code, 200)
+        self.assertEqual(self.submit(payload=edited).status_code, 200)
+
+    def test_reject_requires_reason_and_right_person(self):
+        self.submit()
+        self.assertEqual(self.head_c.post(self.url('reject'), {}, format='json').status_code, 400)
+        self.assertEqual(self.other_c.post(self.url('reject'), {'reason': 'x'}, format='json').status_code, 403)
+        self.assertEqual(self.acc_c.post(self.url('reject'), {'reason': 'x'}, format='json').status_code, 403)
+        response = self.head_c.post(self.url('reject'), {'reason': 'Thiếu báo giá'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        record = self.record()
+        self.assertEqual((record.status, record.locked, record.reject_reason), ('rejected', False, 'Thiếu báo giá'))
+        self.assertTrue(WorkspaceNotification.objects.filter(
+            target_emails=['staff@example.test'], message__contains='Thiếu báo giá').exists())
+        self.assertEqual(self.submit().status_code, 200)  # owner can resubmit
+
+    def test_detail_hides_other_people_images(self):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        for client, own in ((self.staff_c, 1), (self.head_c, 2)):
+            signatures = client.get(self.url()).data['signatures']
+            for item in signatures:
+                self.assertEqual('image' in item, item['step'] == own)
+                self.assertTrue(item['name'] and item['signed_at'])
+        self.assertEqual(self.acc_c.get(self.url()).status_code, 200)
+        self.assertEqual(self.other_c.get(self.url()).status_code, 403)
+
+    def test_save_to_drive_only_when_done_and_by_accountant(self):
+        self.submit()
+        body = {'draftId': self.draft}
+        with patch('documents.views.save_proposal', return_value=('fid', 'https://drive.test/fid')) as save:
+            self.assertEqual(self.acc_c.post(f'{BASE}/drive', body, format='json').status_code, 409)
+            self.head_c.post(self.url('sign'))
+            self.assertEqual(self.acc_c.post(f'{BASE}/drive', body, format='json').status_code, 409)
+            self.acc_c.post(self.url('sign'))
+            self.assertEqual(self.staff_c.post(f'{BASE}/drive', body, format='json').status_code, 403)
+            self.assertEqual(self.other_c.post(f'{BASE}/drive', body, format='json').status_code, 403)
+            save.assert_not_called()
+            response = self.acc_c.post(f'{BASE}/drive', body, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['driveUrl'], 'https://drive.test/fid')
+        save.assert_called_once()
+        record = self.record()
+        self.assertEqual(record.drive_file_id, 'fid')
+        self.assertIsNotNone(record.saved_to_drive_at)
+
+    def test_drive_failure_keeps_done_state(self):
+        self.finish()
+        with patch('documents.views.save_proposal', side_effect=RuntimeError('down')):
+            response = self.acc_c.post(f'{BASE}/drive', {'draftId': self.draft}, format='json')
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(self.record().status, 'done')
+        self.assertIsNone(self.record().saved_to_drive_at)

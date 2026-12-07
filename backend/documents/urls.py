@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import short_links, views
+from . import funding_signing_views as signing, short_links, views
 
 urlpatterns = [
     path("documents/short-links", short_links.short_links_view, name="short_links"),
@@ -30,5 +30,10 @@ urlpatterns = [
     path("documents/numbers/issue", views.document_number_issue, name="document_number_issue"),
     path("documents/funding-proposal.docx", views.funding_proposal_docx, name="funding_proposal_docx"),
     path("documents/funding-proposal/drive", views.funding_proposal_save_to_drive, name="funding_proposal_save_to_drive"),
+    path("documents/funding-proposal/<uuid:draft_id>", signing.funding_proposal_detail, name="funding_proposal_detail"),
+    path("documents/funding-proposal/<uuid:draft_id>/submit", signing.funding_proposal_submit, name="funding_proposal_submit"),
+    path("documents/funding-proposal/<uuid:draft_id>/sign", signing.funding_proposal_sign, name="funding_proposal_sign"),
+    path("documents/funding-proposal/<uuid:draft_id>/reject", signing.funding_proposal_reject, name="funding_proposal_reject"),
+    path("documents/funding-proposal/<uuid:draft_id>/revoke", signing.funding_proposal_revoke, name="funding_proposal_revoke"),
     path("documents/funding-proposal/status", views.funding_proposal_status, name="funding_proposal_status"),
 ]

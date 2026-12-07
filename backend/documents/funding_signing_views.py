@@ -1,0 +1,176 @@
+"""API for the funding proposal signing workflow."""
+import logging
+import uuid
+
+from django.db import transaction
+from rest_framework import status as http
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.response import Response
+
+from authentication.permissions import IsWorkspaceAuthenticated
+
+from . import funding_signing as fs
+from .funding_proposal import file_title
+from .models import FundingProposalRecord as Record
+
+logger = logging.getLogger(__name__)
+
+
+def _err(message, code=http.HTTP_400_BAD_REQUEST, **extra):
+    return Response({"error": message, **extra}, status=code)
+
+
+def _signature_required():
+    return Response({"error": "Cần thêm chữ ký trước khi ký. Vào Hồ sơ cá nhân để thêm chữ ký.",
+                     "code": "signature_required"}, status=http.HTTP_400_BAD_REQUEST)
+
+
+def _locked_record(draft_id):
+    return Record.objects.select_for_update().filter(draft_id=draft_id).first()
+
+
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_detail(request, draft_id):
+    record = Record.objects.filter(draft_id=draft_id).first()
+    if not record:
+        return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+    if not fs.can_view(record, request):
+        return _err("Bạn không có quyền xem phiếu này.", http.HTTP_403_FORBIDDEN)
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_submit(request, draft_id):
+    from .views import _numbered_funding_proposal  # avoid a circular import
+
+    email = fs.email_of(request.user)
+    existing = Record.objects.filter(draft_id=draft_id).first()
+    if existing and (existing.locked or existing.status == Record.STATUS_DONE):
+        return _err("Phiếu đã được xác nhận và đang khóa. Hủy chữ ký nếu cần sửa.", http.HTTP_409_CONFLICT)
+    if existing and existing.owner_email.lower() != email:
+        return _err("Bản nháp này thuộc tài khoản khác.", http.HTTP_403_FORBIDDEN)
+    image = fs.signature_image(email)
+    if not image:
+        return _signature_required()
+    payload = dict(request.data) if isinstance(request.data, dict) else {}
+    payload["draftId"] = str(draft_id)
+    try:
+        payload["fileTitle"] = file_title(payload)
+    except ValueError as exc:
+        return _err(str(exc))
+    payload.pop("signatures", None)
+    record, error = _numbered_funding_proposal(request, payload)
+    if error:
+        return error
+    with transaction.atomic():
+        record = Record.objects.select_for_update().get(pk=record.pk)
+        if record.locked:
+            return _err("Phiếu đã được xác nhận và đang khóa.", http.HTTP_409_CONFLICT)
+        record.signatures = [fs.make_signature(record, fs.STEP_OWNER, email, image)]
+        record.reject_reason = ""
+        record.locked = True
+        manager = fs.manager_email(record)
+        if manager:
+            record.status = Record.STATUS_WAIT_MANAGER
+        else:  # Head of a unit: signs both boxes and goes straight to accounting.
+            record.signatures.append(fs.make_signature(record, fs.STEP_MANAGER, email, image))
+            record.status = Record.STATUS_WAIT_ACCOUNTANT
+        record.save(update_fields=["signatures", "reject_reason", "locked", "status", "updated_at"])
+    logger.info("Funding proposal %s submitted by %s -> %s", record.draft_id, email, record.status)
+    name = fs.display_name(email)
+    if record.status == Record.STATUS_WAIT_MANAGER:
+        fs.notify(record, kind="wait_manager", emails=[manager], title="Phiếu đề xuất kinh phí chờ bạn ký",
+                  message=f"{name} đã xác nhận {fs.label(record)}. Vui lòng kiểm tra và ký.", severity="warning")
+    else:
+        fs.notify(record, kind="wait_accountant", emails=sorted(fs.accountant_emails()),
+                  title="Phiếu đề xuất kinh phí chờ kế toán ký",
+                  message=f"{name} đã xác nhận {fs.label(record)}. Vui lòng kiểm tra và ký.", severity="warning")
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_sign(request, draft_id):
+    email = fs.email_of(request.user)
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        step = fs.expected_step(record)
+        if step is None:
+            if record.status == Record.STATUS_DONE and fs.has_signed(record, email):
+                return _err("Phiếu đã đủ chữ ký.", http.HTTP_400_BAD_REQUEST)
+            return _err("Phiếu không ở bước chờ ký.", http.HTTP_409_CONFLICT)
+        if not fs.is_expected_signer(record, email):
+            if fs.has_signed(record, email):
+                return _err("Bạn đã ký phiếu này rồi.", http.HTTP_400_BAD_REQUEST)
+            return _err("Chưa đến lượt hoặc bạn không phải người ký ở bước này.", http.HTTP_403_FORBIDDEN)
+        if any(s.get("step") == step for s in record.signatures or []):
+            return _err("Bước này đã được ký.", http.HTTP_400_BAD_REQUEST)
+        image = fs.signature_image(email)
+        if not image:
+            return _signature_required()
+        record.signatures = [*record.signatures, fs.make_signature(record, step, email, image)]
+        record.status = Record.STATUS_WAIT_ACCOUNTANT if step == fs.STEP_MANAGER else Record.STATUS_DONE
+        record.save(update_fields=["signatures", "status", "updated_at"])
+    logger.info("Funding proposal %s signed step %s by %s -> %s", record.draft_id, step, email, record.status)
+    name = fs.display_name(email)
+    if record.status == Record.STATUS_WAIT_ACCOUNTANT:
+        fs.notify(record, kind="wait_accountant", emails=sorted(fs.accountant_emails()),
+                  title="Phiếu đề xuất kinh phí chờ kế toán ký",
+                  message=f"{name} đã ký {fs.label(record)}. Vui lòng kiểm tra và ký.", severity="warning")
+    else:
+        fs.notify(record, kind="done", emails=[record.owner_email],
+                  title="Phiếu đề xuất kinh phí đã đủ chữ ký",
+                  message=f"{fs.label(record)} đã được {name} ký. Kế toán sẽ in hoặc lưu lên BNDC.", severity="success")
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_reject(request, draft_id):
+    email = fs.email_of(request.user)
+    reason = " ".join(str((request.data or {}).get("reason") or "").split())
+    if not reason:
+        return _err("Vui lòng nhập lý do từ chối.")
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        if fs.expected_step(record) is None:
+            return _err("Phiếu không ở bước chờ ký.", http.HTTP_409_CONFLICT)
+        if not fs.is_expected_signer(record, email):
+            return _err("Bạn không phải người ký ở bước này.", http.HTTP_403_FORBIDDEN)
+        record.status = Record.STATUS_REJECTED
+        record.reject_reason = reason[:2000]
+        record.signatures = []
+        record.locked = False
+        record.save(update_fields=["status", "reject_reason", "signatures", "locked", "updated_at"])
+    logger.info("Funding proposal %s rejected by %s: %s", record.draft_id, email, reason)
+    fs.notify(record, kind="rejected", emails=[record.owner_email], title="Phiếu đề xuất kinh phí bị từ chối",
+              message=f"{fs.display_name(email)} từ chối {fs.label(record)}. Lý do: {reason}", severity="urgent")
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_revoke(request, draft_id):
+    email = fs.email_of(request.user)
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        if record.owner_email.lower() != email:
+            return _err("Chỉ người lập phiếu được hủy chữ ký.", http.HTTP_403_FORBIDDEN)
+        if record.status == Record.STATUS_DRAFT:
+            return _err("Phiếu chưa có chữ ký.")
+        removed = [s.get("email") for s in record.signatures or []]
+        record.signatures = []
+        record.status = Record.STATUS_DRAFT
+        record.locked = False
+        record.reject_reason = ""
+        record.save(update_fields=["signatures", "status", "locked", "reject_reason", "updated_at"])
+    logger.info("Funding proposal %s: %s revoked signatures %s", record.draft_id, email, removed)
+    return Response(fs.public_state(record, request))

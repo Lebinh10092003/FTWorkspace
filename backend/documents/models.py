@@ -19,6 +19,24 @@ class FundingProposalRecord(models.Model):
     purpose = models.TextField(blank=True, default="")
     total_amount = models.CharField(max_length=64, blank=True, default="")
     payload = models.JSONField(default=dict, blank=True)
+    # Signing workflow. Old records default to an unlocked draft.
+    STATUS_DRAFT = "draft"
+    STATUS_WAIT_MANAGER = "wait_manager"
+    STATUS_WAIT_ACCOUNTANT = "wait_accountant"
+    STATUS_DONE = "done"
+    STATUS_REJECTED = "rejected"
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, "Nháp"), (STATUS_WAIT_MANAGER, "Chờ phụ trách bộ phận"),
+        (STATUS_WAIT_ACCOUNTANT, "Chờ kế toán"), (STATUS_DONE, "Đã đủ chữ ký"),
+        (STATUS_REJECTED, "Bị từ chối"),
+    ]
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_DRAFT)
+    # [{step, email, name, signed_at, content_hash, image}] — image is a PNG
+    # snapshot taken when signing, so later signature edits never alter old forms.
+    signatures = models.JSONField(default=list, blank=True)
+    locked = models.BooleanField(default=False)
+    reject_reason = models.TextField(blank=True, default="")
+    saved_to_drive_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

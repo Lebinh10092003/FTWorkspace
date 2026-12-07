@@ -5,9 +5,13 @@ numbered sections 1-5, a cost table that carries its own CỘNG / VAT / CHI PHÍ
 KHÁC / TỔNG CỘNG rows, and a two-by-two signature grid. Word renders this
 directly; nothing here depends on the browser that filled the form in.
 """
-from datetime import datetime
+import base64
+import binascii
+from datetime import datetime, timezone
 from io import BytesIO
 import re
+import struct
+from zoneinfo import ZoneInfo
 
 from docx import Document
 from docx.enum.table import WD_TABLE_ALIGNMENT
@@ -267,21 +271,64 @@ def _line_amount(item):
     return _number(item.get("quantity")) * _number(item.get("unitPrice"))
 
 
-def _signature_strip(document):
+SIGNATURE_LABELS = ["NGƯỜI LẬP PHIẾU", "PHỤ TRÁCH BỘ PHẬN", "KẾ TOÁN KIỂM TRA", "NGƯỜI PHÊ DUYỆT"]
+SIGNATURE_MAX_CM = (5.0, 2.0)  # width, height of the signature image
+
+
+def _signed_at(value):
+    try:
+        moment = datetime.fromisoformat(str(value))
+    except ValueError:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(ZoneInfo("Asia/Ho_Chi_Minh")).strftime("%d/%m/%Y %H:%M")
+
+
+def _picture_size(png):
+    """Fit the PNG inside SIGNATURE_MAX_CM keeping its aspect ratio."""
+    width, height = struct.unpack(">II", png[16:24])
+    scale = min(SIGNATURE_MAX_CM[0] / width, SIGNATURE_MAX_CM[1] / height)
+    return Cm(width * scale), Cm(height * scale)
+
+
+def _signature_strip(document, signatures=None, document_number=""):
+    """Boxes 1-3 carry the recorded signatures; box 4 (approval) stays blank."""
+    by_step = {s.get("step"): s for s in signatures or [] if isinstance(s, dict)}
     table = document.add_table(rows=2, cols=2)
     _borderless(table)
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     _widths(table, [8.25, 8.25])
-    labels = ["NGƯỜI LẬP PHIẾU", "PHỤ TRÁCH BỘ PHẬN", "KẾ TOÁN KIỂM TRA", "NGƯỜI PHÊ DUYỆT"]
-    for index, label in enumerate(labels):
+    for index, label in enumerate(SIGNATURE_LABELS):
         cell = table.cell(index // 2, index % 2)
         _cell_text(cell, label, bold=True, size=13, align=WD_ALIGN_PARAGRAPH.CENTER)
-        signature = _para(cell, "…………………", size=14,
-                          align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0, space_before=30)
-        signature.paragraph_format.keep_together = True
+        signed = by_step.get(index + 1) if index < 3 else None
+        png = None
+        if signed:
+            try:
+                png = base64.b64decode(signed.get("image") or "", validate=True)
+                _picture_size(png)
+            except (binascii.Error, ValueError, struct.error, ZeroDivisionError):
+                png = None
+        if not signed or png is None:
+            signature = _para(cell, "…………………", size=14,
+                              align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0, space_before=30)
+            signature.paragraph_format.keep_together = True
+            continue
+        picture = _para(cell, "", size=14, align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0, space_before=4)
+        picture.paragraph_format.keep_together = True
+        width, height = _picture_size(png)
+        picture.add_run().add_picture(BytesIO(png), width=width, height=height)
+        _para(cell, str(signed.get("name") or signed.get("email") or ""), bold=True, size=13,
+              align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+        _para(cell, f"Ký ngày {_signed_at(signed.get('signed_at'))}", italic=True, size=11,
+              align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+        if document_number:
+            _para(cell, f"Mã phiếu: {document_number}", italic=True, size=11,
+                  align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
 
 
-def build_funding_proposal(data):
+def build_funding_proposal(data, signatures=None):
     """Render the form and return (filename, docx bytes)."""
     data = data if isinstance(data, dict) else {}
     currency_unit = _currency_unit(data)
@@ -366,7 +413,7 @@ def build_funding_proposal(data):
     _para(document, "Ký, ghi rõ họ tên, ngày ký; người phê duyệt ghi thêm chức vụ.",
           italic=True, space_after=6)
 
-    _signature_strip(document)
+    _signature_strip(document, signatures, _document_number(data))
     _para(document, "Phiếu dùng để duyệt kinh phí; hồ sơ tạm ứng, thanh toán thực hiện riêng. "
                     "Phát sinh vượt mức/phạm vi đã duyệt phải trình lại trước khi cam kết chi.",
           italic=True, space_before=2)
