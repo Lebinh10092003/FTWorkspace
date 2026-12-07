@@ -26,10 +26,11 @@ Chủ giao 07/12/2026. Nhánh: `task/funding-signing`. Mức: lớn (model + API
 - `_signature_strip` chèn ảnh chữ ký + tên + giờ ký vào ô tương ứng; ô phê duyệt trống.
 - Nút "In" (PDF/Word) và "Lưu lên BNDC / Hành chính / Phiếu đề xuất kinh phí" cho kế toán sau khi đủ chữ ký. Dùng `funding_archive.py`, cấu hình thư mục qua `FUNDING_PROPOSAL_DRIVE_FOLDER_ID` (chờ chủ gửi link thư mục BNDC).
 
-## Còn chờ chủ
-1. Link/ID thư mục BNDC → Hành chính → Phiếu đề xuất kinh phí (cần Service Account/tài khoản Drive của hệ thống có quyền ghi).
-2. Ai là kế toán ký (tài khoản/vai trò nào).
-3. Trưởng ban không có manager: tự ký 2 ô — chốt theo "không có manager trong hồ sơ" hay theo chức danh?
+## Đã chốt thêm (07/12)
+- Thư mục lưu = thư mục Drive hiện có `19lI4Pb31gQodj0yyZjV3g8Md_OePgffv` (đúng là BNDC/Hành chính/Phiếu đề xuất kinh phí, trùng FOLDER_ID trong `funding_archive.py`).
+- Kế toán ký: `hanh@fermat.edu.vn` (Nguyễn Hải Hà). Cấu hình qua danh sách email kế toán (setting), không hard-code. Ô ký ghi rõ họ tên.
+- Tự ký 2 ô khi người lập KHÔNG có `manager` trong hồ sơ: hiện đúng với `dungpv@fermat.edu.vn` (Phạm Việt Dũng) và `liennt@fermat.edu.vn` (Ngô Thị Liên). Quản lý cấp trên (giám đốc) không liên quan.
+- Mọi ô ký in rõ họ tên dưới chữ ký.
 
 ## Ràng buộc
 Không đụng secret; migration thêm cột không phá dữ liệu cũ (phiếu cũ coi như `draft`). Không merge/push khi chưa được chủ duyệt.
