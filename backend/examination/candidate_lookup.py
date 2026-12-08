@@ -28,7 +28,7 @@ from authentication.permissions import IsAuthenticated, request_role
 from .models import Candidate, CandidateParticipation, Competition, RoundResult, SchoolLookupKey
 from .lookup_settings import DEFAULT_INFO_FIELDS, DEFAULT_SCORE_FIELDS, lookup_settings, session_settings
 from .round_scoring import round_config, score_release_date
-from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob
+from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob, parse_exam_date
 
 EMAIL = re.compile(r'[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+')
 KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -76,6 +76,10 @@ def _phones(value):
 
 
 def _date(value):
+    """dd/mm/yyyy for exam days (any year) and birth dates."""
+    exam_day = parse_exam_date(value)
+    if exam_day:
+        return f'{exam_day[8:10]}/{exam_day[5:7]}/{exam_day[:4]}'
     return format_sheet_date(value) if clean_txt(value) else ''
 
 

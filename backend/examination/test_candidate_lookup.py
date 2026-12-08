@@ -157,6 +157,19 @@ class CandidateLookupTests(TestCase):
         self.client.force_authenticate(UserProfile.objects.create(email='nv2@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
         self.assertEqual(self.client.put('/api/examination/lookup/settings', {'sessions': {}}, format='json').status_code, 403)
 
+    def test_schedule_merges_one_round_day_stored_in_two_formats(self):
+        other = CandidateParticipation.objects.get(candidate=self.sibling)
+        RoundResult.objects.filter(participation=other).update(exam_date='11/10/2026', round_name='Vòng loại Quốc gia ')
+        self.client.force_authenticate(UserProfile.objects.create(email='kt4@example.test', name='KT', role='MANAGER', access_modules=['examination']))
+        fimo = next(item for item in self.client.get('/api/examination/lookup/settings').data['sessions'] if item['sessionId'] == 'fimo-l')
+        RoundResult.objects.create(participation=CandidateParticipation.objects.get(candidate=self.candidate), round_id='r1',
+                                   round_name='Vòng loại Quốc gia', occurrence_id='d3', exam_date='2027-02-28', score='Chưa có điểm')
+        fimo = next(item for item in self.client.get('/api/examination/lookup/settings').data['sessions'] if item['sessionId'] == 'fimo-l')
+        days = fimo['rounds'][0]['days']
+        self.assertEqual((days[-1]['date'], days[-1]['scored'], days[-1]['releaseDate']), ('28/02/2027', 0, '03/03/2027'))
+        days = days[:-1]
+        self.assertEqual([(day['date'], day['candidates'], day['scored']) for day in days], [('11/10/2026', 2, 2), ('06/12/2026', 1, 1)])
+
     def test_repeated_failures_are_rate_limited(self):
         for _ in range(15):
             self.lookup(name='Không Có', email='none@example.test')

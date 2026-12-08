@@ -1,4 +1,5 @@
 """Khảo thí → Tra cứu thí sinh: cài đặt trang /khaothi/thongtinthisinh và mã của nhà trường."""
+import re
 from collections import defaultdict
 
 from django.db.models import Count
@@ -9,11 +10,11 @@ from rest_framework.response import Response
 
 from authentication.permissions import IsAuthenticated, request_role
 
-from .candidate_lookup import _partner, issue_lookup_key
+from .candidate_lookup import _date, _partner, issue_lookup_key
 from .lookup_settings import INFO_FIELDS, SCORE_FIELDS, clean_session_settings, lookup_settings, save_lookup_settings
 from .models import CandidateParticipation, Competition, ExamSession, RoundResult, SchoolLookupKey, SchoolRegistration
 from .round_scoring import round_config, score_release_date
-from .sync import clean_txt, format_sheet_date
+from .sync import clean_txt, parse_exam_date
 
 PUBLIC_URL = 'https://workspace.fermat.vn/khaothi/thongtinthisinh'
 
@@ -23,24 +24,31 @@ def _can_manage(request):
 
 
 def _round_schedule(session):
-    """Rounds of a session with each exam day, candidates, scored candidates and score release day."""
-    rows = (RoundResult.objects.filter(participation__session=session).exclude(exam_date='')
-            .values('round_id', 'round_name', 'exam_date').annotate(total=Count('id')))
-    scored = {(row['round_id'], row['exam_date']): row['total'] for row in
-              RoundResult.objects.filter(participation__session=session).exclude(exam_date='').exclude(score='')
-              .values('round_id', 'exam_date').annotate(total=Count('id'))}
+    """Rounds of a session with each exam day, candidates, scored candidates and score release day.
+
+    Results of one round can carry slightly different names or date formats
+    ("2026-10-18" / "18/10/2026"), so days are merged by round id and parsed date.
+    """
     today = timezone.localdate()
-    days = defaultdict(list)
+    days = defaultdict(lambda: {'candidates': 0, 'scored': 0})
     names = {}
-    for row in rows:
-        release = score_release_date(round_config(session, row['round_id']), row['exam_date'])
-        names[row['round_id']] = row['round_name']
-        days[row['round_id']].append({
-            'date': format_sheet_date(row['exam_date']), 'iso': clean_txt(row['exam_date']), 'candidates': row['total'],
-            'scored': scored.get((row['round_id'], row['exam_date']), 0),
+    rows = RoundResult.objects.filter(participation__session=session).exclude(exam_date='').values_list(
+        'round_id', 'round_name', 'exam_date', 'score')
+    for round_id, round_name, exam_date, score in rows:
+        day = parse_exam_date(exam_date) or clean_txt(exam_date)
+        names.setdefault(round_id, round_name)
+        entry = days[(round_id, day)]
+        entry['candidates'] += 1
+        # "Chưa có điểm" is a placeholder, not a score.
+        entry['scored'] += 1 if re.search(r'\d', clean_txt(score)) else 0
+    rounds = defaultdict(list)
+    for (round_id, day), entry in days.items():
+        release = score_release_date(round_config(session, round_id), day)
+        rounds[round_id].append({
+            'date': _date(day), 'iso': day, **entry,
             'releaseDate': release.strftime('%d/%m/%Y') if release else '', 'released': bool(release and today >= release),
         })
-    return [{'roundId': key, 'round': names[key], 'days': sorted(value, key=lambda item: item['iso'])} for key, value in days.items()]
+    return [{'roundId': key, 'round': names[key], 'days': sorted(value, key=lambda item: item['iso'])} for key, value in rounds.items()]
 
 
 @api_view(['GET', 'PUT'])
