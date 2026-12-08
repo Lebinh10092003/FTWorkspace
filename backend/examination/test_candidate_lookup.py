@@ -212,12 +212,20 @@ class SchoolLookupTests(CandidateLookupTests):
         manager = UserProfile.objects.create(email='kt3@example.test', name='KT', role='MANAGER', access_modules=['examination'])
         self.client.force_authenticate(manager)
         schools = self.client.get('/api/examination/lookup/schools').data['schools']
-        self.assertEqual([(row['partnerId'], row['students'], row['hasKey']) for row in schools], [('p-cg', 1, False)])
+        self.assertEqual([(row['partnerId'], row['students'], row['registrations'], row['hasKey']) for row in schools], [('p-cg', 1, 1, False)])
         issued = self.client.post('/api/examination/lookup/schools', {'missingOnly': True}, format='json').data['issued']
         self.assertEqual([row['partnerId'] for row in issued], ['p-cg'])
         self.assertEqual(self.client.post('/api/examination/lookup/schools', {'missingOnly': True}, format='json').status_code, 400)
         self.client.force_authenticate(None)
         self.assertEqual(self.school(issued[0]['key']).status_code, 200)
+
+    def test_guests_do_not_see_partner_contacts(self):
+        SystemConfig.objects.update_or_create(key='examination_partners', defaults={'data': {'partners': [
+            {'id': 'p-cg', 'school': 'THCS Cầu Giấy', 'representative': 'Cô Lan', 'phone': '0912000000', 'email': 'lan@school.test'}]}})
+        guest = self.client.get('/api/examination/partners').data['partners'][0]
+        self.assertEqual((guest['school'], guest['phone'], guest['email'], guest['representative']), ('THCS Cầu Giấy', '', '', ''))
+        self.client.force_authenticate(UserProfile.objects.create(email='kt5@example.test', name='KT', role='MANAGER', access_modules=['examination']))
+        self.assertEqual(self.client.get('/api/examination/partners').data['partners'][0]['phone'], '0912000000')
 
     def test_employees_cannot_create_school_keys(self):
         self.client.force_authenticate(UserProfile.objects.create(email='nv@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))

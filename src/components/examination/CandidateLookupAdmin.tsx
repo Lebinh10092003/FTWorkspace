@@ -11,7 +11,7 @@ type SessionSettings = { info: boolean; score: boolean; infoFields: string[]; sc
 type RoundDay = { date: string; candidates: number; scored: number; releaseDate: string; released: boolean };
 type LookupSession = { sessionId: string; code: string; name: string; session: string; candidates: number; settings: SessionSettings; rounds: { roundId: string; round: string; days: RoundDay[] }[] };
 type SettingsPayload = { publicUrl: string; canManage: boolean; sessions: LookupSession[]; fields: { info: Record<string, string>; score: Record<string, string> } };
-type SchoolRow = { partnerId: string; school: string; known: boolean; sessions: string[]; students: number; hasKey: boolean; hint: string; updatedAt: string };
+type SchoolRow = { partnerId: string; school: string; known: boolean; sessions: string[]; students: number; registrations: number; hasKey: boolean; hint: string; updatedAt: string };
 type IssuedKey = { partnerId: string; school: string; key: string };
 
 const card = 'rounded-xl border border-slate-200 bg-white p-5 shadow-sm';
@@ -193,7 +193,7 @@ export default function CandidateLookupAdmin({ idToken }: { idToken: string }) {
           <tbody>{shownSchools.map(item => <tr key={item.partnerId} className="border-t border-slate-100">
             <td className="px-3 py-2.5 font-semibold text-[#001e40]">{item.school}{!item.known && <span className="ml-2 text-xs font-normal text-amber-700">(chưa có hồ sơ đối tác)</span>}</td>
             <td className="px-3 py-2.5">{item.sessions.join(', ')}</td>
-            <td className="px-3 py-2.5">{item.students}</td>
+            <td className="px-3 py-2.5">{item.students}{item.registrations !== item.students && <span className="ml-1 text-xs text-slate-500">({item.registrations} lượt)</span>}</td>
             <td className="px-3 py-2.5">{item.hasKey ? <span className="text-emerald-700">Đã có (…{item.hint}) · {new Date(item.updatedAt).toLocaleDateString('vi-VN')}</span> : <span className="text-slate-400">Chưa có</span>}</td>
             <td className="px-3 py-2.5 text-right">{canManage && item.known && <button type="button" disabled={busyKeys} onClick={() => item.hasKey ? setConfirmReset(item) : void issueKeys({ partnerIds: [item.partnerId] })} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-[#001e40] disabled:opacity-50">{item.hasKey ? 'Đổi mã' : 'Tạo mã'}</button>}</td>
           </tr>)}</tbody>

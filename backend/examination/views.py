@@ -1003,11 +1003,19 @@ def persisted_partners():
     return recovered
 
 
+def visible_partners(request):
+    """Partners for this viewer: guests (read-only, not signed in) never see contact details."""
+    partners = persisted_partners()
+    if request_can_view_sensitive_data(request):
+        return partners
+    return [{**item, 'representative': '', 'phone': '', 'email': ''} for item in partners]
+
+
 @api_view(['GET', 'PUT'])
 @permission_classes([IsAuthenticatedOrReadOnly])
 def partners_detail(request):
     if request.method == 'GET':
-        return Response({'partners': persisted_partners()})
+        return Response({'partners': visible_partners(request)})
     if getattr(request, 'user_role', getattr(request.user, 'role', '')) not in {'ADMIN', 'MANAGER'}:
         return Response({'error': 'Bạn không có quyền cập nhật đối tác.'}, status=status.HTTP_403_FORBIDDEN)
     before_partners = {item['id']: item for item in persisted_partners()}
@@ -1068,7 +1076,7 @@ def examination_bootstrap(request):
             'competitions': competitions,
             'sessions': sessions,
             'candidates': candidates,
-            'partners': persisted_partners()
+            'partners': visible_partners(request)
         })
     except Exception as e:
         return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

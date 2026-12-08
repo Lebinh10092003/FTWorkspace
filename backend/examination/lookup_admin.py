@@ -84,6 +84,11 @@ def lookup_settings_view(request):
 
 def _school_rows():
     keys = {item.partner_id: item for item in SchoolLookupKey.objects.all()}
+    # One pupil entered for FIEO and FIMO is one student but two registrations.
+    pupils = defaultdict(set)
+    for partner_id, candidate_id in (CandidateParticipation.objects.filter(school_registration__isnull=False)
+                                     .values_list('school_registration__partner_id', 'candidate_id')):
+        pupils[partner_id].add(candidate_id)
     by_partner = defaultdict(lambda: {'sessions': set(), 'students': 0, 'school': ''})
     for registration in SchoolRegistration.objects.select_related('session').annotate(students=Count('participations')):
         entry = by_partner[registration.partner_id]
@@ -96,7 +101,8 @@ def _school_rows():
         key = keys.get(partner_id)
         rows.append({
             'partnerId': partner_id, 'school': (partner or {}).get('school') or entry['school'],
-            'known': bool(partner), 'sessions': sorted(entry['sessions']), 'students': entry['students'],
+            'known': bool(partner), 'sessions': sorted(entry['sessions']), 'students': len(pupils[partner_id]),
+            'registrations': entry['students'],
             'hasKey': bool(key), 'hint': key.key_hint if key else '',
             'updatedAt': key.updated_at.isoformat() if key else '',
         })

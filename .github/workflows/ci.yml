@@ -88,7 +88,16 @@ jobs:
             printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
           else
             echo "::warning::Chưa có secret DEPLOY_KNOWN_HOSTS: khóa máy chủ được quét lại mỗi lần, không xác minh được VPS."
-            ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts
+            # The VPS SSH port can answer slowly; the default 5 s scan timeout
+            # failed whole deploys on 08/12/2026. Wait longer and retry.
+            for attempt in 1 2 3 4 5; do
+              if ssh-keyscan -T 20 -p "$VPS_PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts 2>/dev/null && [ -s ~/.ssh/known_hosts ]; then
+                break
+              fi
+              if [ "$attempt" = 5 ]; then echo "::error::Không quét được khóa SSH của VPS sau 5 lần thử."; exit 1; fi
+              echo "ssh-keyscan lần $attempt không có phản hồi, thử lại sau 15 giây."
+              sleep 15
+            done
           fi
           chmod 600 ~/.ssh/known_hosts
           if [ -n "$DEPLOY_SSH_KEY" ]; then
@@ -121,7 +130,8 @@ jobs:
           # leave Bash executing its buffered old installation steps.
           DEPLOY_STEPS='set -e; cd /var/www/ft-workspace; git pull --ff-only; python3 scripts/configure_fimo_confirmation_secret.py; bash deploy.sh; cd backend; if ../.venv/bin/python manage.py refresh_priority_task_format --apply; then if ! ../.venv/bin/python manage.py sync_work_schedule_sheet --direction both; then echo WARNING: post-deploy Sheet sync deferred to the recovery timer; fi; else echo WARNING: priority task format sync deferred to the recovery timer; fi'
           REMOTE="if [ \"\$(id -u)\" -eq 0 ]; then exec sudo -u workspace -H bash -lc '$DEPLOY_STEPS'; else bash -lc '$DEPLOY_STEPS'; fi"
-          SSH_OPTS=(-p "$VPS_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
+          # Retry only the TCP connection (never the remote deploy itself) when the VPS answers slowly.
+          SSH_OPTS=(-p "$VPS_PORT" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o ConnectTimeout=30 -o ConnectionAttempts=5 -o ServerAliveInterval=30)
           if [ "$DEPLOY_AUTH" = "key" ]; then
             printf '%s\n' "$FIMO_BATCH_2_WEBHOOK_SECRET" | ssh "${SSH_OPTS[@]}" -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes "$VPS_USERNAME@$VPS_HOST" "$REMOTE"
           else
