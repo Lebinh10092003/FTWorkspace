@@ -105,6 +105,25 @@ class CandidateLookupTests(TestCase):
         self.assertNotIn('score', pending)
         self.assertNotIn('password', released)
 
+    def add_second_competition(self):
+        Competition.objects.create(id='comp-fieo', code='FIEO', name='Olympic Tiếng Anh FermatTech', parent='FT', organizer='FT', sort_key='2')
+        session = ExamSession.objects.create(id='fieo-l', competition_id='comp-fieo', code='FIEO', name='Năm học 2026-2027',
+                                             parent='FT', organizer='FT', time='2026-2027', sort_key='2')
+        participation = CandidateParticipation.objects.create(candidate=self.candidate, session=session, school_registration=None)
+        RoundResult.objects.create(participation=participation, round_id='r1', round_name='Vòng loại Quốc gia', occurrence_id='e1',
+                                   sbd='FT190001', exam_date='2026-12-13')
+        return session
+
+    def test_competition_list_and_filter_for_a_candidate_with_several_competitions(self):
+        self.add_second_competition()
+        listed = self.client.get('/api/public/examination/lookup/competitions').data['competitions']
+        self.assertEqual([item['code'] for item in listed], ['FIMO', 'FIEO'])
+        both = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations']
+        self.assertEqual([item['competitionCode'] for item in both], ['FIMO', 'FIEO'])
+        only = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='fieo-l').data['candidates'][0]['participations']
+        self.assertEqual([item['competitionCode'] for item in only], ['FIEO'])
+        self.assertEqual(self.lookup(name='Nguyễn Tuấn Anh', email='me@example.test', sessionId='fieo-l').status_code, 404)
+
     def test_repeated_failures_are_rate_limited(self):
         for _ in range(15):
             self.lookup(name='Không Có', email='none@example.test')

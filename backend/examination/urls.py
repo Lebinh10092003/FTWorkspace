@@ -21,6 +21,7 @@ urlpatterns = [
     path('examination/invigilation/room-sheet', invigilation_mail.room_sheet),
     path('public/invigilation/<str:token>', invigilation_guest.guest_shift),
     path('public/examination/quilgo-submissions', quilgo_webhook),
+    path('public/examination/lookup/competitions', candidate_lookup.lookup_competitions),
     path('public/examination/lookup/candidate', candidate_lookup.candidate_lookup),
     path('public/examination/lookup/school', candidate_lookup.school_lookup),
     path('examination/partners/<str:partner_id>/lookup-key', candidate_lookup.partner_lookup_key),

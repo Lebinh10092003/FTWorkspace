@@ -128,6 +128,26 @@ def _participations():
         Prefetch('round_results', queryset=RoundResult.objects.select_related('exam_room')))
 
 
+def _session_filter(data):
+    return clean_txt(data.get('sessionId'))[:255]
+
+
+@api_view(['GET'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def lookup_competitions(request):
+    """Các kỳ thi có thí sinh, để người tra cứu chọn cuộc thi (mặc định: tất cả)."""
+    from .models import ExamSession
+    competitions = _competitions()
+    session_ids = set(CandidateParticipation.objects.values_list('session_id', flat=True).distinct())
+    items = []
+    for session in ExamSession.objects.filter(id__in=session_ids).order_by('sort_key'):
+        competition = competitions.get(session.competition_id)
+        items.append({'sessionId': session.id, 'code': session.code,
+                      'name': (competition.name if competition else '') or session.code, 'session': session.name})
+    return Response({'competitions': items})
+
+
 @api_view(['POST'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -166,7 +186,12 @@ def candidate_lookup(request):
     competitions = _competitions()
     people = []
     for candidate in matches:
-        participations = list(_participations().filter(candidate=candidate).order_by('session__sort_key'))
+        participations = _participations().filter(candidate=candidate).order_by('session__sort_key')
+        if _session_filter(data):
+            participations = participations.filter(session_id=_session_filter(data))
+        participations = list(participations)
+        if not participations and _session_filter(data):
+            continue
         if mode == 'score':
             wanted = sbd.casefold()
             if not any(clean_txt(r.sbd).casefold() == wanted for p in participations for r in p.round_results.all()):
@@ -219,6 +244,8 @@ def school_lookup(request):
     students = []
     rows = _participations().filter(school_registration__partner_id=record.partner_id).order_by(
         'session__sort_key', 'candidate__grade', 'candidate__class_name', 'candidate__name')
+    if _session_filter(data):
+        rows = rows.filter(session_id=_session_filter(data))
     for participation in rows:
         candidate = participation.candidate
         students.append({

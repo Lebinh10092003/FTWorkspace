@@ -1,5 +1,8 @@
-import React, { useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Download, Search } from 'lucide-react';
+import { competitionIdentity } from './competitionIdentity';
+import { deadlineText, feeLabel, pitchFor } from './registrationOffers';
+import type { CompetitionOption } from './registrationConfig';
 
 /* Trang công khai /khaothi/thongtinthisinh (chốt 08/12/2026).
    Hai cổng ở menu trên cùng (Học sinh/Phụ huynh mặc định, Nhà trường), mỗi cổng hai nút:
@@ -15,6 +18,7 @@ type LookupRound = {
 type LookupParticipation = { competition: string; competitionCode: string; session: string; registrationUnit?: string; rounds: LookupRound[] };
 type LookupCandidate = { code: string; name: string; birthDate: string; grade: string; className: string; school: string; phone: string; email: string; participations: LookupParticipation[] };
 type SchoolStudent = LookupParticipation & { code: string; name: string; birthDate: string; grade: string; className: string };
+type LookupCompetition = { sessionId: string; code: string; name: string; session: string };
 
 const NAVY = '#17385e';
 const BLUE = '#0863bc';
@@ -71,7 +75,34 @@ function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
   </div>;
 }
 
+function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: Mode }) {
+  return <section>
+    <h3 className="text-lg font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
+    <div className="mt-3 grid gap-4">
+      {item.rounds.length ? item.rounds.map((round, index) => <RoundCard key={index} item={round} mode={mode} />)
+        : <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
+    </div>
+  </section>;
+}
+
+function CompetitionTabs({ items, active, onPick }: { items: Array<{ key: string; code: string }>; active: string; onPick: (key: string) => void }) {
+  return <div role="tablist" aria-label="Cuộc thi" className="flex flex-wrap gap-2">
+    {items.map(item => {
+      const identity = competitionIdentity(item.code);
+      const on = item.key === active;
+      return <button key={item.key} type="button" role="tab" aria-selected={on} onClick={() => onPick(item.key)}
+        className="inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-bold transition"
+        style={on ? { borderColor: identity.accent, background: identity.accent, color: '#fff' } : { borderColor: '#cfe0f7', background: '#fff', color: NAVY }}>
+        {identity.logo && <img src={identity.logo} alt="" width={18} height={18} className="h-[18px] w-[18px] rounded-sm bg-white object-contain" />}{item.code}
+      </button>;
+    })}
+  </div>;
+}
+
 function CandidateResult({ person, mode }: { person: LookupCandidate; mode: Mode }) {
+  const tabs = person.participations.map((item, index) => ({ key: String(index), code: item.competitionCode }));
+  const [active, setActive] = useState('0');
+  const shown = person.participations.length > 1 ? person.participations.filter((_, index) => String(index) === active) : person.participations;
   return <article className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
     <header className="border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-5 sm:px-7">
       <p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>FERMATTECH · KHẢO THÍ</p>
@@ -81,13 +112,11 @@ function CandidateResult({ person, mode }: { person: LookupCandidate; mode: Mode
       <InfoRows rows={[['Họ và tên thí sinh', person.name], ['Mã hồ sơ', person.code], ['Ngày sinh', person.birthDate],
         ['Khối lớp', person.grade], ['Lớp', person.className], ['Trường', person.school], ['Số điện thoại', person.phone]]} />
       {person.participations.length === 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi nào.</p>}
-      {person.participations.map(item => <section key={`${item.competitionCode}-${item.session}`}>
-        <h3 className="text-lg font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
-        <div className="mt-3 grid gap-4">
-          {item.rounds.length ? item.rounds.map((round, index) => <RoundCard key={index} item={round} mode={mode} />)
-            : <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
-        </div>
-      </section>)}
+      {person.participations.length > 1 && <div>
+        <p className="mb-2 text-sm font-semibold" style={{ color: MUTED }}>Thí sinh tham dự {person.participations.length} cuộc thi. Chọn cuộc thi để xem:</p>
+        <CompetitionTabs items={tabs} active={active} onPick={setActive} />
+      </div>}
+      {shown.map(item => <ParticipationBlock key={`${item.competitionCode}-${item.session}`} item={item} mode={mode} />)}
     </div>
   </article>;
 }
@@ -116,29 +145,75 @@ async function exportSchool(school: string, mode: Mode, students: SchoolStudent[
   XLSX.writeFile(book, `${school} - ${MODE_LABEL[mode]}.xlsx`.replace(/[\\/:*?"<>|]/g, ' '));
 }
 
+const registerLink = (code: string) => `/dang-ky-du-thi?cuoc-thi=${encodeURIComponent(code)}`;
+
+function PromoCard({ item, compact = false }: { item: CompetitionOption; compact?: boolean }) {
+  const identity = competitionIdentity(item.code, item.name);
+  const deadline = deadlineText(item.deadline);
+  return <a href={registerLink(item.code)} className="group block overflow-hidden rounded-xl border bg-white transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
+    style={{ borderColor: `${identity.accent}40` }}>
+    <div className="flex items-center gap-3 px-4 pb-3 pt-4" style={{ background: identity.tint }}>
+      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white p-1.5 ring-1 ring-black/5">
+        <img src={identity.logo || '/competition-logos/sco.png'} alt="" width={36} height={36} className="max-h-full w-full object-contain" />
+      </span>
+      <span className="min-w-0">
+        <b className="block text-base leading-tight" style={{ color: identity.accent }}>{item.displayCode || item.code}</b>
+        <span className="block text-xs font-semibold leading-4" style={{ color: NAVY }}>{identity.name}</span>
+      </span>
+    </div>
+    <div className="space-y-2 px-4 py-3">
+      {!compact && pitchFor(item.code) && <p className="line-clamp-3 text-xs leading-5" style={{ color: MUTED }}>{pitchFor(item.code)}</p>}
+      <p className="text-xs font-semibold" style={{ color: NAVY }}>{[item.entryRound, feeLabel(item.fee)].filter(Boolean).join(' · ')}</p>
+      {deadline && <p className="text-xs font-bold text-rose-700">{deadline}</p>}
+      <span className="inline-flex min-h-9 items-center gap-1.5 text-sm font-bold" style={{ color: identity.accent }}>Đăng ký ngay<ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" aria-hidden="true" /></span>
+    </div>
+  </a>;
+}
+
+function PromoRail({ items, title }: { items: CompetitionOption[]; title: string }) {
+  if (!items.length) return null;
+  return <aside aria-label={title} className="sticky top-6 hidden space-y-3 self-start xl:block">
+    <p className="px-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>{title}</p>
+    {items.map(item => <PromoCard key={item.code} item={item} />)}
+  </aside>;
+}
+
 export default function CandidateLookupPublic() {
   const [portal, setPortal] = useState<Portal>('student');
   const [mode, setMode] = useState<Mode>('info');
-  const [fields, setFields] = useState({ name: '', email: '', phone: '', birthDate: '', sbd: '', key: '' });
+  const [fields, setFields] = useState({ name: '', email: '', phone: '', birthDate: '', sbd: '', key: '', sessionId: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [people, setPeople] = useState<LookupCandidate[] | null>(null);
   const [school, setSchool] = useState<{ school: string; students: SchoolStudent[] } | null>(null);
   const [shownMode, setShownMode] = useState<Mode>('info');
+  const [competitions, setCompetitions] = useState<LookupCompetition[]>([]);
+  const [promos, setPromos] = useState<CompetitionOption[]>([]);
+  const [schoolFilter, setSchoolFilter] = useState('');
 
-  const set = (key: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement>) => setFields(current => ({ ...current, [key]: event.target.value }));
-  const reset = () => { setPeople(null); setSchool(null); setError(''); };
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/api/public/examination/lookup/competitions', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : { competitions: [] }).then(data => setCompetitions(data.competitions || [])).catch(() => undefined);
+    // Banner hai bên: các cuộc thi đang mở đăng ký, cùng dữ liệu với /dang-ky-du-thi.
+    fetch('/api/public/examination/registration', { signal: controller.signal })
+      .then(response => response.ok ? response.json() : { competitions: [] }).then(data => setPromos(data.competitions || [])).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+
+  const set = (key: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFields(current => ({ ...current, [key]: event.target.value }));
+  const reset = () => { setPeople(null); setSchool(null); setError(''); setSchoolFilter(''); };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true); setError('');
     try {
       if (portal === 'student') {
-        const data = await postLookup<{ candidates: LookupCandidate[] }>('/api/public/examination/lookup/candidate', { mode, name: fields.name, email: fields.email, phone: fields.phone, birthDate: fields.birthDate, sbd: fields.sbd });
+        const data = await postLookup<{ candidates: LookupCandidate[] }>('/api/public/examination/lookup/candidate', { mode, name: fields.name, email: fields.email, phone: fields.phone, birthDate: fields.birthDate, sbd: fields.sbd, sessionId: fields.sessionId });
         setPeople(data.candidates); setSchool(null);
       } else {
-        const data = await postLookup<{ school: string; students: SchoolStudent[] }>('/api/public/examination/lookup/school', { mode, key: fields.key });
-        setSchool(data); setPeople(null);
+        const data = await postLookup<{ school: string; students: SchoolStudent[] }>('/api/public/examination/lookup/school', { mode, key: fields.key, sessionId: fields.sessionId });
+        setSchool(data); setPeople(null); setSchoolFilter('');
       }
       setShownMode(mode);
     } catch (problem) {
@@ -148,9 +223,19 @@ export default function CandidateLookupPublic() {
   };
 
   const columns = schoolColumns(shownMode);
+  const schoolCodes = useMemo(() => [...new Set((school?.students || []).map(item => item.competitionCode))], [school]);
+  const schoolShown = (school?.students || []).filter(item => !schoolFilter || item.competitionCode === schoolFilter);
+  const half = Math.ceil(promos.length / 2);
+  const competitionField = <Field label="Cuộc thi" hint={portal === 'school' ? 'Để trống để xem tất cả cuộc thi trường đã đăng ký.' : 'Để trống nếu muốn xem tất cả cuộc thi của thí sinh.'}>
+    <select value={fields.sessionId} onChange={set('sessionId')} className={input}>
+      <option value="">Tất cả cuộc thi</option>
+      {competitions.map(item => <option key={item.sessionId} value={item.sessionId}>{item.code} · {item.name} ({item.session})</option>)}
+    </select>
+  </Field>;
+
   return <div className="min-h-dvh bg-[#f4f7fd]" style={{ color: NAVY }}>
     <header className="border-b border-[#d7e3f5] bg-white">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+      <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <a href="/cuoc-thi" className="flex items-center gap-3"><img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-9 w-auto" /></a>
         <nav aria-label="Đối tượng tra cứu" className="flex rounded-xl bg-[#edf5ff] p-1">
           {([['student', 'Học sinh / Phụ huynh'], ['school', 'Nhà trường']] as const).map(([value, label]) =>
@@ -161,61 +246,75 @@ export default function CandidateLookupPublic() {
       </div>
     </header>
 
-    <main className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-10">
-      <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
-        <div className="border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-6 sm:px-8">
-          <p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>FERMATTECH · KHẢO THÍ · {portal === 'school' ? 'NHÀ TRƯỜNG' : 'HỌC SINH / PHỤ HUYNH'}</p>
-          <h1 className="mt-2 text-2xl font-bold sm:text-3xl" style={{ color: BLUE }}>Tra cứu thông tin thí sinh</h1>
-          <p className="mt-2 text-sm" style={{ color: BLUE }}>Thông tin dự thi và điểm thi các cuộc thi do FermatTech tổ chức. Điểm được công bố sau ngày thi ít nhất 03 ngày.</p>
-        </div>
-        <form onSubmit={submit} className="space-y-5 px-5 py-6 sm:px-8">
-          <div className="grid grid-cols-2 gap-2 sm:max-w-md">
-            {(['info', 'score'] as Mode[]).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => { setMode(value); reset(); }}
-              className={`min-h-12 rounded-xl border px-3 text-sm font-bold transition ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
-              style={mode === value ? undefined : { color: BLUE }}>{MODE_LABEL[value]}</button>)}
+    <div className={`mx-auto grid max-w-[1400px] gap-6 px-4 py-8 sm:px-6 sm:py-10 ${promos.length ? 'xl:grid-cols-[220px_minmax(0,1fr)_220px]' : ''}`}>
+      <PromoRail items={promos.slice(0, half)} title="Cuộc thi đang mở đăng ký" />
+      <main className="mx-auto w-full max-w-4xl min-w-0">
+        <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
+          <div className="border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-6 sm:px-8">
+            <p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>FERMATTECH · KHẢO THÍ · {portal === 'school' ? 'NHÀ TRƯỜNG' : 'HỌC SINH / PHỤ HUYNH'}</p>
+            <h1 className="mt-2 text-2xl font-bold sm:text-3xl" style={{ color: BLUE }}>Tra cứu thông tin thí sinh</h1>
+            <p className="mt-2 text-sm" style={{ color: BLUE }}>Thông tin dự thi và điểm thi các cuộc thi do FermatTech tổ chức. Điểm được công bố sau ngày thi ít nhất 03 ngày.</p>
           </div>
-          {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
-            <Field label="Email đã đăng ký" required><input required type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
-            <Field label="Số điện thoại" hint="Không bắt buộc. Nếu nhập, phải trùng số đã đăng ký."><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
-            <Field label="Ngày sinh" hint="Không bắt buộc. Ví dụ: 02/05/2014."><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
-            {mode === 'score' && <Field label="Số báo danh" required hint="Số báo danh trong thư hướng dẫn dự thi."><input required value={fields.sbd} onChange={set('sbd')} className={input} /></Field>}
-          </div> : <div className="sm:max-w-md">
-            <Field label="Mã khóa của trường" required hint="Mã do Ban Tổ chức cấp cho nhà trường, dạng XXXX-XXXX-XXXX."><input required autoComplete="off" spellCheck={false} value={fields.key} onChange={set('key')} className={`${input} uppercase tracking-widest`} /></Field>
-          </div>}
-          {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
-          <button disabled={busy} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-[#0863bc] px-6 text-sm font-bold text-white hover:bg-[#0755a3] disabled:opacity-60">
-            <Search className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang tra cứu...' : MODE_LABEL[mode]}
-          </button>
-        </form>
-      </section>
+          <form onSubmit={submit} className="space-y-5 px-5 py-6 sm:px-8">
+            <div className="grid grid-cols-2 gap-2 sm:max-w-md">
+              {(['info', 'score'] as Mode[]).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => { setMode(value); reset(); }}
+                className={`min-h-12 rounded-xl border px-3 text-sm font-bold transition ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
+                style={mode === value ? undefined : { color: BLUE }}>{MODE_LABEL[value]}</button>)}
+            </div>
+            {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
+              <div className="sm:col-span-2">{competitionField}</div>
+              <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
+              <Field label="Email đã đăng ký" required><input required type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
+              <Field label="Số điện thoại" hint="Không bắt buộc. Nếu nhập, phải trùng số đã đăng ký."><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
+              <Field label="Ngày sinh" hint="Không bắt buộc. Ví dụ: 02/05/2014."><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
+              {mode === 'score' && <Field label="Số báo danh" required hint="Số báo danh trong thư hướng dẫn dự thi."><input required value={fields.sbd} onChange={set('sbd')} className={input} /></Field>}
+            </div> : <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="Mã khóa của trường" required hint="Mã do Ban Tổ chức cấp cho nhà trường, dạng XXXX-XXXX-XXXX."><input required autoComplete="off" spellCheck={false} value={fields.key} onChange={set('key')} className={`${input} uppercase tracking-widest`} /></Field>
+              {competitionField}
+            </div>}
+            {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
+            <button disabled={busy} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-[#0863bc] px-6 text-sm font-bold text-white hover:bg-[#0755a3] disabled:opacity-60">
+              <Search className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang tra cứu...' : MODE_LABEL[mode]}
+            </button>
+          </form>
+        </section>
 
-      <div aria-live="polite" className="mt-6 space-y-6">
-        {people?.map(person => <CandidateResult key={person.code} person={person} mode={shownMode} />)}
-        {school && <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
-          <header className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-5 sm:px-7">
-            <div><p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>{MODE_LABEL[shownMode].toUpperCase()}</p>
-              <h2 className="mt-1 text-xl font-bold" style={{ color: BLUE }}>{school.school}</h2>
-              <p className="text-sm" style={{ color: MUTED }}>{school.students.length} lượt đăng ký thi</p></div>
-            {school.students.length > 0 && <button type="button" onClick={() => void exportSchool(school.school, shownMode, school.students)}
-              className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#0863bc] bg-white px-4 text-sm font-bold" style={{ color: BLUE }}>
-              <Download className="h-4 w-4" aria-hidden="true" />Xuất Excel</button>}
-          </header>
-          {school.students.length === 0 ? <p className="px-5 py-6 text-sm sm:px-7" style={{ color: MUTED }}>Chưa có học sinh nào trong nhóm trường đã đăng ký.</p>
-            : <div className="overflow-x-auto"><table className="min-w-full text-left text-sm">
-              <thead className="bg-[#f8fbff] text-xs uppercase tracking-wide" style={{ color: MUTED }}><tr>{columns.map(([label]) => <th key={label} scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">{label}</th>)}</tr></thead>
-              <tbody>{schoolRows(school.students).map(({ student, round }, index) => <tr key={index} className="border-t border-[#e1e9f5]">
-                {columns.map(([label, value]) => <td key={label} className="whitespace-nowrap px-3 py-2.5">{label === 'Link làm bài' && value(student, round)
-                  ? <a href={value(student, round)} target="_blank" rel="noreferrer" className="font-semibold underline" style={{ color: BLUE }}>Mở link</a> : value(student, round)}</td>)}
-              </tr>)}</tbody>
-            </table></div>}
+        <div aria-live="polite" className="mt-6 space-y-6">
+          {people?.map(person => <CandidateResult key={person.code} person={person} mode={shownMode} />)}
+          {school && <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
+            <header className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-5 sm:px-7">
+              <div><p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>{MODE_LABEL[shownMode].toUpperCase()}</p>
+                <h2 className="mt-1 text-xl font-bold" style={{ color: BLUE }}>{school.school}</h2>
+                <p className="text-sm" style={{ color: MUTED }}>{schoolShown.length} lượt đăng ký thi</p></div>
+              {schoolShown.length > 0 && <button type="button" onClick={() => void exportSchool(school.school, shownMode, schoolShown)}
+                className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#0863bc] bg-white px-4 text-sm font-bold" style={{ color: BLUE }}>
+                <Download className="h-4 w-4" aria-hidden="true" />Xuất Excel</button>}
+            </header>
+            {schoolCodes.length > 1 && <div className="border-b border-[#e1e9f5] px-5 py-3 sm:px-7">
+              <CompetitionTabs items={[{ key: '', code: 'Tất cả' }, ...schoolCodes.map(code => ({ key: code, code }))]} active={schoolFilter} onPick={setSchoolFilter} />
+            </div>}
+            {schoolShown.length === 0 ? <p className="px-5 py-6 text-sm sm:px-7" style={{ color: MUTED }}>Chưa có học sinh nào trong nhóm trường đã đăng ký.</p>
+              : <div className="overflow-x-auto"><table className="min-w-full text-left text-sm">
+                <thead className="bg-[#f8fbff] text-xs uppercase tracking-wide" style={{ color: MUTED }}><tr>{columns.map(([label]) => <th key={label} scope="col" className="whitespace-nowrap px-3 py-3 font-semibold">{label}</th>)}</tr></thead>
+                <tbody>{schoolRows(schoolShown).map(({ student, round }, index) => <tr key={index} className="border-t border-[#e1e9f5]">
+                  {columns.map(([label, value]) => <td key={label} className="whitespace-nowrap px-3 py-2.5">{label === 'Link làm bài' && value(student, round)
+                    ? <a href={value(student, round)} target="_blank" rel="noreferrer" className="font-semibold underline" style={{ color: BLUE }}>Mở link</a> : value(student, round)}</td>)}
+                </tr>)}</tbody>
+              </table></div>}
+          </section>}
+        </div>
+
+        {promos.length > 0 && <section aria-label="Cuộc thi đang mở đăng ký" className="mt-8 xl:hidden">
+          <p className="mb-3 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>Cuộc thi đang mở đăng ký</p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{promos.map(item => <PromoCard key={item.code} item={item} compact />)}</div>
         </section>}
-      </div>
 
-      <footer className="mt-10 text-center text-xs leading-6" style={{ color: MUTED }}>
-        <b style={{ color: NAVY }}>CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</b><br />
-        Hotline: 0969 627 162 · Email: <a href="mailto:khaothi@fermat.vn" style={{ color: BLUE }}>khaothi@fermat.vn</a> · Zalo OA: <a href="https://zalo.me/fermattech" style={{ color: BLUE }}>zalo.me/fermattech</a>
-      </footer>
-    </main>
+        <footer className="mt-10 text-center text-xs leading-6" style={{ color: MUTED }}>
+          <b style={{ color: NAVY }}>CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</b><br />
+          Hotline: 0969 627 162 · Email: <a href="mailto:khaothi@fermat.vn" style={{ color: BLUE }}>khaothi@fermat.vn</a> · Zalo OA: <a href="https://zalo.me/fermattech" style={{ color: BLUE }}>zalo.me/fermattech</a>
+        </footer>
+      </main>
+      <PromoRail items={promos.slice(half)} title="Đăng ký ngay" />
+    </div>
   </div>;
 }
