@@ -115,6 +115,9 @@ CACHES = {
 # the browser first; this remains a server-side guard for every caller.
 # Accountants who sign step 3 of a funding proposal and may archive it to Drive.
 FUNDING_ACCOUNTANT_EMAILS = [email.lower() for email in env_list("FUNDING_ACCOUNTANT_EMAILS", "hanh@fermat.edu.vn")]
+# Staff who may sign the department-head box of their OWN proposal with the manager's saved
+# signature while the manager is away (the accountant still checks and signs last).
+FUNDING_PROXY_SIGNER_EMAILS = [email.lower() for email in env_list("FUNDING_PROXY_SIGNER_EMAILS", "phuongnt@fermat.edu.vn")]
 MAX_UPLOAD_SIZE = int(os.getenv("MAX_UPLOAD_SIZE_BYTES", str(10 * 1024 * 1024)))
 # Work-schedule rows are currently treated as unconfirmed training suggestions.
 # Keep direct/customer-created Digital Training sessions authoritative while the
