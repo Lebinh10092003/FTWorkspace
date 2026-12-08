@@ -120,7 +120,14 @@ def planned_entries(sessions=None, competitions=None):
             dated_slots = [(index, value) for index, value in dated_slots if value]
 
             if len(dated_slots) > 1:
-                for batch, (index, when) in enumerate(dated_slots, start=1):
+                batch_numbers = {
+                    day: number
+                    for number, day in enumerate(sorted({day for _, day in dated_slots}), start=1)
+                }
+                # All shifts of a day share one batch title. Keep each slot's
+                # record ID so grouping still matches existing schedule items.
+                for index, when in dated_slots:
+                    batch = batch_numbers[when] if len(batch_numbers) > 1 else None
                     entries.append({
                         "_sessionId": session.id,
                         "recordId": _record_id(session.id, round_id, index),

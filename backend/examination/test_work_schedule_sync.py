@@ -68,6 +68,29 @@ class ExaminationScheduleTitleTests(TestCase):
         self.assertTrue(entries[0]["title"].endswith("(Đợt 1)"))
         self.assertTrue(entries[1]["title"].endswith("(Đợt 2)"))
 
+    def test_shifts_on_the_same_day_share_the_batch_number(self):
+        a_competition("fimo", "FIMO", "Fermat - International Mathematical Olympiad")
+        a_session(session_id="fimo-2026-2027", competition="fimo", rounds=[{
+            "id": "round-national",
+            "name": "Vòng loại Quốc gia",
+            "slots": [
+                {"date": "2026-10-11"}, {"date": "2026-10-11"},
+                {"date": "2026-12-06"}, {"date": "06/12/2026"},
+                {"date": "2027-02-28"},
+            ],
+        }])
+        entries = sorted(planned_entries(), key=lambda entry: entry["date"])
+        self.assertEqual([entry["date"] for entry in entries],
+                         [date(2026, 10, 11), date(2026, 12, 6), date(2027, 2, 28)])
+        title = "Tổ chức Vòng loại Quốc gia Cuộc thi FIMO – Năm học 2026-2027"
+        self.assertEqual([entry["title"] for entry in entries],
+                         [f"{title} (Đợt {batch})" for batch in (1, 2, 3)])
+        self.assertEqual(entries[1]["recordId"], "REC-EXAM-fimo-2026-2027-round-national-2")
+        self.assertEqual(entries[1]["memberRecordIds"], [
+            "REC-EXAM-fimo-2026-2027-round-national-2",
+            "REC-EXAM-fimo-2026-2027-round-national-3",
+        ])
+
     def test_rounds_without_a_date_are_skipped(self):
         a_session(rounds=[{"id": "round-national", "name": "Vòng loại Quốc gia",
                            "label": "", "date": "", "slots": []}])
