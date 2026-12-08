@@ -136,7 +136,7 @@ def _session_filter(data):
 @authentication_classes([])
 @permission_classes([AllowAny])
 def lookup_competitions(request):
-    """Các kỳ thi có thí sinh, để người tra cứu chọn cuộc thi (mặc định: tất cả)."""
+    """Các kỳ thi có thí sinh; người tra cứu bắt buộc chọn một cuộc thi (chốt 08/12/2026)."""
     from .models import ExamSession
     competitions = _competitions()
     session_ids = set(CandidateParticipation.objects.values_list('session_id', flat=True).distinct())
@@ -160,6 +160,8 @@ def candidate_lookup(request):
     mode = 'score' if data.get('mode') == 'score' else 'info'
     name, email = clean_txt(data.get('name')), clean_txt(data.get('email')).lower()
     phone, birth, sbd = _digits(data.get('phone')), clean_txt(data.get('birthDate')), clean_txt(data.get('sbd'))
+    if not _session_filter(data):
+        return Response({'error': 'Vui lòng chọn cuộc thi cần tra cứu.'}, status=status.HTTP_400_BAD_REQUEST)
     if not normalise_str(name) or not EMAIL.fullmatch(email):
         return Response({'error': 'Vui lòng nhập họ tên và email đã đăng ký.'}, status=status.HTTP_400_BAD_REQUEST)
     if mode == 'score' and not sbd:
@@ -232,6 +234,8 @@ def school_lookup(request):
     data = request.data if isinstance(request.data, dict) else {}
     mode = 'score' if data.get('mode') == 'score' else 'info'
     key = clean_txt(data.get('key'))
+    if not _session_filter(data):
+        return Response({'error': 'Vui lòng chọn cuộc thi cần tra cứu.'}, status=status.HTTP_400_BAD_REQUEST)
     if len(re.sub(r'[^A-Za-z0-9]', '', key)) < 8:
         return Response({'error': 'Vui lòng nhập mã khóa của trường.'}, status=status.HTTP_400_BAD_REQUEST)
     record = SchoolLookupKey.objects.filter(key_hash=hash_lookup_key(key)).first()

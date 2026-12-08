@@ -226,9 +226,9 @@ export default function CandidateLookupPublic() {
   const schoolCodes = useMemo(() => [...new Set((school?.students || []).map(item => item.competitionCode))], [school]);
   const schoolShown = (school?.students || []).filter(item => !schoolFilter || item.competitionCode === schoolFilter);
   const half = Math.ceil(promos.length / 2);
-  const competitionField = <Field label="Cuộc thi" hint={portal === 'school' ? 'Để trống để xem tất cả cuộc thi trường đã đăng ký.' : 'Để trống nếu muốn xem tất cả cuộc thi của thí sinh.'}>
-    <select value={fields.sessionId} onChange={set('sessionId')} className={input}>
-      <option value="">Tất cả cuộc thi</option>
+  const competitionField = <Field label="Cuộc thi" required hint="Chọn cuộc thi cần tra cứu.">
+    <select required value={fields.sessionId} onChange={set('sessionId')} className={input}>
+      <option value="">--</option>
       {competitions.map(item => <option key={item.sessionId} value={item.sessionId}>{item.code} · {item.name} ({item.session})</option>)}
     </select>
   </Field>;

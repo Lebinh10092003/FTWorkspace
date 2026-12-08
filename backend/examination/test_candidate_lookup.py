@@ -67,9 +67,11 @@ class CandidateLookupTests(TestCase):
         self.addCleanup(self.today.stop)
 
     def lookup(self, **data):
+        data.setdefault('sessionId', 'fimo-l')
         return self.client.post('/api/public/examination/lookup/candidate', data, format='json')
 
-    def test_name_and_email_are_required(self):
+    def test_competition_name_and_email_are_required(self):
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='').status_code, 400)
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi').status_code, 400)
         self.assertEqual(self.lookup(email='me@example.test').status_code, 400)
 
@@ -118,8 +120,9 @@ class CandidateLookupTests(TestCase):
         self.add_second_competition()
         listed = self.client.get('/api/public/examination/lookup/competitions').data['competitions']
         self.assertEqual([item['code'] for item in listed], ['FIMO', 'FIEO'])
-        both = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations']
-        self.assertEqual([item['competitionCode'] for item in both], ['FIMO', 'FIEO'])
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='').status_code, 400)
+        fimo = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations']
+        self.assertEqual([item['competitionCode'] for item in fimo], ['FIMO'])
         only = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='fieo-l').data['candidates'][0]['participations']
         self.assertEqual([item['competitionCode'] for item in only], ['FIEO'])
         self.assertEqual(self.lookup(name='Nguyễn Tuấn Anh', email='me@example.test', sessionId='fieo-l').status_code, 404)
@@ -132,7 +135,7 @@ class CandidateLookupTests(TestCase):
 
 class SchoolLookupTests(CandidateLookupTests):
     def school(self, key, mode='info'):
-        return self.client.post('/api/public/examination/lookup/school', {'key': key, 'mode': mode}, format='json')
+        return self.client.post('/api/public/examination/lookup/school', {'key': key, 'mode': mode, 'sessionId': 'fimo-l'}, format='json')
 
     def test_staff_creates_a_key_and_the_school_sees_only_its_registered_students(self):
         manager = UserProfile.objects.create(email='kt@example.test', name='Khảo thí', role='MANAGER', access_modules=['examination'])
