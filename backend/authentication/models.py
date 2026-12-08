@@ -124,6 +124,7 @@ class UserSignature(models.Model):
 
     user = models.OneToOneField(UserProfile, on_delete=models.CASCADE, related_name='signature', primary_key=True)
     image_png = models.BinaryField(editable=False)
+    full_name = models.CharField(max_length=120, blank=True, default='')
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
