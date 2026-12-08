@@ -60,37 +60,172 @@ export function renderStage(canvas: HTMLCanvasElement, src: Source, bg: [number,
   ctx.drawImage(src, -w / 2, -h / 2);
 }
 
-/** Xóa phông: độ lệch màu so với phông -> độ trong suốt; giữ màu mực; cắt sát nét ký. Trả về PNG data URL. */
-export function extractSignature(stage: HTMLCanvasElement, bg: [number, number, number], strength: number): string {
-  const ctx = stage.getContext('2d', { willReadFrequently: true })!;
-  const img = ctx.getImageData(0, 0, stage.width, stage.height);
-  const d = img.data;
-  const t0 = 6 + (100 - strength) * 0.5;   // ngưỡng bắt đầu coi là mực
-  const t1 = t0 + 70;                       // từ đây là mực đặc
-  let minX = stage.width, minY = stage.height, maxX = -1, maxY = -1;
-  for (let y = 0; y < stage.height; y++) {
-    for (let x = 0; x < stage.width; x++) {
-      const i = (y * stage.width + x) * 4;
-      const dist = Math.max(Math.abs(d[i] - bg[0]), Math.abs(d[i + 1] - bg[1]), Math.abs(d[i + 2] - bg[2]));
-      const a = Math.max(0, Math.min(1, (dist - t0) / (t1 - t0)));
-      if (a > 0) {
-        // bỏ ảnh hưởng của phông để nét mảnh không bị viền sáng
-        for (let k = 0; k < 3; k++) d[i + k] = Math.max(0, Math.min(255, bg[k] + (d[i + k] - bg[k]) / a));
-        if (a > 0.25) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
-      }
-      d[i + 3] = Math.round(a * 255);
+/** Lọc cực đại phân tách (đóng hình thái): xóa nét tối mảnh, giữ phông sáng. */
+function maxFilter(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      let m = 0; const a = Math.max(0, x - r), b = Math.min(w - 1, x + r);
+      for (let k = a; k <= b; k++) { const v = src[y * w + k]; if (v > m) m = v; }
+      tmp[y * w + x] = m;
     }
   }
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      let m = 0; const a = Math.max(0, y - r), b = Math.min(h - 1, y + r);
+      for (let k = a; k <= b; k++) { const v = tmp[k * w + x]; if (v > m) m = v; }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+function boxBlur(src: Float32Array, w: number, h: number, r: number): Float32Array {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    let sum = 0, n = 0;
+    for (let x = -r; x < w; x++) {
+      const add = x + r, del = x - r - 1;
+      if (add < w) { sum += src[y * w + add]; n++; }
+      if (del >= 0) { sum -= src[y * w + del]; n--; }
+      if (x >= 0) tmp[y * w + x] = sum / n;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let sum = 0, n = 0;
+    for (let y = -r; y < h; y++) {
+      const add = y + r, del = y - r - 1;
+      if (add < h) { sum += tmp[add * w + x]; n++; }
+      if (del >= 0) { sum -= tmp[del * w + x]; n--; }
+      if (y >= 0) out[y * w + x] = sum / n;
+    }
+  }
+  return out;
+}
+
+/** Bản đồ phông cục bộ (độ sáng): theo dõi được bóng đổ / ánh sáng không đều. */
+function backgroundMap(lum: Float32Array, w: number, h: number, r: number): Float32Array {
+  return boxBlur(maxFilter(lum, w, h, r), w, h, r);
+}
+
+type Ink = { alpha: Float32Array; lum: Float32Array; bg: Float32Array };
+
+/** Tính "độ mực" từng điểm: tối hơn phông cục bộ và (có màu mực HOẶC rất tối) -> loại nếp nhăn/bóng xám. */
+function inkMap(d: Uint8ClampedArray, w: number, h: number, r: number, t0: number, t1: number): Ink {
+  const n = w * h, lum = new Float32Array(n);
+  for (let i = 0; i < n; i++) lum[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const bg = backgroundMap(lum, w, h, r);
+  const alpha = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2];
+    const b = Math.max(bg[i], 40);
+    const dark = (b - lum[i]) / b;
+    let a = Math.max(0, Math.min(1, (dark - t0) / (t1 - t0)));
+    if (a > 0) {
+      const chroma = Math.max(R, G, B) - Math.min(R, G, B);
+      const gate = Math.max(Math.min(1, Math.max(0, (chroma - 10) / 20)), Math.min(1, Math.max(0, (0.5 - lum[i] / b) / 0.15)));
+      a *= gate;
+    }
+    alpha[i] = a;
+  }
+  return { alpha, lum, bg };
+}
+
+/** Cụm nét mực lớn nhất (theo ô lưới) -> hộp bao [x0,y0,x1,y1] theo điểm ảnh; null nếu không có. */
+function largestCluster(alpha: Float32Array, w: number, h: number, cell: number, thr: number, border = 0): [number, number, number, number] | null {
+  const cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
+  const sum = new Float32Array(cw * ch);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (x < border || y < border || x >= w - border || y >= h - border) continue;
+    const a = alpha[y * w + x]; if (a > thr) sum[((y / cell) | 0) * cw + ((x / cell) | 0)] += a;
+  }
+  const on = new Uint8Array(cw * ch);
+  for (let i = 0; i < on.length; i++) on[i] = sum[i] > 0.4 ? 1 : 0;
+  // nối các ô cách nhau <= 2 ô
+  const lab = new Int32Array(cw * ch).fill(-1);
+  let best = -1, bestScore = 0, bb: [number, number, number, number] | null = null, id = 0;
+  for (let s0 = 0; s0 < on.length; s0++) {
+    if (!on[s0] || lab[s0] >= 0) continue;
+    const stack = [s0]; lab[s0] = id; let score = 0, x0 = cw, y0 = ch, x1 = -1, y1 = -1;
+    while (stack.length) {
+      const c = stack.pop()!; const cx = c % cw, cy = (c / cw) | 0;
+      score += sum[c]; if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const nx = cx + dx, ny = cy + dy; if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) continue;
+        const k = ny * cw + nx; if (on[k] && lab[k] < 0) { lab[k] = id; stack.push(k); }
+      }
+    }
+    if (score > bestScore) { bestScore = score; best = id; bb = [x0 * cell, y0 * cell, Math.min(w, (x1 + 1) * cell), Math.min(h, (y1 + 1) * cell)]; }
+    id++;
+  }
+  return best >= 0 ? bb : null;
+}
+
+/**
+ * Tự tìm vùng chữ ký trong ảnh chụp (kể cả ảnh to, chữ ký nhỏ, ánh sáng không đều) và cắt lấy vùng đó
+ * ở độ phân giải cao. Không tìm được thì trả về chính ảnh gốc.
+ */
+export function autoCropSignature(src: Source): Source {
+  const { w, h } = dims(src);
+  const k = Math.min(1, 1000 / Math.max(w, h));
+  const ww = Math.max(1, Math.round(w * k)), hh = Math.max(1, Math.round(h * k));
+  const c = document.createElement('canvas'); c.width = ww; c.height = hh;
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(src, 0, 0, ww, hh);
+  const { alpha } = inkMap(ctx.getImageData(0, 0, ww, hh).data, ww, hh, Math.max(6, Math.round(Math.max(ww, hh) / 70)), 0.12, 0.35);
+  const box = largestCluster(alpha, ww, hh, 6, 0.3, Math.round(Math.max(ww, hh) * 0.02));
+  if (!box) return src;
+  const bw = box[2] - box[0], bh = box[3] - box[1];
+  const mx = Math.max(bw * 0.25, 20), my = Math.max(bh * 0.4, 20);
+  const x0 = Math.max(0, box[0] - mx) / k, y0 = Math.max(0, box[1] - my) / k;
+  const x1 = Math.min(ww, box[2] + mx) / k, y1 = Math.min(hh, box[3] + my) / k;
+  const cw = x1 - x0, ch = y1 - y0;
+  if (cw < 8 || ch < 8) return src;
+  const out = document.createElement('canvas');
+  const up = Math.min(1, 1800 / Math.max(cw, ch));
+  out.width = Math.max(1, Math.round(cw * up)); out.height = Math.max(1, Math.round(ch * up));
+  out.getContext('2d')!.drawImage(src, x0, y0, cw, ch, 0, 0, out.width, out.height);
+  return out as unknown as Source;
+}
+
+/** Xóa phông thích ứng (phông cục bộ), giữ màu mực, bỏ nét lạc xa, cắt sát nét ký. Trả về PNG data URL. */
+export function extractSignature(stage: HTMLCanvasElement, _bg: [number, number, number], strength: number): string {
+  const ctx = stage.getContext('2d', { willReadFrequently: true })!;
+  const W = stage.width, H = stage.height;
+  const img = ctx.getImageData(0, 0, W, H);
+  const d = img.data;
+  const t0 = 0.03 + (100 - strength) * 0.0014;   // mạnh -> ngưỡng thấp -> giữ cả nét nhạt
+  const t1 = t0 + 0.22;
+  const { alpha, lum, bg } = inkMap(d, W, H, 16, t0, t1);
+  const box = largestCluster(alpha, W, H, 6, 0.25);
+  if (!box) return '';
+  const keep = 30; // giữ nét cách cụm chính không quá 30px
+  const bx0 = Math.max(0, box[0] - keep), by0 = Math.max(0, box[1] - keep), bx1 = Math.min(W, box[2] + keep), by1 = Math.min(H, box[3] + keep);
+  let minX = W, minY = H, maxX = -1, maxY = -1;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const p = y * W + x, i = p * 4;
+    let a = alpha[p];
+    if (x < bx0 || x >= bx1 || y < by0 || y >= by1) a = 0;
+    if (a > 0) {
+      const b = Math.max(bg[p], 40), f = 255 / b;
+      for (let q = 0; q < 3; q++) {
+        const flat = Math.min(255, d[i + q] * f);          // san phẳng ánh sáng
+        d[i + q] = Math.max(0, Math.min(255, 255 + (flat - 255) / a));  // tách khỏi nền trắng
+      }
+      if (a > 0.25) { if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    }
+    d[i + 3] = Math.round(a * 255);
+  }
+  void lum;
   if (maxX < 0) return '';
   ctx.putImageData(img, 0, 0);
   const pad = 10;
   minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
-  maxX = Math.min(stage.width - 1, maxX + pad); maxY = Math.min(stage.height - 1, maxY + pad);
+  maxX = Math.min(W - 1, maxX + pad); maxY = Math.min(H - 1, maxY + pad);
   const out = document.createElement('canvas');
   out.width = maxX - minX + 1; out.height = maxY - minY + 1;
   out.getContext('2d')!.drawImage(stage, minX, minY, out.width, out.height, 0, 0, out.width, out.height);
   let url = out.toDataURL('image/png');
-  // nén xuống dưới 300 KB bằng cách thu nhỏ dần
   let scale = 1;
   while (bytes(url) > MAX_BYTES && scale > 0.2) {
     scale *= 0.8;

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, PenLine, Trash2, Upload } from 'lucide-react';
 import { appDialog } from './AppDialog';
-import { STAGE_W, STAGE_H, loadImage, estimateBackground, renderStage, extractSignature, type Source, type View } from './signatureImage';
+import { STAGE_W, STAGE_H, loadImage, estimateBackground, renderStage, extractSignature, autoCropSignature, type Source, type View } from './signatureImage';
 
 const MAX_BYTES = 300 * 1024;
 const CANVAS_W = 600;
@@ -97,8 +97,9 @@ export default function MySignaturePanel({ idToken }: Props) {
     setNotice('');
     try {
       const img = await loadImage(file);
-      srcRef.current = img;
-      bgRef.current = estimateBackground(img);
+      const cropped = autoCropSignature(img);
+      srcRef.current = cropped;
+      bgRef.current = estimateBackground(cropped);
       setView({ zoom: 1, rotate: 0, x: 0, y: 0 });
       setHasSrc(true);
     } catch {
