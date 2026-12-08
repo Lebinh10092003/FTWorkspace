@@ -81,6 +81,9 @@ def can_view(record, request):
 
 
 def display_name(email):
+    sig = UserSignature.objects.filter(user__email__iexact=email).first()
+    if sig and sig.full_name:
+        return sig.full_name
     profile = UserProfile.objects.filter(email__iexact=email).first()
     return (profile.name if profile and profile.name else email)
 

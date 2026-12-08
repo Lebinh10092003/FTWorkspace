@@ -48,11 +48,12 @@ def decode_signature_png(value) -> bytes:
 
 def _payload(sig):
     if not sig:
-        return {"hasSignature": False, "image": "", "updatedAt": None}
+        return {"hasSignature": False, "image": "", "updatedAt": None, "fullName": ""}
     return {
         "hasSignature": True,
         "image": "data:image/png;base64," + base64.b64encode(bytes(sig.image_png)).decode("ascii"),
         "updatedAt": sig.updated_at.isoformat(),
+        "fullName": sig.full_name or "",
     }
 
 
@@ -72,5 +73,7 @@ def my_signature(request):
         data = decode_signature_png(request.data.get("image"))
     except SignatureError as exc:
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-    sig, _ = UserSignature.objects.update_or_create(user_id=profile.email, defaults={"image_png": data})
+    full_name = " ".join(str(request.data.get("fullName") or "").split())[:120]
+    sig, _ = UserSignature.objects.update_or_create(
+        user_id=profile.email, defaults={"image_png": data, "full_name": full_name})
     return Response(_payload(sig))

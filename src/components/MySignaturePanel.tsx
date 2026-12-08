@@ -12,7 +12,10 @@ type Props = { idToken: string | null };
 /** "Chữ ký của tôi": tải PNG hoặc vẽ tay, xem trước, lưu, xóa. */
 export default function MySignaturePanel({ idToken }: Props) {
   const [saved, setSaved] = useState('');
-  const [preview, setPreview] = useState('');
+  const [raw, setPreview] = useState('');
+  const [preview, setColored] = useState('');
+  const [color, setColor] = useState('#111827');
+  const [fullName, setFullName] = useState('');
   const [mode, setMode] = useState<'upload' | 'draw'>('draw');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -26,7 +29,7 @@ export default function MySignaturePanel({ idToken }: Props) {
     if (!idToken) return;
     fetch('/api/auth/my-signature', { headers })
       .then(r => r.json())
-      .then(d => setSaved(d.hasSignature ? d.image : ''))
+      .then(d => { setSaved(d.hasSignature ? d.image : ''); setFullName(d.fullName || ''); })
       .catch(() => setNotice('Không thể tải chữ ký.'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idToken]);
@@ -71,6 +74,26 @@ export default function MySignaturePanel({ idToken }: Props) {
     drawing.current = false;
     setPreview(canvasRef.current?.toDataURL('image/png') || '');
   };
+
+  useEffect(() => {
+    if (!raw) { setColored(''); return; }
+    let live = true;
+    const img = new Image();
+    img.onload = () => {
+      if (!live) return;
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const ctx = c.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(0, 0, c.width, c.height);
+      const rr = parseInt(color.slice(1, 3), 16), gg = parseInt(color.slice(3, 5), 16), bb = parseInt(color.slice(5, 7), 16);
+      for (let i = 0; i < d.data.length; i += 4) { d.data[i] = rr; d.data[i + 1] = gg; d.data[i + 2] = bb; }
+      ctx.putImageData(d, 0, 0);
+      setColored(c.toDataURL('image/png'));
+    };
+    img.src = raw;
+    return () => { live = false; };
+  }, [raw, color]);
 
   const dataUrlBytes = (url: string) => Math.floor(((url.split(',')[1] || '').length * 3) / 4);
 
@@ -133,7 +156,7 @@ export default function MySignaturePanel({ idToken }: Props) {
     setBusy(true);
     setNotice('');
     try {
-      const res = await fetch('/api/auth/my-signature', { method: 'PUT', headers, body: JSON.stringify({ image: preview }) });
+      const res = await fetch('/api/auth/my-signature', { method: 'PUT', headers, body: JSON.stringify({ image: preview, fullName: fullName.trim() }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Không thể lưu chữ ký.');
       setSaved(data.image || '');
@@ -236,7 +259,10 @@ export default function MySignaturePanel({ idToken }: Props) {
             </div>
           ) : (
             <div className="mt-2">
-              <input ref={fileRef} type="file" accept="image/*,.heic,.heif,.webp,.avif,.bmp" onChange={e => onFile(e.target.files?.[0])} className="text-[13px]" />
+              <input ref={fileRef} id="sig-file" type="file" accept="image/*,.heic,.heif,.webp,.avif,.bmp" onChange={e => onFile(e.target.files?.[0])} className="sr-only" />
+              <label htmlFor="sig-file" className="flex min-h-[56px] cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-sky-400 bg-sky-50 px-4 text-[14px] font-bold text-sky-700 hover:bg-sky-100">
+                <Upload className="h-5 w-5" /> {hasSrc ? 'Chọn ảnh khác' : 'Chọn ảnh chữ ký (chụp hoặc tải lên)'}
+              </label>
               {hasSrc && (
                 <div className="mt-2 space-y-2">
                   <canvas
@@ -274,6 +300,23 @@ export default function MySignaturePanel({ idToken }: Props) {
             </div>
           )}
 
+          <div className="mt-3">
+            <p className="text-[12px] font-bold uppercase text-[var(--ft-text-sub)]">Màu chữ ký</p>
+            <div className="mt-1 flex flex-wrap items-center gap-2">
+              {[['#111827', 'Đen'], ['#1d4ed8', 'Xanh dương'], ['#0f2f7a', 'Xanh đậm'], ['#b91c1c', 'Đỏ']].map(([c, n]) => (
+                <button key={c} type="button" aria-label={n} title={n} onClick={() => setColor(c)}
+                  className={`h-9 w-9 rounded-full border-2 cursor-pointer ${color === c ? 'border-sky-500 ring-2 ring-sky-200' : 'border-white shadow'}`} style={{ background: c }} />
+              ))}
+              <input type="color" aria-label="Chọn màu khác" value={color} onChange={e => setColor(e.target.value)} className="h-9 w-12 cursor-pointer rounded border border-[var(--ft-border)] bg-white" />
+            </div>
+            {mode === 'draw' && <p className="mt-1 text-[12px] text-slate-500">Màu áp dụng khi lưu; nét vẽ trên khung vẫn hiện màu đen.</p>}
+            {raw && <div className="mt-2 flex h-[80px] items-center justify-center rounded-xl border border-[var(--ft-border)] bg-white">
+              {preview && <img src={preview} alt="Xem trước màu" className="max-h-[70px] max-w-full object-contain" />}</div>}
+          </div>
+          <label className="mt-3 block text-[12px] font-bold uppercase text-[var(--ft-text-sub)]">Họ và tên đầy đủ (hiện khi ký)
+            <input type="text" value={fullName} maxLength={120} onChange={e => setFullName(e.target.value)} placeholder="Để trống = dùng tên tài khoản"
+              className="mt-1 w-full rounded-xl border border-[var(--ft-border)] bg-white px-3 min-h-[44px] text-[14px] font-normal normal-case text-[var(--ft-text-main)]" />
+          </label>
           <button
             type="button"
             onClick={save}
