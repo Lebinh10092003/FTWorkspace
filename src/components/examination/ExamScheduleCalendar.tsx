@@ -1,0 +1,215 @@
+import { useMemo, useState } from 'react';
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin } from 'lucide-react';
+import type { ExaminationSession } from './types';
+import { competitionIdentity } from './competitionIdentity';
+import { sessionDisplayName } from './ui';
+
+/* Lịch thi Khảo thí (chốt 08/12/2026): lịch tháng như Đào tạo số, mỗi ngày hiện các lịch thi.
+   Một lịch thi = một vòng có ngày thi, hoặc một đợt của vòng chia nhiều đợt (FIMO, FIEO).
+   Dải 12 tháng của năm học cho biết tháng nào có bao nhiêu lịch thi. Chỉ đọc cấu hình kỳ tổ chức. */
+
+export type ExamEvent = {
+  key: string;
+  date: string;
+  sessionId: string;
+  code: string;
+  session: string;
+  round: string;
+  batch: string;
+  time: string;
+  mode: string;
+  location: string;
+};
+
+const WEEKDAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+const WEEKDAY_NAMES = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+const pad = (value: number) => String(value).padStart(2, '0');
+const keyOf = (value: Date) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+const monthKey = (year: number, month: number) => `${year}-${pad(month + 1)}`;
+const asDate = (value: string) => new Date(`${value}T12:00:00`);
+const shortDate = (value: string) => `${value.slice(8, 10)}/${value.slice(5, 7)}`;
+
+/** Ngày ISO hoặc dd/mm/yyyy → YYYY-MM-DD; ngày không đủ (chỉ tháng/năm, "dự kiến") bỏ qua. */
+export function isoDate(value?: string) {
+  const text = String(value || '').trim();
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  const vn = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return vn ? `${vn[3]}-${pad(Number(vn[2]))}-${pad(Number(vn[1]))}` : '';
+}
+
+export function examEvents(sessions: ExaminationSession[]): ExamEvent[] {
+  const events: ExamEvent[] = [];
+  for (const session of sessions) {
+    const before = events.length;
+    const label = sessionDisplayName(session);
+    const add = (date: string, round: string, batch = '', extra: { time?: string; mode?: string; location?: string } = {}, id = '') => {
+      if (!date) return;
+      events.push({ key: `${session.id}:${id || round}:${date}`, date, sessionId: session.id, code: session.code, session: label, round, batch, time: extra.time || '', mode: extra.mode || '', location: extra.location || '' });
+    };
+    for (const round of session.rounds || []) {
+      const name = round.name || round.label || 'Vòng thi';
+      const slots = (round.slots || []).map(slot => ({ slot, date: isoDate(slot.date) })).filter(item => item.date).sort((a, b) => a.date.localeCompare(b.date));
+      if (slots.length) {
+        slots.forEach(({ slot, date }, index) => add(date, name, slots.length > 1 ? slot.label || `Đợt ${index + 1}` : '', slot, `${round.id}:${slot.id}`));
+      } else {
+        add(isoDate(round.date), name, '', {}, round.id);
+      }
+    }
+    // Kỳ cũ chưa cấu hình vòng: dùng ngày vòng quốc gia/quốc tế ghi ở thông tin kỳ.
+    if (events.length === before) {
+      add(isoDate(session.nationalDate), 'Vòng Quốc gia', '', {}, 'national');
+      add(isoDate(session.internationalDate), 'Vòng Quốc tế', '', {}, 'international');
+    }
+  }
+  return events.sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+}
+
+/** Năm học bắt đầu từ tháng 8: tháng 8/2026 – tháng 7/2027 là năm học 2026-2027. */
+const academicStart = (value: Date) => value.getMonth() >= 7 ? value.getFullYear() : value.getFullYear() - 1;
+
+function EventChip({ event, onOpen, compact = false }: { event: ExamEvent; onOpen: () => void; compact?: boolean }) {
+  const identity = competitionIdentity(event.code);
+  const title = [event.code, event.round, event.batch, event.time].filter(Boolean).join(' · ');
+  return <button type="button" onClick={onOpen} title={`${title}\n${event.session}`}
+    className="block w-full truncate rounded-md border-l-[3px] px-1.5 py-1 text-left text-[11px] font-semibold leading-4 transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+    style={{ borderLeftColor: identity.accent, background: identity.tint, color: identity.accent }}>
+    <b>{event.code}</b>{!compact && <span className="font-medium text-slate-700"> · {[event.batch || event.round].filter(Boolean).join('')}</span>}
+  </button>;
+}
+
+export default function ExamScheduleCalendar({ sessions, onOpenSession }: { sessions: ExaminationSession[]; onOpenSession: (sessionId: string) => void }) {
+  const events = useMemo(() => examEvents(sessions), [sessions]);
+  const [cursor, setCursor] = useState(() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); });
+  const [hidden, setHidden] = useState<string[]>([]);
+  const [picked, setPicked] = useState('');
+  const today = keyOf(new Date());
+
+  const codes = useMemo(() => [...new Set(events.map(item => item.code))].sort(), [events]);
+  const shown = events.filter(item => !hidden.includes(item.code));
+  const byDay = useMemo(() => {
+    const map = new Map<string, ExamEvent[]>();
+    shown.forEach(item => map.set(item.date, [...(map.get(item.date) || []), item]));
+    return map;
+  }, [shown]);
+
+  const startYear = academicStart(cursor);
+  const months = Array.from({ length: 12 }, (_, index) => new Date(startYear, 7 + index, 1));
+  const countIn = (value: Date) => shown.filter(item => item.date.startsWith(monthKey(value.getFullYear(), value.getMonth()))).length;
+  const yearTotal = months.reduce((sum, value) => sum + countIn(value), 0);
+
+  const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+  const gridStart = new Date(first); gridStart.setDate(1 - ((first.getDay() + 6) % 7));
+  const cells = Array.from({ length: 42 }, (_, index) => { const value = new Date(gridStart); value.setDate(gridStart.getDate() + index); return value; });
+  const weeks = cells.slice(35).every(value => value.getMonth() !== cursor.getMonth()) ? cells.slice(0, 35) : cells;
+  const monthEvents = shown.filter(item => item.date.startsWith(monthKey(cursor.getFullYear(), cursor.getMonth())));
+  const monthDays = [...new Set(monthEvents.map(item => item.date))];
+  const agenda = picked ? monthEvents.filter(item => item.date === picked) : monthEvents;
+
+  const go = (value: Date) => { setCursor(new Date(value.getFullYear(), value.getMonth(), 1)); setPicked(''); };
+  const step = (amount: number) => go(new Date(cursor.getFullYear(), cursor.getMonth() + amount, 1));
+  const toggleCode = (code: string) => setHidden(current => current.includes(code) ? current.filter(item => item !== code) : [...current, code]);
+
+  return <div className="space-y-5">
+    <section className="ft-surface p-4 sm:p-5" aria-label="Số lịch thi theo tháng">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Năm học {startYear}-{startYear + 1}</h2>
+          <p className="text-sm text-slate-500">{yearTotal} lịch thi{hidden.length ? ' (đang lọc)' : ''}</p>
+        </div>
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={() => go(new Date(startYear - 1, cursor.getMonth(), 1))} className="grid h-10 w-10 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" aria-label="Năm học trước"><ChevronLeft className="h-4 w-4" /></button>
+          <button type="button" onClick={() => go(new Date(startYear + 1, cursor.getMonth(), 1))} className="grid h-10 w-10 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" aria-label="Năm học sau"><ChevronRight className="h-4 w-4" /></button>
+        </div>
+      </div>
+      <div className="mt-4 grid grid-cols-4 gap-2 sm:grid-cols-6 xl:grid-cols-12">
+        {months.map(value => {
+          const count = countIn(value);
+          const active = value.getFullYear() === cursor.getFullYear() && value.getMonth() === cursor.getMonth();
+          const codesIn = [...new Set(shown.filter(item => item.date.startsWith(monthKey(value.getFullYear(), value.getMonth()))).map(item => item.code))];
+          return <button key={value.toISOString()} type="button" aria-pressed={active} onClick={() => go(value)}
+            className={`min-h-[72px] rounded-xl border p-2.5 text-left transition ${active ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-100' : 'border-slate-200 bg-white hover:border-sky-300'}`}>
+            <span className="block whitespace-nowrap text-xs font-semibold text-slate-500"><span className="sm:hidden">T{value.getMonth() + 1}</span><span className="hidden sm:inline">Tháng {value.getMonth() + 1}{value.getMonth() === 0 || value.getMonth() === 7 ? `/${value.getFullYear()}` : ''}</span></span>
+            <span className={`mt-0.5 block text-xl font-bold leading-6 ${count ? 'text-slate-900' : 'text-slate-300'}`}>{count}</span>
+            <span className="mt-1 flex flex-wrap gap-1">{codesIn.slice(0, 4).map(code => <span key={code} aria-hidden="true" title={code} className="h-1.5 w-3 rounded-full" style={{ background: competitionIdentity(code).accent }} />)}</span>
+          </button>;
+        })}
+      </div>
+      {codes.length > 1 && <div className="mt-4 flex flex-wrap items-center gap-2" role="group" aria-label="Lọc theo cuộc thi">
+        <span className="text-xs font-semibold text-slate-500">Cuộc thi:</span>
+        {codes.map(code => { const identity = competitionIdentity(code); const on = !hidden.includes(code); return <button key={code} type="button" aria-pressed={on} onClick={() => toggleCode(code)}
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition"
+          style={on ? { borderColor: identity.accent, background: identity.tint, color: identity.accent } : { borderColor: '#e2e8f0', background: '#fff', color: '#94a3b8' }}>
+          <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: on ? identity.accent : '#cbd5e1' }} />{code}</button>; })}
+        {hidden.length > 0 && <button type="button" onClick={() => setHidden([])} className="min-h-9 px-2 text-xs font-bold text-sky-700 underline">Hiện tất cả</button>}
+      </div>}
+    </section>
+
+    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <section className="ft-surface overflow-hidden" aria-label={`Lịch thi tháng ${cursor.getMonth() + 1}/${cursor.getFullYear()}`}>
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-3 sm:px-5">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-5 w-5 text-sky-700" aria-hidden="true" />
+            <h2 className="whitespace-nowrap text-lg font-bold text-slate-900">Tháng {cursor.getMonth() + 1}/{cursor.getFullYear()}</h2>
+            <span className="whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-600">{monthEvents.length} lịch thi · {monthDays.length} ngày</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => step(-1)} className="grid h-10 w-10 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" aria-label="Tháng trước"><ChevronLeft className="h-4 w-4" /></button>
+            <button type="button" onClick={() => go(new Date())} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50">Hôm nay</button>
+            <button type="button" onClick={() => step(1)} className="grid h-10 w-10 place-items-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50" aria-label="Tháng sau"><ChevronRight className="h-4 w-4" /></button>
+          </div>
+        </header>
+        {/* Lưới tháng cho màn hình vừa trở lên; điện thoại xem danh sách bên dưới. */}
+        <div className="hidden md:block">
+          <div className="grid grid-cols-7 border-b border-slate-100 bg-slate-50 text-center text-xs font-bold text-slate-500">{WEEKDAYS.map(day => <span key={day} className="py-2">{day}</span>)}</div>
+          <div className="grid grid-cols-7">
+            {weeks.map(value => {
+              const key = keyOf(value);
+              const inMonth = value.getMonth() === cursor.getMonth();
+              const list = byDay.get(key) || [];
+              const selected = picked === key;
+              return <div key={key} className={`min-h-[108px] border-b border-r border-slate-100 p-1.5 ${inMonth ? 'bg-white' : 'bg-slate-50/70'} ${selected ? 'ring-2 ring-inset ring-sky-400' : ''}`}>
+                <button type="button" onClick={() => setPicked(selected ? '' : key)} disabled={!list.length}
+                  className={`mb-1 grid h-7 min-w-7 place-items-center rounded-full px-1.5 text-xs font-bold ${key === today ? 'bg-sky-600 text-white' : inMonth ? 'text-slate-700' : 'text-slate-300'} ${list.length ? 'hover:bg-sky-100' : 'cursor-default'}`}
+                  aria-label={list.length ? `Xem ${list.length} lịch thi ngày ${shortDate(key)}` : undefined}>{value.getDate()}</button>
+                <div className="space-y-1">
+                  {list.slice(0, 3).map(item => <EventChip key={item.key} event={item} onOpen={() => onOpenSession(item.sessionId)} />)}
+                  {list.length > 3 && <button type="button" onClick={() => setPicked(key)} className="w-full rounded px-1.5 text-left text-[11px] font-bold text-sky-700 hover:bg-sky-50">+{list.length - 3} lịch khác</button>}
+                </div>
+              </div>;
+            })}
+          </div>
+        </div>
+        {!monthEvents.length && <p className="px-5 py-10 text-center text-sm text-slate-500 md:hidden">Tháng này chưa có lịch thi.</p>}
+      </section>
+
+      <section className="ft-surface self-start overflow-hidden" aria-label="Danh sách lịch thi">
+        <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+          <h3 className="font-bold text-slate-900">{picked ? `Ngày ${shortDate(picked)}` : `Các lịch thi tháng ${cursor.getMonth() + 1}`}</h3>
+          {picked && <button type="button" onClick={() => setPicked('')} className="min-h-9 px-1 text-xs font-bold text-sky-700 underline">Cả tháng</button>}
+        </header>
+        {agenda.length ? <ol className="divide-y divide-slate-100">
+          {agenda.map((item, index) => {
+            const identity = competitionIdentity(item.code);
+            const showDay = index === 0 || agenda[index - 1].date !== item.date;
+            const day = asDate(item.date);
+            return <li key={item.key}>
+              {showDay && <p className={`px-4 pt-3 text-xs font-bold uppercase tracking-wide ${item.date === today ? 'text-sky-700' : 'text-slate-500'}`}>{WEEKDAY_NAMES[day.getDay()]}, {shortDate(item.date)}{item.date < today ? ' · đã thi' : item.date === today ? ' · hôm nay' : ''}</p>}
+              <button type="button" onClick={() => onOpenSession(item.sessionId)} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-slate-50">
+                <span aria-hidden="true" className="mt-1 h-9 w-1 shrink-0 rounded-full" style={{ background: identity.accent }} />
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold" style={{ color: identity.accent }}>{item.code} · {item.round}{item.batch ? ` · ${item.batch}` : ''}</span>
+                  <span className="block truncate text-xs text-slate-500">{item.session}</span>
+                  {(item.time || item.mode || item.location) && <span className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-slate-600">
+                    {item.time && <span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" aria-hidden="true" />{item.time}</span>}
+                    {(item.mode || item.location) && <span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" aria-hidden="true" />{[item.mode, item.location].filter(Boolean).join(' · ')}</span>}
+                  </span>}
+                </span>
+              </button>
+            </li>;
+          })}
+        </ol> : <p className="px-4 py-8 text-center text-sm text-slate-500">Không có lịch thi{picked ? ' ngày này' : ' trong tháng này'}.</p>}
+      </section>
+    </div>
+  </div>;
+}

@@ -64,6 +64,10 @@ Commit `6985864` từng chuyển sang "duyệt tay + banner + quét mỗi phút"
 - Mã cuộc thi khớp nhiều kỳ (vd FIEO cũ không năm học và FIEO 2026-2027) là lỗi chung của danh sách, không bỏ dòng; năm học mặc định là năm học hiện tại.
 - **Sheet đăng ký Form 2026–2027 đọc và ghi theo tiêu đề cột** (`FORM_COLUMNS` trong `form_registration.py` và `Code.gs`), không theo vị trí: kế toán có thể chèn cột như "Hóa đơn" vào giữa tab.
 
+## Menu Khảo thí
+- **Không có mục Đề thi** (ngân hàng đề, ma trận đề, cấu hình AI) trong Khảo thí: đề thi có web riêng (chốt 08/12/2026). Đừng thêm lại các trang này; API `/api/examination/papers` vẫn giữ cho Office.
+- **Lịch thi** (`ExamScheduleCalendar.tsx`, `/examination/schedule`): lịch tháng chỉ đọc cấu hình kỳ tổ chức. Một lịch thi = một vòng có ngày thi, hoặc một đợt của vòng chia nhiều đợt; dải 12 tháng của năm học (tháng 8 – tháng 7) đếm số lịch thi mỗi tháng.
+
 ## Dữ liệu thí sinh trong từng kỳ
 - **Mỗi kỳ chỉ chứa kết quả của chính kỳ đó.** Thêm thí sinh có sẵn (từ kho, Excel, Sheet) vào kỳ mới **không bao giờ** chép kết quả vòng thi của kỳ khác. Mọi đường ghi kết quả đi qua `history_for_session` (bỏ dòng có `sessionId` khác hoặc mã vòng không có trong kỳ).
 - **"Điều kiện tham gia" không có giá trị mặc định.** Vòng đầu nhận mọi thí sinh đã đăng ký trừ người bị đánh dấu "Không đủ điều kiện" (`eligible_for_round_q`); vòng sau chỉ nhận người được đánh dấu "Đủ điều kiện" sau khi có kết quả vòng trước. Không tự ghi "Đủ điều kiện" ra Sheet.

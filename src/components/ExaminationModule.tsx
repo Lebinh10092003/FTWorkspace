@@ -8,10 +8,9 @@ import ClassDetail from "./examination/ClassDetail";
 import TrainingClasses, { initialTrainingCourses, type TrainingCourse, type TrainingTeacher } from "./examination/TrainingClasses";
 import Partners, { demoPartners, type Partner } from "./examination/Partners";
 const CandidateLookupAdmin = React.lazy(() => import("./examination/CandidateLookupAdmin"));
+const ExamScheduleCalendar = React.lazy(() => import("./examination/ExamScheduleCalendar"));
 import ImportData from "./examination/ImportData";
 import SessionSheetSources from "./examination/SessionSheetSources";
-import { AiConfig, PaperCreate, PaperEditor, PaperLibrary } from "./examination/ExamPapers";
-import { BlueprintEditor, BlueprintLibrary } from "./examination/ExamBlueprints";
 import LogNotes, { appendLogNote as saveLogNote, formatChangeLog } from "./examination/LogNotes";
 import DetailEditDialogs from "./examination/DetailEditDialogs";
 import SchoolEntryPicker, { emptySchoolEntry, type SchoolEntry } from "./examination/SchoolEntryPicker";
@@ -176,7 +175,6 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     [sessionTab, setSessionTab] = useState<"info" | "students" | "classes" | number>("info"),
     [compOpen, setCompOpen] = useState(false),
     [classOpen, setClassOpen] = useState(false),
-    [paperOpen, setPaperOpen] = useState(() => ["papers", "paper-create", "paper-detail", "blueprints", "blueprint-detail", "ai-config"].includes(page)),
     [classDetail, setClassDetail] = useState({
       name: "",
       teacher: "",
@@ -433,7 +431,6 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
       setRoutePath(path);
     }
     setPage(next);
-    if (["papers", "paper-create", "paper-detail", "blueprints", "blueprint-detail"].includes(next)) setPaperOpen(true);
     if (owner !== nextOwner) setQuery("");
     setEditing(false);
   };
@@ -2176,13 +2173,6 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
   );
   const currentRoute = examinationRouteFromPath(routePath);
   const partnersPage = <Partners partners={partners} onPartnersChange={persistPartners} actor={userName} idToken={idToken} canManage={canManage} canDelete={canEdit} selectedPartnerId={page === "partners" ? currentRoute.id : undefined} onSelectPartner={(partnerId) => go("partners", partnerId)} onBackToList={() => go("partners")} />;
-  const paperProps = {
-    idToken,
-    userRole,
-    competitions,
-    sessions,
-    onNavigate: (next: any, id?: string) => go(next, id),
-  };
   const content: Record<Page, React.ReactNode> = {
     overview,
     competitions: competitionList,
@@ -2196,12 +2186,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     partners: partnersPage,
     lookup: !isGuest && <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở cài đặt tra cứu…</p>}><CandidateLookupAdmin idToken={idToken || ""} /></React.Suspense>,
     import: importPage,
-    papers: <PaperLibrary {...paperProps} />,
-    blueprints: <BlueprintLibrary {...paperProps} />,
-    "blueprint-detail": <BlueprintEditor {...paperProps} blueprintId={currentRoute.id || ""} />,
-    "paper-create": <PaperCreate {...paperProps} />,
-    "paper-detail": <PaperEditor {...paperProps} paperId={currentRoute.id || ""} />,
-    "ai-config": <AiConfig {...paperProps} />,
+    schedule: <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở lịch thi…</p>}><ExamScheduleCalendar sessions={sessions} onOpenSession={(id) => { const item = sessions.find((value) => value.id === id); if (item) select(item); }} /></React.Suspense>,
     "competition-detail": competitionDetail,
     "session-detail": sessionDetail,
     "candidate-detail": candidateDetail,
@@ -2224,14 +2209,11 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
   const detailTitle = page === 'session-detail' ? `${selected?.code || ''} · ${selected ? sessionDisplayName(selected) : 'Chi tiết kỳ tổ chức'}`
     : page === 'competition-detail' ? (missingCompetitionId ? 'Không tìm thấy cuộc thi' : selectedCompetition?.name || 'Chi tiết cuộc thi')
     : page === 'candidate-detail' ? student.name || student.code || 'Hồ sơ thí sinh'
-    : page === 'teacher-detail' ? selectedTeacher.name || 'Thông tin giáo viên'
-    : page === 'paper-create' ? 'Tạo đề mới'
-    : page === 'paper-detail' ? 'Chi tiết đề thi'
-    : page === 'blueprint-detail' ? 'Chi tiết ma trận đề' : undefined;
+    : page === 'teacher-detail' ? selectedTeacher.name || 'Thông tin giáo viên' : undefined;
   return (
     <div className="ft-module-shell flex min-h-screen flex-col font-sans text-[#121c2a]">
       <ModuleShellHeader
-        eyebrow={page === "competition-detail" ? "Chi tiết cuộc thi" : page === "session-detail" ? "Chi tiết kỳ tổ chức" : page === "candidate-detail" ? "Hồ sơ thí sinh" : page === "paper-detail" ? "Chi tiết đề thi" : page === "blueprint-detail" ? "Chi tiết ma trận đề" : page === "blueprints" ? "Ma trận đề" : page === "paper-create" ? "Tạo đề mới" : page === "papers" ? "Đề thi" : page === "ai-config" ? "Cấu hình AI" : nav.find((x) => x.id === page)?.label || "Tổng quan"}
+        eyebrow={page === "competition-detail" ? "Chi tiết cuộc thi" : page === "session-detail" ? "Chi tiết kỳ tổ chức" : page === "candidate-detail" ? "Hồ sơ thí sinh" : nav.find((x) => x.id === page)?.label || "Tổng quan"}
         title="Khảo thí"
         items={examinationNavItems}
         activeId={examinationNavActiveId}

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, Download, Search } from 'lucide-react';
 import { competitionIdentity } from './competitionIdentity';
-import { deadlineText, feeLabel, pitchFor } from './registrationOffers';
+import { daysLeft, deadlineText, feeLabel, pitchFor } from './registrationOffers';
 import type { CompetitionOption } from './registrationConfig';
 
 /* Trang công khai /khaothi/thongtinthisinh (chốt 08/12/2026).
@@ -152,35 +152,46 @@ async function exportSchool(school: string, mode: Mode, students: SchoolStudent[
 }
 
 const registerLink = (code: string) => `/dang-ky-du-thi?cuoc-thi=${encodeURIComponent(code)}`;
+// Mỗi cột banner chỉ giữ vài cuộc thi hạn gần nhất để cột không dài hơn phần tra cứu.
+const RAIL_SIZE = 3;
 
-function PromoCard({ item, compact = false }: { item: CompetitionOption; compact?: boolean }) {
+/** Hạn còn dưới 2 tuần mới tô đỏ; hạn xa để màu thường cho đỡ rối mắt. */
+function Deadline({ deadline }: { deadline?: string }) {
+  const text = deadlineText(deadline);
+  if (!text) return null;
+  const days = daysLeft(deadline);
+  return <p className={`text-xs font-bold ${days !== null && days <= 14 ? 'text-rose-700' : ''}`} style={days !== null && days <= 14 ? undefined : { color: MUTED }}>{text}</p>;
+}
+
+function PromoCard({ item, showPitch = false, className = '' }: { item: CompetitionOption; showPitch?: boolean; className?: string }) {
   const identity = competitionIdentity(item.code, item.name);
-  const deadline = deadlineText(item.deadline);
-  return <a href={registerLink(item.code)} className="group block overflow-hidden rounded-xl border bg-white transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
-    style={{ borderColor: `${identity.accent}40` }}>
-    <div className="flex items-center gap-3 px-4 pb-3 pt-4" style={{ background: identity.tint }}>
-      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white p-1.5 ring-1 ring-black/5">
+  return <a href={registerLink(item.code)} className={`group flex flex-col rounded-xl border border-[#d7e3f5] border-t-[3px] bg-white p-4 transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${className}`}
+    style={{ borderTopColor: identity.accent }}>
+    <span className="flex items-center gap-3">
+      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-white p-1 ring-1 ring-[#e1e9f5]">
         <img src={identity.logo || '/competition-logos/sco.png'} alt="" width={36} height={36} className="max-h-full w-full object-contain" />
       </span>
       <span className="min-w-0">
-        <b className="block text-base leading-tight" style={{ color: identity.accent }}>{item.displayCode || item.code}</b>
-        <span className="block text-xs font-semibold leading-4" style={{ color: NAVY }}>{identity.name}</span>
+        <b className="block text-[15px] leading-tight" style={{ color: identity.accent }}>{item.displayCode || item.code}</b>
+        <span className="line-clamp-2 block text-xs font-semibold leading-4" style={{ color: NAVY }}>{identity.name}</span>
       </span>
-    </div>
-    <div className="space-y-2 px-4 py-3">
-      {!compact && pitchFor(item.code) && <p className="line-clamp-3 text-xs leading-5" style={{ color: MUTED }}>{pitchFor(item.code)}</p>}
-      <p className="text-xs font-semibold" style={{ color: NAVY }}>{[item.entryRound, feeLabel(item.fee)].filter(Boolean).join(' · ')}</p>
-      {deadline && <p className="text-xs font-bold text-rose-700">{deadline}</p>}
-      <span className="inline-flex min-h-9 items-center gap-1.5 text-sm font-bold" style={{ color: identity.accent }}>Đăng ký ngay<ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5" aria-hidden="true" /></span>
-    </div>
+    </span>
+    {showPitch && pitchFor(item.code) && <span className="mt-3 line-clamp-2 block text-xs leading-5" style={{ color: MUTED }}>{pitchFor(item.code)}</span>}
+    <span className="mt-3 block space-y-1">
+      <span className="block text-xs font-semibold" style={{ color: NAVY }}>{[item.entryRound, feeLabel(item.fee)].filter(Boolean).join(' · ')}</span>
+      <Deadline deadline={item.deadline} />
+    </span>
+    <span className="mt-auto inline-flex min-h-9 items-center gap-1.5 pt-2 text-sm font-bold" style={{ color: identity.accent }}>Đăng ký ngay<ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" /></span>
   </a>;
 }
 
-function PromoRail({ items, title }: { items: CompetitionOption[]; title: string }) {
+function PromoRail({ items, title, more = 0 }: { items: CompetitionOption[]; title: string; more?: number }) {
   if (!items.length) return null;
   return <aside aria-label={title} className="sticky top-6 hidden space-y-3 self-start xl:block">
     <p className="px-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>{title}</p>
     {items.map(item => <PromoCard key={item.code} item={item} />)}
+    {more > 0 && <a href="/dang-ky-du-thi" className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#b9cfee] text-sm font-bold hover:bg-white" style={{ color: BLUE }}>
+      Xem thêm {more} cuộc thi<ArrowRight className="h-4 w-4" aria-hidden="true" /></a>}
   </aside>;
 }
 
@@ -239,7 +250,11 @@ export default function CandidateLookupPublic() {
   const schoolShown = (school?.students || []).filter(item => !schoolFilter || item.competitionCode === schoolFilter);
   // Bảng và file Excel chỉ giữ các cột có dữ liệu (cột bị tắt trong cài đặt không hiện).
   const columns = visibleColumns(shownMode, schoolShown);
-  const half = Math.ceil(promos.length / 2);
+  // Hạn gần trước; cuộc thi chưa có hạn xếp cuối.
+  const byDeadline = useMemo(() => [...promos].sort((a, b) => (daysLeft(a.deadline) ?? 9999) - (daysLeft(b.deadline) ?? 9999)), [promos]);
+  const leftRail = byDeadline.slice(0, RAIL_SIZE);
+  const rightRail = byDeadline.slice(RAIL_SIZE, RAIL_SIZE * 2);
+  const moreCount = Math.max(0, byDeadline.length - RAIL_SIZE * 2);
   const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : undefined)}>
     <select required value={fields.sessionId} onChange={pickCompetition} className={input}>
       <option value="">--</option>
@@ -247,21 +262,21 @@ export default function CandidateLookupPublic() {
     </select>
   </Field>;
 
-  return <div className="min-h-dvh bg-[#f4f7fd]" style={{ color: NAVY }}>
+  return <div className="flex min-h-dvh flex-col bg-[#f4f7fd]" style={{ color: NAVY }}>
     <header className="border-b border-[#d7e3f5] bg-white">
-      <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-        <a href="/cuoc-thi" className="flex items-center gap-3"><img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-9 w-auto" /></a>
+      <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6 sm:py-3">
+        <a href="/cuoc-thi" className="flex shrink-0 items-center gap-3"><img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-8 w-auto sm:h-9" /></a>
         <nav aria-label="Đối tượng tra cứu" className="flex rounded-xl bg-[#edf5ff] p-1">
           {([['student', 'Học sinh / Phụ huynh'], ['school', 'Nhà trường']] as const).map(([value, label]) =>
             <button key={value} type="button" aria-pressed={portal === value} onClick={() => { setPortal(value); reset(); }}
-              className={`min-h-11 rounded-lg px-4 text-sm font-bold transition ${portal === value ? 'bg-white shadow-sm' : 'hover:bg-white/60'}`}
+              className={`min-h-11 whitespace-nowrap rounded-lg px-2.5 text-[13px] font-bold transition sm:px-4 sm:text-sm ${portal === value ? 'bg-white shadow-sm' : 'hover:bg-white/60'}`}
               style={{ color: portal === value ? BLUE : MUTED }}>{label}</button>)}
         </nav>
       </div>
     </header>
 
-    <div className={`mx-auto grid max-w-[1400px] gap-6 px-4 py-8 sm:px-6 sm:py-10 ${promos.length ? 'xl:grid-cols-[220px_minmax(0,1fr)_220px]' : ''}`}>
-      <PromoRail items={promos.slice(0, half)} title="Cuộc thi đang mở đăng ký" />
+    <div className={`mx-auto grid w-full max-w-[1400px] flex-1 content-start gap-6 px-4 py-6 sm:px-6 sm:py-10 ${promos.length ? 'xl:grid-cols-[220px_minmax(0,1fr)_220px]' : ''}`}>
+      <PromoRail items={leftRail} title="Sắp hết hạn đăng ký" />
       <main className="mx-auto w-full max-w-4xl min-w-0">
         <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
           <div className="border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-6 sm:px-8">
@@ -273,7 +288,7 @@ export default function CandidateLookupPublic() {
             <div className="grid grid-cols-2 gap-2 sm:max-w-md">
               {(['info', 'score'] as Mode[]).map(value => <button key={value} type="button" aria-pressed={mode === value} disabled={!modeOpen(value)}
                 title={modeOpen(value) ? undefined : 'Cuộc thi đã chọn chưa mở mục này'} onClick={() => { setMode(value); reset(); }}
-                className={`min-h-12 rounded-xl border px-3 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
+                className={`min-h-12 rounded-xl border px-2 text-[13px] font-bold leading-tight transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:text-sm ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
                 style={mode === value ? undefined : { color: BLUE }}>{MODE_LABEL[value]}</button>)}
             </div>
             {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
@@ -284,8 +299,8 @@ export default function CandidateLookupPublic() {
               <Field label="Ngày sinh"><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
               {mode === 'score' && <Field label="Số báo danh" required hint="Số báo danh trong thư hướng dẫn dự thi."><input required value={fields.sbd} onChange={set('sbd')} className={input} /></Field>}
             </div> : <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Mã khóa của trường" required hint="Mã do Ban Tổ chức cấp cho nhà trường, dạng XXXX-XXXX-XXXX."><input required autoComplete="off" spellCheck={false} value={fields.key} onChange={set('key')} className={`${input} uppercase tracking-widest`} /></Field>
-              {competitionField}
+              <div className="sm:col-span-2">{competitionField}</div>
+              <Field label="Mã khóa của trường" required hint="Mã do Ban Tổ chức cấp cho nhà trường, dạng XXXX-XXXX-XXXX."><input required autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX" value={fields.key} onChange={set('key')} className={`${input} uppercase tracking-widest`} /></Field>
             </div>}
             <p className="text-xs" style={{ color: MUTED }}><span className="font-bold text-rose-600">*</span> Thông tin bắt buộc</p>
             {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
@@ -320,17 +335,23 @@ export default function CandidateLookupPublic() {
           </section>}
         </div>
 
+        {/* Màn hình nhỏ: một dải thẻ vuốt ngang thay cho hai cột banner, không kéo dài trang. */}
         {promos.length > 0 && <section aria-label="Cuộc thi đang mở đăng ký" className="mt-8 xl:hidden">
-          <p className="mb-3 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>Cuộc thi đang mở đăng ký</p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{promos.map(item => <PromoCard key={item.code} item={item} compact />)}</div>
+          <div className="mb-3 flex items-baseline justify-between gap-3">
+            <p className="text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>Cuộc thi đang mở đăng ký</p>
+            <a href="/dang-ky-du-thi" className="text-sm font-bold" style={{ color: BLUE }}>Xem tất cả</a>
+          </div>
+          <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6">
+            {byDeadline.map(item => <PromoCard key={item.code} item={item} className="w-60 shrink-0 snap-start" />)}
+          </div>
         </section>}
-
-        <footer className="mt-10 text-center text-xs leading-6" style={{ color: MUTED }}>
-          <b style={{ color: NAVY }}>CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</b><br />
-          Hotline: 0969 627 162 · Email: <a href="mailto:khaothi@fermat.vn" style={{ color: BLUE }}>khaothi@fermat.vn</a> · Zalo OA: <a href="https://zalo.me/fermattech" style={{ color: BLUE }}>zalo.me/fermattech</a>
-        </footer>
       </main>
-      <PromoRail items={promos.slice(half)} title="Đăng ký ngay" />
+      <PromoRail items={rightRail} title="Đang mở đăng ký" more={moreCount} />
     </div>
+
+    <footer className="border-t border-[#d7e3f5] bg-white px-4 py-6 text-center text-xs leading-6" style={{ color: MUTED }}>
+      <b style={{ color: NAVY }}>CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</b><br />
+      Hotline: <a href="tel:0969627162" style={{ color: BLUE }}>0969 627 162</a> · Email: <a href="mailto:khaothi@fermat.vn" style={{ color: BLUE }}>khaothi@fermat.vn</a> · Zalo OA: <a href="https://zalo.me/fermattech" style={{ color: BLUE }}>zalo.me/fermattech</a>
+    </footer>
   </div>;
 }

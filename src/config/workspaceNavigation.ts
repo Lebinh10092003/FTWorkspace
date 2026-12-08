@@ -2,7 +2,6 @@ import type React from 'react';
 import {
   BadgeDollarSign,
   BookOpen,
-  Bot,
   Box,
   CalendarCheck,
   CalendarDays,
@@ -18,7 +17,6 @@ import {
   FileText, GraduationCap,
   Handshake,
   KeyRound,
-  Layers3,
   LayoutDashboard,
   LayoutGrid,
   Link2,
@@ -227,6 +225,7 @@ export const EXAMINATION_NAV: ModuleNavItem[] = [
     ],
   },
   { id: 'candidates', label: 'Thí sinh', icon: Users },
+  { id: 'schedule', label: 'Lịch thi', icon: CalendarRange },
   { id: 'invigilation', label: 'Coi thi', icon: CalendarCheck },
   { id: 'registration-forms', label: 'Form đăng ký', icon: FileSignature, requires: 'member' },
   { id: 'unmatched-transfers', label: 'Khoản thu cần tra soát', icon: ReceiptText, requires: 'member' },
@@ -241,16 +240,6 @@ export const EXAMINATION_NAV: ModuleNavItem[] = [
       { id: 'teachers', label: 'Thông tin giáo viên', icon: Users },
     ],
   },
-  {
-    id: 'paper-group',
-    label: 'Đề thi',
-    icon: FileText,
-    children: [
-      { id: 'papers', label: 'Ngân hàng đề thi', icon: FileText },
-      { id: 'blueprints', label: 'Ma trận đề', icon: Layers3 },
-      { id: 'ai-config', label: 'Cấu hình AI', icon: Bot, requires: 'edit' },
-    ],
-  },
   { id: 'import', label: 'Nhập dữ liệu', icon: UploadCloud, requires: 'member' },
 ];
 
@@ -261,9 +250,6 @@ export const EXAMINATION_PAGE_TO_NAV: Record<string, string> = {
   'candidate-detail': 'candidates',
   'class-detail': 'classes',
   'teacher-detail': 'teachers',
-  'paper-detail': 'papers',
-  'paper-create': 'papers',
-  'blueprint-detail': 'blueprints',
 };
 
 /** Horizontal menu of "Truyền thông". Ids match the social dashboard tabs. */
