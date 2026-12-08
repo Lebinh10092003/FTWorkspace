@@ -60,6 +60,7 @@ const CompetitionLandingPublic = lazyWithRecovery(() => import('./components/exa
 const CompetitionHub = lazyWithRecovery(() => import('./components/examination/CompetitionHub'));
 const GuestInvigilation = lazyWithRecovery(() => import('./components/examination/GuestInvigilation'));
 const PublicExamRegistration = lazyWithRecovery(() => import('./components/examination/PublicExamRegistration'));
+const CandidateLookupPublic = lazyWithRecovery(() => import('./components/examination/CandidateLookupPublic'));
 const ChatbotAssistant = lazyWithRecovery(() => import('./components/chatbot/ChatbotAssistant'));
 const ItemBag = lazyWithRecovery(() => import('./components/fun/ItemBag'));
 // Hồ sơ cá nhân chỉ tải khi người dùng mở, không nằm trong gói tải ban đầu.
@@ -67,7 +68,7 @@ const AccountProfileModal = lazyWithRecovery(() => import('./components/AccountP
 const OfficeWorkspace = lazyWithRecovery(() => import('./components/office/OfficeWorkspace'));
 import { useOfficeHeartbeat } from './components/office/useOfficeHeartbeat';
 
-type ViewMode = 'administration' | 'workspace' | 'office' | 'work-schedule' | 'social-dashboard' | 'communication-tools' | 'email-builder' | 'signature-builder' | 'examination' | 'examination-invigilation' | 'digital-training' | 'finance-report' | 'training-assessments' | 'training-assessment-public' | 'qr-generator' | 'short-link' | 'funding-proposal' | 'document-number' | 'weekly-report' | 'news-posts' | 'gmail-assistant' | 'competition-landing' | 'competition-landing-public' | 'competition-hub' | 'guest-invigilation' | 'public-exam-registration' | 'attendance' | 'account-management' | 'resources';
+type ViewMode = 'administration' | 'workspace' | 'office' | 'work-schedule' | 'social-dashboard' | 'communication-tools' | 'email-builder' | 'signature-builder' | 'examination' | 'examination-invigilation' | 'digital-training' | 'finance-report' | 'training-assessments' | 'training-assessment-public' | 'qr-generator' | 'short-link' | 'funding-proposal' | 'document-number' | 'weekly-report' | 'news-posts' | 'gmail-assistant' | 'competition-landing' | 'competition-landing-public' | 'competition-hub' | 'guest-invigilation' | 'public-exam-registration' | 'candidate-lookup-public' | 'attendance' | 'account-management' | 'resources';
 
 const SOCIAL_TABS = ['dashboard', 'media', 'posts', 'publishing', 'sync', 'config'] as const;
 type SocialTab = typeof SOCIAL_TABS[number];
@@ -178,6 +179,7 @@ function getInitialViewMode(): ViewMode {
   if (path === '/office' || path === '/office/' || path.startsWith('/office')) return 'office';
   if (path.startsWith('/examination/invigilation')) return 'examination-invigilation';
   if (path === '/dang-ky-du-thi' || path === '/dang-ky-du-thi/') return 'public-exam-registration';
+  if (path === '/khaothi/thongtinthisinh' || path === '/khaothi/thongtinthisinh/') return 'candidate-lookup-public';
   if (path === '/registration-forms' || path === '/registration-forms/') return 'examination';
   if (path.startsWith('/coi-thi/')) return 'guest-invigilation';
   if (path === '/cuoc-thi' || path === '/cuoc-thi/') return 'competition-hub';
@@ -369,7 +371,7 @@ export default function App() {
         setUser(GUEST_USER);
         setUserRole('EMPLOYEE');
         // Public pages remain accessible when a stored Workspace session expires.
-        const publicViews: ViewMode[] = ['competition-hub', 'competition-landing-public', 'public-exam-registration', 'guest-invigilation', 'training-assessment-public'];
+        const publicViews: ViewMode[] = ['competition-hub', 'competition-landing-public', 'public-exam-registration', 'candidate-lookup-public', 'guest-invigilation', 'training-assessment-public'];
         if (!publicViews.includes(getInitialViewMode())) setViewModeState('workspace');
       } finally {
         if (active) setAuthChecking(false);
@@ -525,7 +527,7 @@ export default function App() {
     const updateAppearance = (event: Event) => setAppearance((event as CustomEvent<WorkspaceAppearance>).detail || readWorkspaceAppearance());
     const returnHomeFromLogo = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      const publicCompetition = ['competition-hub', 'competition-landing-public', 'public-exam-registration'].includes(getInitialViewMode());
+      const publicCompetition = ['competition-hub', 'competition-landing-public', 'public-exam-registration', 'candidate-lookup-public'].includes(getInitialViewMode());
       if (!publicCompetition && target?.closest('img[src="/logo.png"], img[src$="/logo.png"]')) setViewMode('workspace');
     };
     window.addEventListener('ft-appearance-change', updateAppearance);
@@ -576,7 +578,7 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (authChecking || viewMode === 'workspace' || viewMode === 'training-assessment-public' || viewMode === 'competition-landing-public' || viewMode === 'competition-hub' || viewMode === 'guest-invigilation' || viewMode === 'public-exam-registration' || viewMode === 'qr-generator' || viewMode === 'examination-invigilation') return;
+    if (authChecking || viewMode === 'workspace' || viewMode === 'training-assessment-public' || viewMode === 'competition-landing-public' || viewMode === 'competition-hub' || viewMode === 'guest-invigilation' || viewMode === 'public-exam-registration' || viewMode === 'candidate-lookup-public' || viewMode === 'qr-generator' || viewMode === 'examination-invigilation') return;
     if (!canAccessView(viewMode)) {
       setViewModeState('workspace');
       window.history.replaceState(null, '', '/');
@@ -1001,6 +1003,10 @@ export default function App() {
     return <Suspense fallback={<div className="grid min-h-dvh place-items-center bg-slate-50 text-sm font-semibold text-slate-500">Đang mở trang đăng ký...</div>}><PublicExamRegistration /></Suspense>;
   }
 
+  if (viewMode === 'candidate-lookup-public') {
+    return <Suspense fallback={<div className="grid min-h-dvh place-items-center bg-slate-50 text-sm font-semibold text-slate-500">Đang mở trang tra cứu...</div>}><CandidateLookupPublic /></Suspense>;
+  }
+
   if (viewMode === 'training-assessment-public') {
     const slug = window.location.pathname.replace(/^\/training-assessment\//, '').split('/')[0];
     return (
@@ -1380,7 +1386,7 @@ export default function App() {
   // Every other screen gets the shared rail and command palette.
   const content = renderContent();
   const isEmbedMode = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('embed') === '1';
-  const chromeLessViews: ViewMode[] = ['office', 'competition-landing-public', 'competition-hub', 'guest-invigilation', 'public-exam-registration', 'training-assessment-public'];
+  const chromeLessViews: ViewMode[] = ['office', 'competition-landing-public', 'competition-hub', 'guest-invigilation', 'public-exam-registration', 'candidate-lookup-public', 'training-assessment-public'];
   const framedContent = authChecking || chromeLessViews.includes(viewMode) || isEmbedMode ? content : (
     <WorkspaceAreaFrame
       activeAreaId={areaForView(viewMode)}
@@ -1406,7 +1412,7 @@ export default function App() {
       {content}
     </WorkspaceAreaFrame>
   );
-  const publicViews: ViewMode[] = ['competition-landing-public', 'competition-hub', 'guest-invigilation', 'public-exam-registration', 'training-assessment-public'];
+  const publicViews: ViewMode[] = ['competition-landing-public', 'competition-hub', 'guest-invigilation', 'public-exam-registration', 'candidate-lookup-public', 'training-assessment-public'];
 
   const handleChatbotNavigate = (targetPath: string) => {
     const cleanPath = targetPath.split('?')[0].split('#')[0].replace(/^\/+|\/+$/g, '');

@@ -110,6 +110,34 @@ class QuilgoWebhookTests(TestCase):
         self.assertEqual(self.results['FT-Q3'].score, '19')
 
 
+    def configure_round(self, **config):
+        self.session.rounds = [{'id': 'round-national', 'name': 'Vòng loại Quốc gia', **config}]
+        self.session.save()
+
+    def test_round_config_formats_score_rate_and_pass_result(self):
+        self.configure_round(maxScore='100', passPercent=50)
+        self.post({'email': 'an@example.test', 'score': '45'})
+        result = self.results['FT-Q3']; result.refresh_from_db()
+        self.assertEqual((result.score, result.score_rate, result.result), ('45/100', '45%', 'Chưa vượt qua VLQG'))
+        self.assertEqual(self.post({'email': 'an@example.test', 'score': '51'}).data['score'], 'written')
+        result.refresh_from_db()
+        self.assertEqual((result.score, result.score_rate, result.result), ('51/100', '51%', 'Đã vượt qua VLQG'))
+
+    def test_max_score_by_grade_and_award_round_without_pass_mark(self):
+        self.configure_round(maxScore='6: 105; 7-9: 150')
+        self.post({'email': 'an@example.test', 'score': '87'})
+        result = self.results['FT-Q3']; result.refresh_from_db()
+        self.assertEqual((result.score, result.score_rate, result.result), ('87/105', '82,86%', ''))
+
+    def test_typed_result_is_kept_when_quilgo_writes_the_score(self):
+        self.configure_round(maxScore='100', passPercent=50)
+        result = self.results['FT-Q3']
+        result.result = 'Giải Vàng'
+        result.save()
+        self.post({'email': 'an@example.test', 'score': '45'})
+        result.refresh_from_db()
+        self.assertEqual((result.score, result.result), ('45/100', 'Giải Vàng'))
+
 class QueueCommandLockTests(TestCase):
     @unittest.skipIf(os.name == 'nt', 'flock is POSIX only')
     def test_second_queue_run_exits_while_one_is_running(self):

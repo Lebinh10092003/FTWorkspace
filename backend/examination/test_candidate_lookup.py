@@ -1,0 +1,148 @@
+"""Trang tra cứu công khai /khaothi/thongtinthisinh (chốt 08/12/2026)."""
+import datetime
+from unittest.mock import patch
+
+from django.core.cache import cache
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from authentication.models import SystemConfig, UserProfile
+from .candidate_lookup import hash_lookup_key
+from .models import Candidate, CandidateParticipation, Competition, ExamSession, LogNote, RoundResult, SchoolLookupKey, SchoolRegistration
+from .round_scoring import clean_round_scoring, formatted_score, score_release_date
+
+TODAY = datetime.date(2026, 12, 8)
+
+
+class RoundScoringTests(TestCase):
+    def test_clean_round_scoring_keeps_valid_values_only(self):
+        self.assertEqual(clean_round_scoring({'maxScore': ' 6: 105 ; 7-9: 150 ', 'passPercent': '50', 'scoreReleaseDate': '2026-12-20'}),
+                         {'maxScore': '6: 105 ; 7-9: 150', 'passPercent': 50.0, 'scoreReleaseDate': '2026-12-20'})
+        self.assertEqual(clean_round_scoring({'maxScore': 'một trăm', 'passPercent': 150, 'scoreReleaseDate': '20/12'}),
+                         {'maxScore': '', 'passPercent': None, 'scoreReleaseDate': ''})
+
+    def test_formatted_score_uses_grade_specific_maximum(self):
+        config = {'maxScore': '6: 105; 7-9: 150; 100', 'passPercent': 50}
+        self.assertEqual(formatted_score('87', config, '6', 'VCK'), ('87/105', '82,86%', 'Đã vượt qua VCK'))
+        self.assertEqual(formatted_score('60', config, '8', 'VCK'), ('60/150', '40%', 'Chưa vượt qua VCK'))
+        self.assertEqual(formatted_score('60', config, '3', 'VCK')[0], '60/100')
+        self.assertIsNone(formatted_score('60', {}, '6', 'VCK'))
+
+    def test_scores_are_released_three_days_after_the_exam_or_later_if_configured(self):
+        self.assertEqual(score_release_date({}, '06/12/2026'), datetime.date(2026, 12, 9))
+        self.assertEqual(score_release_date({'scoreReleaseDate': '2026-12-15'}, '2026-12-06'), datetime.date(2026, 12, 15))
+        # A configured date earlier than exam + 3 days never releases sooner.
+        self.assertEqual(score_release_date({'scoreReleaseDate': '2026-12-07'}, '2026-12-06'), datetime.date(2026, 12, 9))
+        self.assertIsNone(score_release_date({}, ''))
+
+
+class CandidateLookupTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        Competition.objects.create(id='comp-fimo', code='FIMO', name='Olympic Toán học FermatTech', parent='FT', organizer='FT', sort_key='1')
+        self.session = ExamSession.objects.create(id='fimo-l', competition_id='comp-fimo', code='FIMO', name='Năm học 2026-2027',
+                                                  parent='FT', organizer='FT', time='2026-2027', sort_key='1')
+        self.candidate = Candidate.objects.create(id='FT-L1', code='FT-L1', name='Nguyễn Minh Khôi', grade='6', class_name='6A1',
+                                                  school='THCS Cầu Giấy', email='me@example.test, bo@example.test', phone='0912 345 678',
+                                                  birth_date='2014-05-02', sort_key='a')
+        self.sibling = Candidate.objects.create(id='FT-L2', code='FT-L2', name='Nguyễn Tuấn Anh', grade='4',
+                                                email='me@example.test', sort_key='b')
+        SystemConfig.objects.update_or_create(key='examination_partners', defaults={'data': {'partners': [
+            {'id': 'p-cg', 'school': 'THCS Cầu Giấy'}, {'id': 'p-other', 'school': 'THCS Khác'}]}})
+        self.registration = SchoolRegistration.objects.create(partner_id='p-cg', session=self.session, school='THCS Cầu Giấy')
+        participation = CandidateParticipation.objects.create(candidate=self.candidate, session=self.session,
+                                                              school_registration=self.registration)
+        self.old = RoundResult.objects.create(participation=participation, round_id='r1', round_name='Vòng loại Quốc gia',
+                                              occurrence_id='d1', sbd='130035', exam_date='2026-10-11', time_slot='9:00-10:00',
+                                              link='https://quilgo.test/1', password='secret', score='62/100',
+                                              score_rate='62%', result='Đã vượt qua Vòng loại Quốc gia')
+        self.recent = RoundResult.objects.create(participation=participation, round_id='r1', round_name='Vòng loại Quốc gia',
+                                                 occurrence_id='d2', sbd='FT150003', exam_date='2026-12-06', score='51/100')
+        other = CandidateParticipation.objects.create(candidate=self.sibling, session=self.session)
+        RoundResult.objects.create(participation=other, round_id='r1', round_name='Vòng loại Quốc gia', occurrence_id='d1',
+                                   sbd='130099', exam_date='2026-10-11', score='90/100')
+        self.client = APIClient()
+        self.today = patch('examination.candidate_lookup.timezone.localdate', return_value=TODAY)
+        self.today.start()
+        self.addCleanup(self.today.stop)
+
+    def lookup(self, **data):
+        return self.client.post('/api/public/examination/lookup/candidate', data, format='json')
+
+    def test_name_and_email_are_required(self):
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi').status_code, 400)
+        self.assertEqual(self.lookup(email='me@example.test').status_code, 400)
+
+    def test_info_lookup_matches_name_without_accents_and_any_registered_email(self):
+        response = self.lookup(name='nguyen minh khoi', email='BO@example.test')
+        self.assertEqual(response.status_code, 200, response.data)
+        person = response.data['candidates'][0]
+        self.assertEqual((person['code'], person['birthDate']), ('FT-L1', '02/05/2014'))
+        rounds = person['participations'][0]['rounds']
+        self.assertEqual([item['date'] for item in rounds], ['11/10/2026', '06/12/2026'])
+        self.assertEqual(rounds[0]['password'], 'secret')
+        self.assertNotIn('score', rounds[0])
+        self.assertEqual(person['participations'][0]['competition'], 'Olympic Toán học FermatTech')
+
+    def test_sibling_sharing_the_email_is_not_returned(self):
+        response = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test')
+        self.assertEqual([item['code'] for item in response.data['candidates']], ['FT-L1'])
+
+    def test_optional_phone_and_birth_date_must_match_when_given(self):
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', phone='+84 912345678', birthDate='02/05/2014').status_code, 200)
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', phone='0999999999').status_code, 404)
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', birthDate='03/05/2014').status_code, 404)
+
+    def test_score_lookup_needs_the_candidate_sbd_and_hides_unreleased_scores(self):
+        self.assertEqual(self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test').status_code, 400)
+        self.assertEqual(self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test', sbd='130099').status_code, 404)
+        response = self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test', sbd='ft150003')
+        self.assertEqual(response.status_code, 200)
+        released, pending = response.data['candidates'][0]['participations'][0]['rounds']
+        self.assertEqual((released['released'], released['score'], released['result']), (True, '62/100', 'Đã vượt qua Vòng loại Quốc gia'))
+        # Exam on 06/12: the score is shown from 09/12, not on 08/12.
+        self.assertEqual((pending['released'], pending['releaseDate']), (False, '09/12/2026'))
+        self.assertNotIn('score', pending)
+        self.assertNotIn('password', released)
+
+    def test_repeated_failures_are_rate_limited(self):
+        for _ in range(15):
+            self.lookup(name='Không Có', email='none@example.test')
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').status_code, 429)
+
+
+class SchoolLookupTests(CandidateLookupTests):
+    def school(self, key, mode='info'):
+        return self.client.post('/api/public/examination/lookup/school', {'key': key, 'mode': mode}, format='json')
+
+    def test_staff_creates_a_key_and_the_school_sees_only_its_registered_students(self):
+        manager = UserProfile.objects.create(email='kt@example.test', name='Khảo thí', role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(manager)
+        self.assertFalse(self.client.get('/api/examination/partners/p-cg/lookup-key').data['exists'])
+        key = self.client.post('/api/examination/partners/p-cg/lookup-key').data['key']
+        self.assertRegex(key, r'^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$')
+        self.assertEqual(SchoolLookupKey.objects.get().key_hash, hash_lookup_key(key))
+        self.assertTrue(LogNote.objects.filter(entity_key='partner-p-cg').exists())
+        self.client.force_authenticate(None)
+
+        response = self.school(key.lower().replace('-', ' '))
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['school'], 'THCS Cầu Giấy')
+        self.assertEqual([item['code'] for item in response.data['students']], ['FT-L1'])
+        self.assertNotIn('password', response.data['students'][0]['rounds'][0])
+
+        scores = self.school(key, mode='score').data['students'][0]['rounds']
+        self.assertEqual([item['released'] for item in scores], [True, False])
+
+    def test_regenerated_key_replaces_the_old_one(self):
+        manager = UserProfile.objects.create(email='kt@example.test', name='Khảo thí', role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(manager)
+        first = self.client.post('/api/examination/partners/p-cg/lookup-key').data['key']
+        second = self.client.post('/api/examination/partners/p-cg/lookup-key').data['key']
+        self.client.force_authenticate(None)
+        self.assertEqual(self.school(first).status_code, 403)
+        self.assertEqual(self.school(second).status_code, 200)
+
+    def test_employees_cannot_create_school_keys(self):
+        self.client.force_authenticate(UserProfile.objects.create(email='nv@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
+        self.assertEqual(self.client.post('/api/examination/partners/p-cg/lookup-key').status_code, 403)

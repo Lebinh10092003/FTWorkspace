@@ -1,0 +1,251 @@
+"""Trang công khai /khaothi/thongtinthisinh (chốt 08/12/2026).
+
+Hai cổng, mỗi cổng hai nút "Tra cứu thông tin dự thi" và "Tra cứu điểm":
+
+* Học sinh/Phụ huynh: bắt buộc Họ tên + Email; SĐT và ngày sinh nếu nhập
+  thì cũng phải khớp; tra cứu điểm thêm số báo danh.
+* Nhà trường: mã khóa của trường, xem học sinh thuộc nhóm trường đã đăng ký
+  (``CandidateParticipation.school_registration.partner_id``), xuất Excel ở
+  giao diện.
+
+Điểm của một vòng chỉ hiện từ ngày thi + 3 ngày (hoặc ngày công bố khai
+trong cấu hình vòng, nếu muộn hơn). Mọi lượt tra cứu bị giới hạn theo IP.
+"""
+import hashlib
+import re
+import secrets
+
+from django.core.cache import cache
+from django.db.models import Prefetch
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.decorators import api_view, authentication_classes, permission_classes
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+
+from authentication.permissions import IsAuthenticated, request_role
+
+from .models import Candidate, CandidateParticipation, Competition, RoundResult, SchoolLookupKey
+from .round_scoring import round_config, score_release_date
+from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob
+
+EMAIL = re.compile(r'[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+')
+KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+RATE_WINDOW = 600
+MAX_REQUESTS = 60
+MAX_FAILURES = 15
+NOT_FOUND = 'Không tìm thấy thí sinh khớp với thông tin đã nhập. Vui lòng kiểm tra lại họ tên, email (và số báo danh khi tra cứu điểm).'
+
+
+def _client_key(request, kind):
+    forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    ip = forwarded.split(',', 1)[0].strip() if forwarded else str(request.META.get('REMOTE_ADDR', ''))
+    return f'candidate-lookup:{kind}:' + hashlib.sha256(ip.encode('utf-8')).hexdigest()
+
+
+def _bump(key):
+    if cache.add(key, 1, timeout=RATE_WINDOW):
+        return 1
+    try:
+        return cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, timeout=RATE_WINDOW)
+        return 1
+
+
+def _limited(request):
+    if (cache.get(_client_key(request, 'fail')) or 0) >= MAX_FAILURES or _bump(_client_key(request, 'all')) > MAX_REQUESTS:
+        return Response({'error': 'Bạn đã tra cứu quá nhiều lần. Vui lòng thử lại sau 10 phút.'},
+                        status=status.HTTP_429_TOO_MANY_REQUESTS)
+    return None
+
+
+def _failed(request, message, code=status.HTTP_404_NOT_FOUND):
+    _bump(_client_key(request, 'fail'))
+    return Response({'error': message}, status=code)
+
+
+def _digits(value):
+    digits = re.sub(r'\D', '', str(value or ''))
+    return '0' + digits[2:] if digits.startswith('84') and len(digits) == 11 else digits
+
+
+def _phones(value):
+    return {_digits(part) for part in re.split(r'[,;/\n]|\s{2,}', str(value or '')) if len(_digits(part)) >= 9}
+
+
+def _date(value):
+    return format_sheet_date(value) if clean_txt(value) else ''
+
+
+def _competitions():
+    return {item.id: item for item in Competition.objects.all()}
+
+
+def _round_payload(result, session, mode, today, *, private=True):
+    config = round_config(session, result.round_id)
+    row = {
+        'round': result.round_name, 'sbd': result.sbd, 'date': _date(result.exam_date),
+        'time': result.time_slot, 'mode': result.mode,
+        'room': result.room_name or (result.exam_room.label if result.exam_room_id and result.exam_room else ''),
+        'location': result.location, 'eligibility': result.eligibility,
+    }
+    if mode == 'info':
+        row.update({'link': result.link, 'account': result.account})
+        if private:
+            row['password'] = result.password
+        return row
+    release = score_release_date(config, result.exam_date)
+    released = bool(release and today >= release)
+    row.update({'released': released, 'releaseDate': release.strftime('%d/%m/%Y') if release else ''})
+    if released:
+        row.update({'attendance': result.attendance, 'score': result.score, 'scoreRate': result.score_rate,
+                    'rank': result.rank, 'result': result.result})
+    return row
+
+
+def _shown(result, mode):
+    if mode == 'score':
+        return bool(clean_txt(result.exam_date))
+    return any(clean_txt(value) for value in (result.exam_date, result.time_slot, result.sbd, result.link, result.room_name, result.location))
+
+
+def _participation_payload(participation, competitions, mode, today, *, private=True):
+    session = participation.session
+    competition = competitions.get(session.competition_id)
+    rounds = [_round_payload(item, session, mode, today, private=private)
+              for item in sorted(participation.round_results.all(), key=lambda r: (clean_txt(r.exam_date), r.round_name))
+              if _shown(item, mode)]
+    return {
+        'competition': (competition.name if competition else '') or session.code,
+        'competitionCode': session.code, 'session': session.name,
+        'registrationUnit': participation.registration_unit, 'rounds': rounds,
+    }
+
+
+def _participations():
+    return CandidateParticipation.objects.select_related('session', 'candidate').prefetch_related(
+        Prefetch('round_results', queryset=RoundResult.objects.select_related('exam_room')))
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def candidate_lookup(request):
+    """Cổng Học sinh/Phụ huynh."""
+    limited = _limited(request)
+    if limited:
+        return limited
+    data = request.data if isinstance(request.data, dict) else {}
+    mode = 'score' if data.get('mode') == 'score' else 'info'
+    name, email = clean_txt(data.get('name')), clean_txt(data.get('email')).lower()
+    phone, birth, sbd = _digits(data.get('phone')), clean_txt(data.get('birthDate')), clean_txt(data.get('sbd'))
+    if not normalise_str(name) or not EMAIL.fullmatch(email):
+        return Response({'error': 'Vui lòng nhập họ tên và email đã đăng ký.'}, status=status.HTTP_400_BAD_REQUEST)
+    if mode == 'score' and not sbd:
+        return Response({'error': 'Vui lòng nhập số báo danh để tra cứu điểm.'}, status=status.HTTP_400_BAD_REQUEST)
+    birth_iso = parse_dob(birth) if birth else ''
+    if birth and not birth_iso:
+        return Response({'error': 'Ngày sinh không hợp lệ (dd/mm/yyyy).'}, status=status.HTTP_400_BAD_REQUEST)
+
+    matches = []
+    for candidate in Candidate.objects.filter(email__icontains=email):
+        if email not in {item.lower() for item in EMAIL.findall(candidate.email or '')}:
+            continue
+        if normalise_str(candidate.name) != normalise_str(name):
+            continue
+        if phone and phone not in _phones(candidate.phone):
+            continue
+        if birth_iso and parse_dob(candidate.birth_date) != birth_iso:
+            continue
+        matches.append(candidate)
+    if not matches:
+        return _failed(request, NOT_FOUND)
+
+    today = timezone.localdate()
+    competitions = _competitions()
+    people = []
+    for candidate in matches:
+        participations = list(_participations().filter(candidate=candidate).order_by('session__sort_key'))
+        if mode == 'score':
+            wanted = sbd.casefold()
+            if not any(clean_txt(r.sbd).casefold() == wanted for p in participations for r in p.round_results.all()):
+                continue
+        people.append({
+            'code': candidate.code, 'name': candidate.name, 'birthDate': _date(candidate.birth_date),
+            'grade': candidate.grade or '', 'className': candidate.class_name or '', 'school': candidate.school or '',
+            'phone': candidate.phone or '', 'email': candidate.email or '',
+            'participations': [_participation_payload(p, competitions, mode, today) for p in participations],
+        })
+    if not people:
+        return _failed(request, NOT_FOUND)
+    return Response({'mode': mode, 'candidates': people, 'today': today.strftime('%d/%m/%Y')})
+
+
+def hash_lookup_key(key):
+    return hashlib.sha256(re.sub(r'[^A-Z0-9]', '', str(key or '').upper()).encode('utf-8')).hexdigest()
+
+
+def new_lookup_key():
+    raw = ''.join(secrets.choice(KEY_ALPHABET) for _ in range(12))
+    return '-'.join(raw[index:index + 4] for index in range(0, 12, 4))
+
+
+def _partner(partner_id):
+    from .views import persisted_partners
+    return next((item for item in persisted_partners() if item['id'] == partner_id), None)
+
+
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def school_lookup(request):
+    """Cổng Nhà trường: học sinh của nhóm trường đã đăng ký."""
+    limited = _limited(request)
+    if limited:
+        return limited
+    data = request.data if isinstance(request.data, dict) else {}
+    mode = 'score' if data.get('mode') == 'score' else 'info'
+    key = clean_txt(data.get('key'))
+    if len(re.sub(r'[^A-Za-z0-9]', '', key)) < 8:
+        return Response({'error': 'Vui lòng nhập mã khóa của trường.'}, status=status.HTTP_400_BAD_REQUEST)
+    record = SchoolLookupKey.objects.filter(key_hash=hash_lookup_key(key)).first()
+    partner = _partner(record.partner_id) if record else None
+    if not record or not partner:
+        return _failed(request, 'Mã khóa không đúng hoặc đã được đổi. Vui lòng liên hệ Ban Tổ chức.', status.HTTP_403_FORBIDDEN)
+
+    today = timezone.localdate()
+    competitions = _competitions()
+    students = []
+    rows = _participations().filter(school_registration__partner_id=record.partner_id).order_by(
+        'session__sort_key', 'candidate__grade', 'candidate__class_name', 'candidate__name')
+    for participation in rows:
+        candidate = participation.candidate
+        students.append({
+            'code': candidate.code, 'name': candidate.name, 'birthDate': _date(candidate.birth_date),
+            'grade': candidate.grade or '', 'className': candidate.class_name or '',
+            **_participation_payload(participation, competitions, mode, today, private=False),
+        })
+    return Response({'mode': mode, 'school': partner['school'], 'students': students, 'today': today.strftime('%d/%m/%Y')})
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def partner_lookup_key(request, partner_id):
+    """Khảo thí xem trạng thái hoặc tạo/đổi mã khóa tra cứu của một trường."""
+    from .views import append_audit
+    if request_role(request) not in {'ADMIN', 'MANAGER'}:
+        return Response({'error': 'Chỉ quản lý được tạo mã tra cứu cho trường.'}, status=status.HTTP_403_FORBIDDEN)
+    partner = _partner(partner_id)
+    if not partner:
+        return Response({'error': 'Không tìm thấy đối tác.'}, status=status.HTTP_404_NOT_FOUND)
+    record = SchoolLookupKey.objects.filter(partner_id=partner_id).first()
+    if request.method == 'GET':
+        return Response({'exists': bool(record), 'hint': record.key_hint if record else '',
+                         'updatedAt': record.updated_at.isoformat() if record else ''})
+    key = new_lookup_key()
+    actor = getattr(request.user, 'email', '') or ''
+    record, created = SchoolLookupKey.objects.update_or_create(
+        partner_id=partner_id, defaults={'key_hash': hash_lookup_key(key), 'key_hint': key[-4:], 'created_by': actor})
+    append_audit(f'partner-{partner_id}', f'{"Tạo" if created else "Đổi"} mã tra cứu thông tin thí sinh cho trường (…{key[-4:]}).', request)
+    return Response({'key': key, 'exists': True, 'hint': record.key_hint, 'updatedAt': record.updated_at.isoformat()})

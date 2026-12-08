@@ -120,29 +120,55 @@ def clean_score(value):
     return re.sub(r'(\d+)\.0+\b', r'\1', text)
 
 
+def _scored_fields(result, raw_score):
+    """(score, rate, outcome) written for a raw Quilgo score; rate/outcome '' without round config.
+
+    With a max score in the round config the score reads "45/100" with "45%"
+    and, when the round has a pass mark, "Đã vượt qua …"/"Chưa vượt qua …"
+    — the same format as scores typed into the Sheet (chốt 08/12/2026).
+    """
+    from .round_scoring import formatted_score, round_config
+    participation = result.participation
+    config = round_config(participation.session, result.round_id)
+    formatted = formatted_score(raw_score, config, participation.candidate.grade, result.round_name)
+    return formatted or (raw_score, '', '')
+
+
 def apply_score(submission):
     """Write the Quilgo score into the matched result; returns what happened.
 
     Never overwrites a different score someone already entered (the earlier
     Quilgo score of the same result may be replaced, e.g. a resent submission).
     The post_save signal queues the Sheet row as for any other edit."""
+    from .round_scoring import automatic_results
     result = submission.result
-    score = clean_score(submission.score)
-    if submission.status != QuilgoSubmission.STATUS_MATCHED or not result or not score:
+    raw = clean_score(submission.score)
+    if submission.status != QuilgoSubmission.STATUS_MATCHED or not result or not raw:
         return 'skipped'
+    score, rate, outcome = _scored_fields(result, raw)
     current = str(result.score or '').strip()
-    if current == score:
+    if current == score and (not rate or result.score_rate == rate):
         return 'same'
-    previous = {clean_score(s) for s in QuilgoSubmission.objects.filter(result=result).exclude(pk=submission.pk)
-                .values_list('score', flat=True)}
-    if current and current not in previous:
+    previous = set()
+    for item in QuilgoSubmission.objects.filter(result=result).exclude(pk=submission.pk).values_list('score', flat=True):
+        earlier = clean_score(item)
+        previous.update({earlier, _scored_fields(result, earlier)[0]})
+    if current and current != score and current not in previous:
         return 'kept'
     result.score = score
-    result.save(update_fields=['score', 'updated_at'])
+    fields = ['score', 'updated_at']
+    if rate:
+        result.score_rate = rate
+        fields.append('score_rate')
+    current_result = str(result.result or '').strip()
+    if outcome and (not current_result or current_result in automatic_results(result.round_name)):
+        result.result = outcome
+        fields.append('result')
+    result.save(update_fields=fields)
     from .views import append_audit
     candidate = result.participation.candidate
     content = f'Quilgo: {candidate.code} ({candidate.name}) nộp bài "{submission.test_name}", điểm {score}' + (
-        f' (thay {current}).' if current else '.')
+        f' ({rate})' if rate else '') + (f' (thay {current}).' if current and current != score else '.')
     append_audit(f'candidate-{candidate.code}', content, system=True, actor='Quilgo (Zapier)')
     return 'written'
 

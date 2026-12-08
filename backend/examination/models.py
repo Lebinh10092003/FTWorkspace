@@ -875,3 +875,17 @@ class QuilgoSubmission(models.Model):
 
     class Meta:
         ordering = ['-received_at']
+
+
+class SchoolLookupKey(models.Model):
+    """Mã khóa để một trường (đối tác) tra cứu học sinh của nhóm trường đã đăng ký.
+
+    Chỉ lưu bản băm; mã đầy đủ hiện một lần khi Khảo thí tạo hoặc đổi mã
+    (trang /khaothi/thongtinthisinh, chốt 08/12/2026).
+    """
+    partner_id = models.CharField(max_length=255, unique=True)
+    key_hash = models.CharField(max_length=128, db_index=True)
+    key_hint = models.CharField(max_length=8, blank=True, default='')
+    created_by = models.CharField(max_length=255, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
