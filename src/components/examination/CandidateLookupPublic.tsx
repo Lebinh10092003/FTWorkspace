@@ -240,7 +240,7 @@ export default function CandidateLookupPublic() {
   // Bảng và file Excel chỉ giữ các cột có dữ liệu (cột bị tắt trong cài đặt không hiện).
   const columns = visibleColumns(shownMode, schoolShown);
   const half = Math.ceil(promos.length / 2);
-  const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : 'Chọn cuộc thi cần tra cứu.')}>
+  const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : undefined)}>
     <select required value={fields.sessionId} onChange={pickCompetition} className={input}>
       <option value="">--</option>
       {competitions.map(item => <option key={item.sessionId} value={item.sessionId}>{item.code} · {item.name} ({item.session})</option>)}
@@ -280,13 +280,14 @@ export default function CandidateLookupPublic() {
               <div className="sm:col-span-2">{competitionField}</div>
               <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
               <Field label="Email đã đăng ký" required><input required type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
-              <Field label="Số điện thoại" hint="Không bắt buộc. Nếu nhập, phải trùng số đã đăng ký."><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
-              <Field label="Ngày sinh" hint="Không bắt buộc. Ví dụ: 02/05/2014."><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
+              <Field label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
+              <Field label="Ngày sinh"><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
               {mode === 'score' && <Field label="Số báo danh" required hint="Số báo danh trong thư hướng dẫn dự thi."><input required value={fields.sbd} onChange={set('sbd')} className={input} /></Field>}
             </div> : <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Mã khóa của trường" required hint="Mã do Ban Tổ chức cấp cho nhà trường, dạng XXXX-XXXX-XXXX."><input required autoComplete="off" spellCheck={false} value={fields.key} onChange={set('key')} className={`${input} uppercase tracking-widest`} /></Field>
               {competitionField}
             </div>}
+            <p className="text-xs" style={{ color: MUTED }}><span className="font-bold text-rose-600">*</span> Thông tin bắt buộc</p>
             {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
             <button disabled={busy} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-[#0863bc] px-6 text-sm font-bold text-white hover:bg-[#0755a3] disabled:opacity-60">
               <Search className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang tra cứu...' : MODE_LABEL[mode]}
