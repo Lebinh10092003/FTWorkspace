@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Download, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, Download, RotateCcw, Search } from 'lucide-react';
 import { competitionIdentity } from './competitionIdentity';
-import { daysLeft, deadlineText, feeLabel, pitchFor } from './registrationOffers';
+import { daysLeft, deadlineText, feeLabel, fitsGrade, pitchFor } from './registrationOffers';
 import type { CompetitionOption } from './registrationConfig';
 
 /* Trang công khai /khaothi/thongtinthisinh (chốt 08/12/2026).
@@ -10,8 +10,9 @@ import type { CompetitionOption } from './registrationConfig';
 
 type Portal = 'student' | 'school';
 type Mode = 'info' | 'score';
+/** status: info → upcoming | past; score → upcoming | pending | released (theo từng đợt). */
 type LookupRound = {
-  round: string; sbd?: string; date?: string; time?: string; mode?: string; room?: string; location?: string; eligibility?: string;
+  round: string; batch?: string; status?: 'upcoming' | 'past' | 'pending' | 'released'; sbd?: string; date?: string; time?: string; mode?: string; room?: string; location?: string; eligibility?: string;
   link?: string; account?: string; password?: string;
   released?: boolean; releaseDate?: string; attendance?: string; score?: string; scoreRate?: string; rank?: string; result?: string;
 };
@@ -50,24 +51,38 @@ function InfoRows({ rows }: { rows: Array<[string, string | undefined]> }) {
   </dl>;
 }
 
+const roundTitle = (item: LookupRound) => [item.round || 'Vòng thi', item.batch].filter(Boolean).join(' · ');
+
+function StatusBadge({ item }: { item: LookupRound }) {
+  const label = item.status === 'upcoming' ? 'Sắp thi' : item.status === 'pending' ? 'Chờ công bố điểm' : item.status === 'past' ? 'Đã thi' : '';
+  if (!label) return null;
+  const tone = item.status === 'upcoming' ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : item.status === 'pending' ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-slate-100 text-slate-600 ring-slate-200';
+  return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ${tone}`}>{label}</span>;
+}
+
 function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
-  const title = [item.round, item.date].filter(Boolean).join(' · ');
   if (mode === 'score') {
+    if (!item.released) {
+      // Đợt chưa thi hoặc chưa đến ngày công bố: một dòng gọn, không chiếm chỗ của đợt đã có điểm.
+      return <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#e1e9f5] bg-white px-4 py-3 text-sm">
+        <span><b style={{ color: NAVY }}>{roundTitle(item)}</b><span style={{ color: MUTED }}>{item.date ? ` · ${item.date}` : ''}</span></span>
+        <span className="flex items-center gap-2"><StatusBadge item={item} />
+          <span style={{ color: MUTED }}>{item.status === 'upcoming' ? `Thi ngày ${item.date}` : `Công bố từ ${item.releaseDate || 'sau kỳ thi'}`}</span></span>
+      </div>;
+    }
     return <div className="rounded-lg border border-[#cfe0f7] bg-[#edf5ff] p-4 text-center sm:p-5">
-      <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{title}{item.sbd ? ` · SBD ${item.sbd}` : ''}</p>
-      {item.released ? <>
-        {('scoreRate' in item || 'score' in item) && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Điểm bài thi</p>
-        <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Chưa có điểm'}</p></>}
-        {item.attendance && <p className="mt-1 text-sm" style={{ color: MUTED }}>Trạng thái dự thi: <b style={{ color: NAVY }}>{item.attendance}</b></p>}
-        {item.score && item.scoreRate && <p className="mt-1 text-sm" style={{ color: MUTED }}>{item.score} điểm</p>}
-        {item.result && <><p className="mt-4 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Kết quả</p>
-          <p className="text-lg font-bold" style={{ color: BLUE }}>{item.result}</p></>}
-        {item.rank && <p className="mt-2 text-sm" style={{ color: NAVY }}>Xếp hạng: <b>{item.rank}</b></p>}
-      </> : <p className="mt-3 text-sm font-semibold" style={{ color: NAVY }}>Điểm sẽ được công bố từ ngày <b>{item.releaseDate || 'sau kỳ thi'}</b>.</p>}
+      <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{[roundTitle(item), item.date].filter(Boolean).join(' · ')}{item.sbd ? ` · SBD ${item.sbd}` : ''}</p>
+      {('scoreRate' in item || 'score' in item) && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Điểm bài thi</p>
+      <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Chưa có điểm'}</p></>}
+      {item.attendance && <p className="mt-1 text-sm" style={{ color: MUTED }}>Trạng thái dự thi: <b style={{ color: NAVY }}>{item.attendance}</b></p>}
+      {item.score && item.scoreRate && <p className="mt-1 text-sm" style={{ color: MUTED }}>{item.score} điểm</p>}
+      {item.result && <><p className="mt-4 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Kết quả</p>
+        <p className="text-lg font-bold" style={{ color: BLUE }}>{item.result}</p></>}
+      {item.rank && <p className="mt-2 text-sm" style={{ color: NAVY }}>Xếp hạng: <b>{item.rank}</b></p>}
     </div>;
   }
   return <div>
-    <p className="mb-2 text-sm font-bold" style={{ color: BLUE }}>{title || 'Vòng thi'}</p>
+    <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-bold" style={{ color: BLUE }}>{roundTitle(item)}<StatusBadge item={item} /></p>
     <InfoRows rows={[
       ['Số báo danh', item.sbd], ['Ngày thi', item.date], ['Giờ/Ca thi', item.time], ['Hình thức', item.mode],
       ['Phòng thi', item.room || item.location], ['Tài khoản', item.account], ['Mật khẩu', item.password], ['Điều kiện tham gia', item.eligibility],
@@ -77,11 +92,24 @@ function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
 }
 
 function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: Mode }) {
+  // Tra cứu thông tin: đợt sắp thi hiện đầy đủ; các đợt đã thi thu gọn (không còn link/mật khẩu).
+  const upcoming = mode === 'info' ? item.rounds.filter(round => round.status !== 'past') : item.rounds;
+  const past = mode === 'info' ? item.rounds.filter(round => round.status === 'past') : [];
   return <section>
     <h3 className="text-lg font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
     <div className="mt-3 grid gap-4">
-      {item.rounds.length ? item.rounds.map((round, index) => <RoundCard key={index} item={round} mode={mode} />)
-        : <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
+      {upcoming.map((round, index) => <RoundCard key={index} item={round} mode={mode} />)}
+      {!item.rounds.length && <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
+      {mode === 'info' && !upcoming.length && past.length > 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi sắp tới.</p>}
+      {past.length > 0 && <details className="rounded-lg border border-[#e1e9f5] bg-white">
+        <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-bold" style={{ color: NAVY }}>Các đợt đã thi ({past.length})</summary>
+        <ul className="divide-y divide-[#e1e9f5] border-t border-[#e1e9f5]">
+          {past.map((round, index) => <li key={index} className="flex flex-wrap justify-between gap-2 px-4 py-2.5 text-sm">
+            <span style={{ color: NAVY }}>{roundTitle(round)}</span>
+            <span style={{ color: MUTED }}>{[round.date, round.sbd && `SBD ${round.sbd}`].filter(Boolean).join(' · ')}</span>
+          </li>)}
+        </ul>
+      </details>}
     </div>
   </section>;
 }
@@ -125,10 +153,10 @@ function CandidateResult({ person, mode }: { person: LookupCandidate; mode: Mode
 function schoolColumns(mode: Mode): Array<[string, (student: SchoolStudent, round: LookupRound) => string]> {
   const base: Array<[string, (student: SchoolStudent, round: LookupRound) => string]> = [
     ['Mã hồ sơ', s => s.code], ['Họ và tên', s => s.name], ['Ngày sinh', s => s.birthDate], ['Khối', s => s.grade], ['Lớp', s => s.className],
-    ['Cuộc thi', s => s.competitionCode], ['Vòng', (_, r) => r.round], ['SBD', (_, r) => r.sbd || ''], ['Ngày thi', (_, r) => r.date || ''],
+    ['Cuộc thi', s => s.competitionCode], ['Vòng', (_, r) => r.round], ['Đợt', (_, r) => r.batch || ''], ['SBD', (_, r) => r.sbd || ''], ['Ngày thi', (_, r) => r.date || ''],
   ];
   if (mode === 'info') return [...base, ['Giờ/Ca', (_, r) => r.time || ''], ['Phòng thi', (_, r) => r.room || r.location || ''], ['Link làm bài', (_, r) => r.link || '']];
-  const released = (r: LookupRound, value?: string) => r.released ? value || '' : `Công bố từ ${r.releaseDate || ''}`;
+  const released = (r: LookupRound, value?: string) => r.released ? value || '' : r.status === 'upcoming' ? 'Chưa thi' : `Công bố từ ${r.releaseDate || ''}`;
   return [...base, ['Điểm', (_, r) => released(r, r.score)], ['Tỷ lệ điểm', (_, r) => r.released ? r.scoreRate || '' : ''],
     ['Kết quả/Giải', (_, r) => r.released ? r.result || '' : '']];
 }
@@ -152,8 +180,6 @@ async function exportSchool(school: string, mode: Mode, students: SchoolStudent[
 }
 
 const registerLink = (code: string) => `/dang-ky-du-thi?cuoc-thi=${encodeURIComponent(code)}`;
-// Mỗi cột banner chỉ giữ vài cuộc thi hạn gần nhất để cột không dài hơn phần tra cứu.
-const RAIL_SIZE = 3;
 
 /** Hạn còn dưới 2 tuần mới tô đỏ; hạn xa để màu thường cho đỡ rối mắt. */
 function Deadline({ deadline }: { deadline?: string }) {
@@ -185,14 +211,18 @@ function PromoCard({ item, showPitch = false, className = '' }: { item: Competit
   </a>;
 }
 
-function PromoRail({ items, title, more = 0 }: { items: CompetitionOption[]; title: string; more?: number }) {
+/** Dải cuộc thi đang mở: vuốt ngang, không kéo dài trang và không chen vào phần tra cứu. */
+function PromoStrip({ items, title, more }: { items: CompetitionOption[]; title: string; more?: boolean }) {
   if (!items.length) return null;
-  return <aside aria-label={title} className="sticky top-6 hidden space-y-3 self-start xl:block">
-    <p className="px-1 text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>{title}</p>
-    {items.map(item => <PromoCard key={item.code} item={item} />)}
-    {more > 0 && <a href="/dang-ky-du-thi" className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#b9cfee] text-sm font-bold hover:bg-white" style={{ color: BLUE }}>
-      Xem thêm {more} cuộc thi<ArrowRight className="h-4 w-4" aria-hidden="true" /></a>}
-  </aside>;
+  return <section aria-label={title} className="mt-8">
+    <div className="mb-3 flex items-baseline justify-between gap-3">
+      <h2 className="text-sm font-bold" style={{ color: NAVY }}>{title}</h2>
+      {more && <a href="/dang-ky-du-thi" className="inline-flex min-h-9 items-center gap-1 text-sm font-bold" style={{ color: BLUE }}>Xem tất cả<ArrowRight className="h-4 w-4" aria-hidden="true" /></a>}
+    </div>
+    <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
+      {items.map(item => <PromoCard key={item.code} item={item} className="w-60 shrink-0 snap-start" />)}
+    </div>
+  </section>;
 }
 
 export default function CandidateLookupPublic() {
@@ -207,6 +237,10 @@ export default function CandidateLookupPublic() {
   const [competitions, setCompetitions] = useState<LookupCompetition[]>([]);
   const [promos, setPromos] = useState<CompetitionOption[]>([]);
   const [schoolFilter, setSchoolFilter] = useState('');
+  const resultRef = useRef<HTMLDivElement>(null);
+  const hasResult = Boolean(people?.length || school);
+  // Có kết quả thì đưa kết quả lên đầu màn hình; form thu lại thành một dòng.
+  useEffect(() => { if (hasResult) resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [hasResult, people, school]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -252,9 +286,14 @@ export default function CandidateLookupPublic() {
   const columns = visibleColumns(shownMode, schoolShown);
   // Hạn gần trước; cuộc thi chưa có hạn xếp cuối.
   const byDeadline = useMemo(() => [...promos].sort((a, b) => (daysLeft(a.deadline) ?? 9999) - (daysLeft(b.deadline) ?? 9999)), [promos]);
-  const leftRail = byDeadline.slice(0, RAIL_SIZE);
-  const rightRail = byDeadline.slice(RAIL_SIZE, RAIL_SIZE * 2);
-  const moreCount = Math.max(0, byDeadline.length - RAIL_SIZE * 2);
+  // Gợi ý theo kết quả: cuộc thi hợp khối của thí sinh mà thí sinh chưa đăng ký.
+  const suggestions = useMemo(() => {
+    const person = people?.[0];
+    if (!person) return [];
+    const joined = new Set(person.participations.map(item => item.competitionCode.toUpperCase()));
+    return byDeadline.filter(item => !joined.has(item.code.toUpperCase()) && fitsGrade(item, person.grade)).slice(0, 6);
+  }, [people, byDeadline]);
+  const chosenLabel = chosen ? `${chosen.code} · ${chosen.session}` : '';
   const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : undefined)}>
     <select required value={fields.sessionId} onChange={pickCompetition} className={input}>
       <option value="">--</option>
@@ -275,10 +314,13 @@ export default function CandidateLookupPublic() {
       </div>
     </header>
 
-    <div className={`mx-auto grid w-full max-w-[1400px] flex-1 content-start gap-6 px-4 py-6 sm:px-6 sm:py-10 ${promos.length ? 'xl:grid-cols-[220px_minmax(0,1fr)_220px]' : ''}`}>
-      <PromoRail items={leftRail} title="Sắp hết hạn đăng ký" />
-      <main className="mx-auto w-full max-w-4xl min-w-0">
-        <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
+    <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
+      <main className="min-w-0">
+        {hasResult ? <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d7e3f5] bg-white px-4 py-3 sm:px-5">
+          <p className="min-w-0 text-sm" style={{ color: MUTED }}>{MODE_LABEL[shownMode]} · <b style={{ color: NAVY }}>{[chosenLabel, portal === 'school' ? school?.school : fields.name].filter(Boolean).join(' · ')}</b></p>
+          <button type="button" onClick={reset} className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#cfe0f7] bg-white px-4 text-sm font-bold hover:border-[#0863bc]" style={{ color: BLUE }}>
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />Tra cứu khác</button>
+        </section> : <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
           <div className="border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-6 sm:px-8">
             <p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>FERMATTECH · KHẢO THÍ · {portal === 'school' ? 'NHÀ TRƯỜNG' : 'HỌC SINH / PHỤ HUYNH'}</p>
             <h1 className="mt-2 text-2xl font-bold sm:text-3xl" style={{ color: BLUE }}>Tra cứu thông tin thí sinh</h1>
@@ -308,9 +350,9 @@ export default function CandidateLookupPublic() {
               <Search className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang tra cứu...' : MODE_LABEL[mode]}
             </button>
           </form>
-        </section>
+        </section>}
 
-        <div aria-live="polite" className="mt-6 space-y-6">
+        <div ref={resultRef} aria-live="polite" className="mt-6 scroll-mt-4 space-y-6">
           {people?.map(person => <CandidateResult key={person.code} person={person} mode={shownMode} />)}
           {school && <section className="overflow-hidden rounded-xl border border-[#d7e3f5] bg-white">
             <header className="flex flex-wrap items-end justify-between gap-3 border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-5 sm:px-7">
@@ -335,18 +377,9 @@ export default function CandidateLookupPublic() {
           </section>}
         </div>
 
-        {/* Màn hình nhỏ: một dải thẻ vuốt ngang thay cho hai cột banner, không kéo dài trang. */}
-        {promos.length > 0 && <section aria-label="Cuộc thi đang mở đăng ký" className="mt-8 xl:hidden">
-          <div className="mb-3 flex items-baseline justify-between gap-3">
-            <p className="text-[11px] font-bold uppercase tracking-wide" style={{ color: MUTED }}>Cuộc thi đang mở đăng ký</p>
-            <a href="/dang-ky-du-thi" className="text-sm font-bold" style={{ color: BLUE }}>Xem tất cả</a>
-          </div>
-          <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6">
-            {byDeadline.map(item => <PromoCard key={item.code} item={item} className="w-60 shrink-0 snap-start" />)}
-          </div>
-        </section>}
+        {people?.length ? <PromoStrip items={suggestions} title={`Cuộc thi phù hợp với ${people[0].name}${people[0].grade ? ` (lớp ${people[0].grade})` : ''}`} more />
+          : <PromoStrip items={byDeadline} title="Cuộc thi đang mở đăng ký" more />}
       </main>
-      <PromoRail items={rightRail} title="Đang mở đăng ký" more={moreCount} />
     </div>
 
     <footer className="border-t border-[#d7e3f5] bg-white px-4 py-6 text-center text-xs leading-6" style={{ color: MUTED }}>

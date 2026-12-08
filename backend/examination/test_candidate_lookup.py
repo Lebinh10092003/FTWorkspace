@@ -84,8 +84,11 @@ class CandidateLookupTests(TestCase):
         person = response.data['candidates'][0]
         self.assertEqual((person['code'], person['birthDate']), ('FT-L1', '02/05/2014'))
         rounds = person['participations'][0]['rounds']
-        self.assertEqual([item['date'] for item in rounds], ['11/10/2026', '06/12/2026'])
-        self.assertEqual(rounds[0]['password'], 'secret')
+        # Cả hai đợt đã thi (hôm nay 08/12): mới nhất trước, không còn link/mật khẩu.
+        self.assertEqual([item['date'] for item in rounds], ['06/12/2026', '11/10/2026'])
+        self.assertEqual({item['status'] for item in rounds}, {'past'})
+        self.assertNotIn('password', rounds[1])
+        self.assertNotIn('link', rounds[1])
         self.assertNotIn('score', rounds[0])
         self.assertEqual(person['participations'][0]['competition'], 'Olympic Toán học FermatTech')
 
@@ -109,6 +112,32 @@ class CandidateLookupTests(TestCase):
         self.assertEqual((pending['released'], pending['releaseDate']), (False, '09/12/2026'))
         self.assertNotIn('score', pending)
         self.assertNotIn('password', released)
+
+    def use_three_batches(self):
+        self.session.rounds = [{'id': 'r1', 'name': 'Vòng loại Quốc gia', 'slots': [
+            {'id': 'd1', 'date': '2026-10-11'}, {'id': 'd2', 'date': '2026-12-06'}, {'id': 'd3', 'date': '2027-02-28'}]}]
+        self.session.save()
+        return RoundResult.objects.create(participation=self.old.participation, round_id='r1', round_name='Vòng loại Quốc gia',
+                                          occurrence_id='d3', sbd='FT150003', exam_date='2027-02-28',
+                                          link='https://quilgo.test/3', password='next')
+
+    def test_info_lookup_labels_batches_and_puts_the_next_batch_first(self):
+        self.use_three_batches()
+        rounds = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations'][0]['rounds']
+        self.assertEqual([(item['batch'], item['status']) for item in rounds], [('Đợt 3', 'upcoming'), ('Đợt 2', 'past'), ('Đợt 1', 'past')])
+        self.assertEqual((rounds[0]['link'], rounds[0]['password']), ('https://quilgo.test/3', 'next'))
+
+    def test_score_lookup_marks_each_batch(self):
+        self.use_three_batches()
+        rounds = self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test', sbd='FT150003').data['candidates'][0]['participations'][0]['rounds']
+        self.assertEqual([(item['batch'], item['status']) for item in rounds], [('Đợt 1', 'released'), ('Đợt 2', 'pending'), ('Đợt 3', 'upcoming')])
+        self.assertNotIn('score', rounds[2])
+
+    def test_batch_marked_not_taking_part_is_hidden(self):
+        self.recent.eligibility = 'Không tham gia'
+        self.recent.save()
+        rounds = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations'][0]['rounds']
+        self.assertEqual([item['date'] for item in rounds], ['11/10/2026'])
 
     def add_second_competition(self):
         Competition.objects.create(id='comp-fieo', code='FIEO', name='Olympic Tiếng Anh FermatTech', parent='FT', organizer='FT', sort_key='2')
@@ -143,7 +172,8 @@ class CandidateLookupTests(TestCase):
     def test_info_columns_follow_settings(self):
         save_lookup_settings({'fimo-l': {'info': True, 'infoFields': ['date', 'time']}})
         first = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations'][0]['rounds'][0]
-        self.assertEqual(sorted(first), ['date', 'round', 'time'])
+        # Nhãn đợt và trạng thái luôn có; các cột còn lại theo cài đặt.
+        self.assertEqual(sorted(first), ['batch', 'date', 'round', 'status', 'time'])
 
     def test_manager_saves_settings_and_employee_cannot(self):
         manager = UserProfile.objects.create(email='kt2@example.test', name='KT', role='MANAGER', access_modules=['examination'])

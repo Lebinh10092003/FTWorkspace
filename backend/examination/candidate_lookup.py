@@ -11,6 +11,7 @@ Hai cổng, mỗi cổng hai nút "Tra cứu thông tin dự thi" và "Tra cứu
 Điểm của một vòng chỉ hiện từ ngày thi + 3 ngày (hoặc ngày công bố khai
 trong cấu hình vòng, nếu muộn hơn). Mọi lượt tra cứu bị giới hạn theo IP.
 """
+import datetime
 import hashlib
 import re
 import secrets
@@ -26,8 +27,10 @@ from rest_framework.response import Response
 from authentication.login_throttle import client_ip
 from authentication.permissions import IsAuthenticated, request_role
 
+from .contest_number import not_taking_part
 from .models import Candidate, CandidateParticipation, Competition, RoundResult, SchoolLookupKey
 from .lookup_settings import DEFAULT_INFO_FIELDS, DEFAULT_SCORE_FIELDS, lookup_settings, session_settings
+from .registration_batch import batch_days, result_batch_day
 from .round_scoring import round_config, score_release_date
 from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob, parse_exam_date
 
@@ -92,25 +95,52 @@ def _competitions():
     return {item.id: item for item in Competition.objects.all()}
 
 
+def _exam_day(result):
+    value = parse_exam_date(result.exam_date)
+    return datetime.date.fromisoformat(value) if value else None
+
+
+def batch_label(result, config):
+    """"Đợt k" khi vòng thi chia nhiều đợt (FIMO, FIEO); vòng một ngày thi thì để trống."""
+    days = batch_days(config)
+    if len(days) < 2:
+        return ''
+    day = result_batch_day(result, config or {})
+    return f'Đợt {days.index(day) + 1}' if day in days else ''
+
+
+# Link, tài khoản, mật khẩu chỉ dùng cho đợt sắp thi; đợt đã thi không còn hiện.
+EXAM_ACCESS_FIELDS = ('link', 'account', 'password')
+
+
 def _round_payload(result, session, mode, today, *, private=True, settings=None):
-    """One round as shown on the lookup page; only the columns enabled for the session."""
+    """One round/batch as shown on the lookup page; only the columns enabled for the session.
+
+    ``status``: tra cứu thông tin → ``upcoming`` (chưa thi hoặc chưa xếp ngày) / ``past``;
+    tra cứu điểm → ``upcoming`` (chưa đến ngày thi) / ``pending`` (chờ công bố) / ``released``.
+    """
     settings = settings or {}
     config = round_config(session, result.round_id)
+    day = _exam_day(result)
     room = result.room_name or (result.exam_room.label if result.exam_room_id and result.exam_room else '') or result.location
     values = {
         'sbd': result.sbd, 'date': _date(result.exam_date), 'time': result.time_slot, 'mode': result.mode, 'room': room,
         'link': result.link, 'account': result.account, 'password': result.password, 'eligibility': result.eligibility,
     }
-    row = {'round': result.round_name, 'sbd': result.sbd, 'date': values['date']}
+    row = {'round': result.round_name, 'batch': batch_label(result, config), 'sbd': result.sbd, 'date': values['date']}
     if mode == 'info':
+        past = bool(day and day < today)
+        row['status'] = 'past' if past else 'upcoming'
         fields = settings.get('infoFields', DEFAULT_INFO_FIELDS)
         # Trường không bao giờ thấy mật khẩu làm bài của học sinh.
-        row.update({field: values[field] for field in fields if field in values and (private or field != 'password')})
+        row.update({field: values[field] for field in fields if field in values and (private or field != 'password')
+                    and not (past and field in EXAM_ACCESS_FIELDS)})
         if 'sbd' not in fields:
             row.pop('sbd', None)
         return row
     release = score_release_date(config, result.exam_date)
     released = bool(release and today >= release)
+    row['status'] = 'released' if released else 'upcoming' if day and day > today else 'pending'
     row.update({'released': released, 'releaseDate': release.strftime('%d/%m/%Y') if release else ''})
     if released:
         scores = {'attendance': result.attendance, 'score': result.score, 'scoreRate': result.score_rate,
@@ -120,6 +150,8 @@ def _round_payload(result, session, mode, today, *, private=True, settings=None)
 
 
 def _shown(result, mode):
+    if not_taking_part(result):
+        return False
     if mode == 'score':
         return bool(clean_txt(result.exam_date))
     return any(clean_txt(value) for value in (result.exam_date, result.time_slot, result.sbd, result.link, result.room_name, result.location))
@@ -129,9 +161,13 @@ def _participation_payload(participation, competitions, mode, today, *, private=
     session = participation.session
     competition = competitions.get(session.competition_id)
     settings = session_settings(session.id) or {}
-    rounds = [_round_payload(item, session, mode, today, private=private, settings=settings)
-              for item in sorted(participation.round_results.all(), key=lambda r: (clean_txt(r.exam_date), r.round_name))
-              if _shown(item, mode)]
+    results = sorted((item for item in participation.round_results.all() if _shown(item, mode)),
+                     key=lambda r: (_exam_day(r) or datetime.date.max, r.round_name))
+    rounds = [_round_payload(item, session, mode, today, private=private, settings=settings) for item in results]
+    if mode == 'info':
+        # Đợt sắp thi lên đầu (gần nhất trước), các đợt đã thi xếp sau, mới nhất trước.
+        upcoming = [row for row in rounds if row['status'] == 'upcoming']
+        rounds = upcoming + [row for row in reversed(rounds) if row['status'] == 'past']
     return {
         'competition': (competition.name if competition else '') or session.code,
         'competitionCode': session.code, 'session': session.name,
