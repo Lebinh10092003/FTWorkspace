@@ -8,7 +8,7 @@ import FundingSigningPanel, { type SigningState } from './FundingSigningPanel';
 import {
   ATTACHMENT_OPTIONS, CURRENCIES, DECISION_OPTIONS, FundingProposal, ProposalItem,
   blankProposal, currencyUnit, lineAmount, money, moneySymbolMismatch, newItem,
-  formatProposalNumber, toPayload, totalsOf, validMoneyInput,
+  formatProposalNumber, fromPayload, toPayload, totalsOf, validMoneyInput,
 } from './fundingProposal';
 
 type Props = {
@@ -79,6 +79,28 @@ export default function FundingProposalBuilder({
   const signLocked = !!signState?.locked;
   const [completedDriveUrl, setCompletedDriveUrl] = useState('');
   const completedDraftId = useRef('');
+  const [remote, setRemote] = useState(false);
+  const [remoteError, setRemoteError] = useState('');
+
+  // Opened from a notification (?draft=<id>): load that proposal from the
+  // server instead of the browser's own local draft.
+  useEffect(() => {
+    const linked = new URLSearchParams(window.location.search).get('draft');
+    if (!linked || !/^[0-9a-fA-F-]{36}$/.test(linked)) return;
+    let cancelled = false;
+    fetch(`/api/documents/funding-proposal/${encodeURIComponent(linked)}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    }).then(async response => {
+      const data = await response.json().catch(() => ({}));
+      if (cancelled) return;
+      if (!response.ok) { setRemoteError(data.error || 'Không mở được phiếu từ thông báo.'); return; }
+      completedDraftId.current = '';
+      setValue({ ...fromPayload(data.payload, linked), documentNumber: data.documentNumber || '' });
+      setRemote(!data.isOwner);
+      setSavedAt(null);
+    }).catch(() => { if (!cancelled) setRemoteError('Không mở được phiếu từ thông báo. Kiểm tra kết nối rồi thử lại.'); });
+    return () => { cancelled = true; };
+  }, [idToken]);
 
   useEffect(() => {
     if (currentStorageKey.current !== storageKey) {
@@ -88,7 +110,7 @@ export default function FundingProposalBuilder({
       setCompleted(false);
       return;
     }
-    if (completed) return;
+    if (completed || remote) return;
     try {
       localStorage.setItem(storageKey, JSON.stringify(value));
       setSavedAt(new Date());
@@ -96,7 +118,7 @@ export default function FundingProposalBuilder({
     } catch {
       setDraftError(true);
     }
-  }, [storageKey, value, completed]);
+  }, [storageKey, value, completed, remote]);
 
   useEffect(() => {
     const draftId = value.draftId;
@@ -168,7 +190,9 @@ export default function FundingProposalBuilder({
   };
 
   const startNew = () => {
-    setValue(blankProposal()); setCompleted(false); setSavedAt(null);
+    setValue(blankProposal()); setCompleted(false); setRemote(false); setRemoteError('');
+    window.history.replaceState(null, '', window.location.pathname);
+    setSavedAt(null);
     setError(''); setSaveNotice(''); setCompletedDriveUrl('');
   };
 
@@ -263,9 +287,11 @@ export default function FundingProposalBuilder({
       <main className="min-w-0 flex-1">
         <div className="ft-module-content mx-auto p-5 md:p-7">
           <p role="status" className={`mb-4 text-xs font-semibold ${draftError ? 'text-rose-700' : 'text-slate-600 dark:text-slate-300'}`}>
-            {draftError ? 'Không thể tự lưu bản nháp trên trình duyệt này.'
+            {remote ? 'Bạn đang xem phiếu do người khác lập. Nội dung chỉ để kiểm tra và ký ở khung phía trên.'
+              : draftError ? 'Không thể tự lưu bản nháp trên trình duyệt này.'
               : completed ? 'Phiếu đã hoàn tất. Nội dung bên dưới chỉ để xem lại; hãy tạo phiếu mới để tiếp tục.' : `Bản nháp tự lưu trên trình duyệt này${savedAt ? ` lúc ${savedAt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}` : ''}.`}
           </p>
+          {remoteError && <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-800">{remoteError}</div>}
           {mismatch && <div role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
             {mismatch[0]} có ký hiệu tiền khác {currencyUnit(value.currency)}. Chọn đúng tiền tệ cho toàn phiếu để tính và xuất Word.
           </div>}
@@ -293,7 +319,7 @@ export default function FundingProposalBuilder({
                 onPrint={() => void download()} />
             </div>
             {/* ---------- Form ---------- */}
-            <fieldset disabled={completed || signLocked || downloading || savingToDrive} className="min-w-0 space-y-5">
+            <fieldset disabled={completed || remote || signLocked || downloading || savingToDrive} className="min-w-0 space-y-5">
               <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <h2 className="text-sm font-extrabold uppercase tracking-wide text-blue-700">1. Thông tin đề xuất</h2>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
