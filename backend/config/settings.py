@@ -104,6 +104,13 @@ MEDIA_ROOT = PROJECT_ROOT / "uploads"
 # process for the 30 minutes an operator spends checking the schools.
 CACHES = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    # Giới hạn tra cứu công khai: dùng chung giữa các worker gunicorn.
+    "lookup_throttle": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.getenv("LOOKUP_THROTTLE_CACHE_DIR", os.path.join(tempfile.gettempdir(), "ft-lookup-throttle")),
+        "TIMEOUT": 10 * 60,
+        "OPTIONS": {"MAX_ENTRIES": 20000},
+    },
     "school_sheet": {
         "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
         "LOCATION": os.getenv("SCHOOL_SHEET_CACHE_DIR", os.path.join(tempfile.gettempdir(), "ft-school-sheet-cache")),

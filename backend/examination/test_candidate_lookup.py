@@ -2,7 +2,7 @@
 import datetime
 from unittest.mock import patch
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.test import TestCase
 from rest_framework.test import APIClient
 
@@ -40,6 +40,7 @@ class RoundScoringTests(TestCase):
 class CandidateLookupTests(TestCase):
     def setUp(self):
         cache.clear()
+        caches['lookup_throttle'].clear()
         Competition.objects.create(id='comp-fimo', code='FIMO', name='Olympic Toán học FermatTech', parent='FT', organizer='FT', sort_key='1')
         self.session = ExamSession.objects.create(id='fimo-l', competition_id='comp-fimo', code='FIMO', name='Năm học 2026-2027',
                                                   parent='FT', organizer='FT', time='2026-2027', sort_key='1')
@@ -169,6 +170,17 @@ class CandidateLookupTests(TestCase):
         self.assertEqual((days[-1]['date'], days[-1]['scored'], days[-1]['releaseDate']), ('28/02/2027', 0, '03/03/2027'))
         days = days[:-1]
         self.assertEqual([(day['date'], day['candidates'], day['scored']) for day in days], [('11/10/2026', 2, 2), ('06/12/2026', 1, 1)])
+
+    def test_spoofed_forwarded_for_does_not_reset_the_limit(self):
+        # nginx nối IP thật vào cuối X-Forwarded-For; phần đầu do người gọi tự đặt.
+        for index in range(15):
+            self.client.post('/api/public/examination/lookup/candidate',
+                             {'sessionId': 'fimo-l', 'name': 'Nguyễn Minh Khôi', 'email': 'sai@example.test'}, format='json',
+                             HTTP_X_FORWARDED_FOR=f'10.0.0.{index}, 203.0.113.9', HTTP_X_REAL_IP='203.0.113.9')
+        response = self.client.post('/api/public/examination/lookup/candidate',
+                                    {'sessionId': 'fimo-l', 'name': 'Nguyễn Minh Khôi', 'email': 'me@example.test'}, format='json',
+                                    HTTP_X_FORWARDED_FOR='10.9.9.9, 203.0.113.9', HTTP_X_REAL_IP='203.0.113.9')
+        self.assertEqual(response.status_code, 429)
 
     def test_repeated_failures_are_rate_limited(self):
         for _ in range(15):

@@ -74,10 +74,9 @@ def _normalise_email(value: str) -> str:
 
 
 def _client_ip(request) -> str:
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    if forwarded:
-        return forwarded.split(",", 1)[0].strip()[:50]
-    return str(request.META.get("REMOTE_ADDR", ""))[:50]
+    # Phần đầu X-Forwarded-For do người gọi tự điền được; dùng IP nginx đặt.
+    from .login_throttle import client_ip
+    return client_ip(request)[:50]
 
 
 class GoogleFormLinkError(Exception):

@@ -15,7 +15,7 @@ import hashlib
 import re
 import secrets
 
-from django.core.cache import cache
+from django.core.cache import caches
 from django.db.models import Prefetch
 from django.utils import timezone
 from rest_framework import status
@@ -23,6 +23,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
+from authentication.login_throttle import client_ip
 from authentication.permissions import IsAuthenticated, request_role
 
 from .models import Candidate, CandidateParticipation, Competition, RoundResult, SchoolLookupKey
@@ -38,24 +39,28 @@ MAX_FAILURES = 15
 NOT_FOUND = 'Không tìm thấy thí sinh khớp với thông tin đã nhập. Vui lòng kiểm tra lại họ tên, email (và số báo danh khi tra cứu điểm).'
 
 
+def _throttle():
+    # Bộ đếm dùng chung cho mọi worker gunicorn (LocMem riêng từng worker sẽ nhân giới hạn lên).
+    return caches['lookup_throttle']
+
+
 def _client_key(request, kind):
-    forwarded = request.META.get('HTTP_X_FORWARDED_FOR', '')
-    ip = forwarded.split(',', 1)[0].strip() if forwarded else str(request.META.get('REMOTE_ADDR', ''))
-    return f'candidate-lookup:{kind}:' + hashlib.sha256(ip.encode('utf-8')).hexdigest()
+    return f'candidate-lookup:{kind}:' + hashlib.sha256(client_ip(request).encode('utf-8')).hexdigest()
 
 
 def _bump(key):
-    if cache.add(key, 1, timeout=RATE_WINDOW):
+    throttle = _throttle()
+    if throttle.add(key, 1, timeout=RATE_WINDOW):
         return 1
     try:
-        return cache.incr(key)
+        return throttle.incr(key)
     except ValueError:
-        cache.set(key, 1, timeout=RATE_WINDOW)
+        throttle.set(key, 1, timeout=RATE_WINDOW)
         return 1
 
 
 def _limited(request):
-    if (cache.get(_client_key(request, 'fail')) or 0) >= MAX_FAILURES or _bump(_client_key(request, 'all')) > MAX_REQUESTS:
+    if (_throttle().get(_client_key(request, 'fail')) or 0) >= MAX_FAILURES or _bump(_client_key(request, 'all')) > MAX_REQUESTS:
         return Response({'error': 'Bạn đã tra cứu quá nhiều lần. Vui lòng thử lại sau 10 phút.'},
                         status=status.HTTP_429_TOO_MANY_REQUESTS)
     return None

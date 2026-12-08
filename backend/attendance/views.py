@@ -601,8 +601,8 @@ def timesheet_range(request):
 # Legacy endpoints (kept for backward compatibility)
 # ---------------------------------------------------------------------------
 def _client_ip(request):
-    forwarded = str(request.META.get("HTTP_X_FORWARDED_FOR") or "")
-    return (forwarded.split(",", 1)[0].strip() or str(request.META.get("REMOTE_ADDR") or ""))[:64]
+    from authentication.login_throttle import client_ip
+    return client_ip(request)
 
 
 def _worked_minutes(item, until=None):
