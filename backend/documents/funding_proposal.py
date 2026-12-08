@@ -345,6 +345,20 @@ def build_funding_proposal(data, signatures=None):
 
     _letterhead(document, data)
 
+    def filled(*keys):
+        return any(str(data.get(k) or "").strip() for k in keys)
+
+    comp = data.get("comparison") if isinstance(data.get("comparison"), dict) else {}
+    comp_filled = any(
+        str((comp.get(k) or {}).get(f) or "").strip()
+        for k in ("quantity", "total") if isinstance(comp.get(k), dict)
+        for f in ("previous", "current", "delta"))
+    show_comparison = (str(data.get("kind") or "new") == "adjustment" or comp_filled or filled(
+        "previousApproval", "changeReason", "adjustedTotal", "committedAmount",
+        "remainingAmount", "increaseAmount"))
+    show_advance = filled("advanceAmount", "advanceDocument", "advanceDate")
+    show_decision = filled("decision", "approvedTotal", "conditions")
+
     _para(document, "PHIẾU ĐỀ XUẤT KINH PHÍ", bold=True, size=13,
           align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
     _para(document, "Dùng cho đề xuất mới và điều chỉnh kinh phí", italic=True, size=12,
@@ -359,8 +373,10 @@ def build_funding_proposal(data, signatures=None):
     _para(document, f"Người đề xuất: {_dotted(data.get('proposer'), 18)}"
                     f"     Bộ phận: {_dotted(data.get('department'), 16)}")
     _para(document, f"Công việc/dự án: {_dotted(data.get('project'), 40)}")
-    _para(document, f"Trưởng bộ phận: {_dotted(data.get('departmentHead'), 40)}")
-    _para(document, f"Mục đích, kết quả cần đạt: {_dotted(data.get('purpose'), 34)}")
+    if filled("departmentHead"):
+        _para(document, f"Trưởng bộ phận: {_dotted(data.get('departmentHead'), 40)}")
+    if filled("purpose"):
+        _para(document, f"Mục đích, kết quả cần đạt: {_dotted(data.get('purpose'), 34)}")
     _para(document, f"Hạn cần duyệt: {_short_date(data.get('approvalDeadline'))}", space_after=8)
 
     _para(document, "2. Dự toán và phương án thực hiện", bold=True, space_before=4)
@@ -368,28 +384,33 @@ def build_funding_proposal(data, signatures=None):
     total = _cost_table(document, data)
     _para(document, f"Tổng kinh phí đề nghị (A + B + C): {_dotted(_money(total) if total else '', 20)} {currency_unit}.",
           space_before=6)
-    _para(document, f"Thông tin nhà cung cấp: {_dotted(data.get('supplier'), 36)}")
+    if filled("supplier"):
+        _para(document, f"Thông tin nhà cung cấp: {_dotted(data.get('supplier'), 36)}")
     payment = str(data.get("paymentMethod") or "transfer")
     _para(document, "Thanh toán: "
           + "   ".join(_box(payment == value, label) for value, label in PAYMENT_METHODS) + ";")
-    _para(document,
-          f"Tạm ứng (nếu có): {_dotted(_money(data.get('advanceAmount')), 14)} {currency_unit} "
-          f"tại phiếu số: {_dotted(data.get('advanceDocument'), 6)} "
-          f"{_date_phrase(data.get('advanceDate'), prefix='ngày')}", space_after=8)
+    if show_advance:
+        _para(document,
+              f"Tạm ứng (nếu có): {_dotted(_money(data.get('advanceAmount')), 14)} {currency_unit} "
+              f"tại phiếu số: {_dotted(data.get('advanceDocument'), 6)} "
+              f"{_date_phrase(data.get('advanceDate'), prefix='ngày')}", space_after=8)
 
-    _para(document, "3. Đối chiếu điều chỉnh và hồ sơ kèm theo", bold=True, space_before=4)
-    note = _para(document, "Chỉ điền phần đối chiếu khi điều chỉnh; đề xuất mới ghi “Không áp dụng”.",
-                 italic=True)
-    note.paragraph_format.keep_with_next = True
-    _para(document, f"Căn cứ lần duyệt trước (số phiếu/email, ngày, người duyệt): "
-                    f"{_dotted(data.get('previousApproval'), 16)}")
-    _comparison_table(document, data)
-    _para(document, f"Lý do thay đổi; tác động đến tiến độ, ngân sách: {_dotted(data.get('changeReason'), 24)}",
-          space_before=6)
-    _para(document, f"Tổng sau điều chỉnh: {_dotted(_money(data.get('adjustedTotal')), 12)} {currency_unit}; "
-                    f"đã chi/cam kết: {_dotted(_money(data.get('committedAmount')), 12)} {currency_unit}.")
-    _para(document, f"Số tiền còn phải bố trí: {_dotted(_money(data.get('remainingAmount')), 12)} {currency_unit}; "
-                    f"phần xin tăng: {_dotted(_money(data.get('increaseAmount')), 10)} {currency_unit}.")
+    if show_comparison:
+        _para(document, "3. Đối chiếu điều chỉnh và hồ sơ kèm theo", bold=True, space_before=4)
+        note = _para(document, "Chỉ điền phần đối chiếu khi điều chỉnh; đề xuất mới ghi “Không áp dụng”.",
+                     italic=True)
+        note.paragraph_format.keep_with_next = True
+        _para(document, f"Căn cứ lần duyệt trước (số phiếu/email, ngày, người duyệt): "
+                        f"{_dotted(data.get('previousApproval'), 16)}")
+        _comparison_table(document, data)
+        _para(document, f"Lý do thay đổi; tác động đến tiến độ, ngân sách: {_dotted(data.get('changeReason'), 24)}",
+              space_before=6)
+        _para(document, f"Tổng sau điều chỉnh: {_dotted(_money(data.get('adjustedTotal')), 12)} {currency_unit}; "
+                        f"đã chi/cam kết: {_dotted(_money(data.get('committedAmount')), 12)} {currency_unit}.")
+        _para(document, f"Số tiền còn phải bố trí: {_dotted(_money(data.get('remainingAmount')), 12)} {currency_unit}; "
+                        f"phần xin tăng: {_dotted(_money(data.get('increaseAmount')), 10)} {currency_unit}.")
+    else:
+        _para(document, "3. Hồ sơ kèm theo", bold=True, space_before=4)
 
     selected = set(data.get("attachments") or [])
     first = ATTACHMENTS[:2]
@@ -399,17 +420,19 @@ def build_funding_proposal(data, signatures=None):
     other_label = str(data.get("attachmentOther") or "").strip()
     _para(document, "   ".join(_box(value in selected, label) for value, label in rest)
           + "   " + _box(bool(other_label), f"Tài liệu khác: {_dotted(other_label, 10)}"))
-    _para(document, f"Đường dẫn hồ sơ BNDC: {_dotted(data.get('bndcLink'), 30)}", space_after=8)
+    if filled("bndcLink"):
+        _para(document, f"Đường dẫn hồ sơ BNDC: {_dotted(data.get('bndcLink'), 30)}", space_after=8)
 
     _para(document, "4. Xác nhận và ý kiến kiểm tra", bold=True, space_before=4)
     _para(document, "Người lập chịu trách nhiệm về nhu cầu, số lượng, cấu phần chi phí và việc không "
                     "đề xuất trùng khoản đã được duyệt hoặc thanh toán.", space_after=8)
 
-    decision = str(data.get("decision") or "")
-    _para(document, "5. Phê duyệt của người có thẩm quyền", bold=True, space_before=4)
-    _para(document, "   ".join(_box(decision == value, label) for value, label in DECISIONS))
-    _para(document, f"Tổng mức được duyệt (gồm thuế, phí): {_dotted(_money(data.get('approvedTotal')), 20)} {currency_unit}.")
-    _para(document, f"Điều kiện; người thực hiện; thời hạn: {_dotted(data.get('conditions'), 24)}")
+    if show_decision:
+        decision = str(data.get("decision") or "")
+        _para(document, "5. Phê duyệt của người có thẩm quyền", bold=True, space_before=4)
+        _para(document, "   ".join(_box(decision == value, label) for value, label in DECISIONS))
+        _para(document, f"Tổng mức được duyệt (gồm thuế, phí): {_dotted(_money(data.get('approvedTotal')), 20)} {currency_unit}.")
+        _para(document, f"Điều kiện; người thực hiện; thời hạn: {_dotted(data.get('conditions'), 24)}")
     _para(document, "Ký, ghi rõ họ tên, ngày ký; người phê duyệt ghi thêm chức vụ.",
           italic=True, space_after=6)
 

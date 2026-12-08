@@ -14,6 +14,14 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
     <span className="fp-box">{checked ? '☒' : '☐'} {label}</span>
   );
   const rows = value.items.length ? value.items : [];
+  const filled = (...fields: (string | undefined)[]) => fields.some(f => !!f && String(f).trim() !== '');
+  const c = value.comparison;
+  const showComparison = value.kind === 'adjustment' || filled(
+    value.previousApproval, value.changeReason, value.adjustedTotal, value.committedAmount,
+    value.remainingAmount, value.increaseAmount,
+    c.quantity.previous, c.quantity.current, c.quantity.delta, c.total.previous, c.total.current, c.total.delta);
+  const showAdvance = filled(value.advanceAmount, value.advanceDocument, value.advanceDate);
+  const showDecision = !!value.decision || filled(value.approvedTotal, value.conditions);
 
   return (
     <article className="fp-page" aria-label="Xem trước phiếu đề xuất kinh phí">
@@ -41,8 +49,8 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
       </p>
       <p className="fp-line">Người đề xuất: {dotted(value.proposer, 18)}  Bộ phận: {dotted(value.department, 16)}</p>
       <p className="fp-line">Công việc/dự án: {dotted(value.project, 40)}</p>
-      <p className="fp-line">Trưởng bộ phận: {dotted(value.departmentHead, 40)}</p>
-      <p className="fp-line">Mục đích, kết quả cần đạt: {dotted(value.purpose, 34)}</p>
+      {filled(value.departmentHead) && <p className="fp-line">Trưởng bộ phận: {dotted(value.departmentHead, 40)}</p>}
+      {filled(value.purpose) && <p className="fp-line">Mục đích, kết quả cần đạt: {dotted(value.purpose, 34)}</p>}
       <p className="fp-line">Hạn cần duyệt: {shortDate(value.approvalDeadline)}</p>
 
       <h2 className="fp-section">2. Dự toán và phương án thực hiện</h2>
@@ -91,17 +99,17 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
       </table>
 
       <p className="fp-line">Tổng kinh phí đề nghị (A + B + C): {dotted(money(totals.total), 20)} {unit}.</p>
-      <p className="fp-line">Thông tin nhà cung cấp: {dotted(value.supplier, 36)}</p>
+      {filled(value.supplier) && <p className="fp-line">Thông tin nhà cung cấp: {dotted(value.supplier, 36)}</p>}
       <p className="fp-line">
         Thanh toán: {box(value.paymentMethod === 'transfer', 'Chuyển khoản')} {box(value.paymentMethod === 'cash', 'Tiền mặt')};
       </p>
-      <p className="fp-line">
+      {showAdvance && <p className="fp-line">
         Tạm ứng (nếu có): {dotted(money(toNumber(value.advanceAmount, value.currency)), 14)} {unit} tại phiếu số:{' '}
         {dotted(value.advanceDocument, 6)} {dateWords(value.advanceDate, 'ngày')}
-      </p>
+      </p>}
 
-      <h2 className="fp-section">3. Đối chiếu điều chỉnh và hồ sơ kèm theo</h2>
-      <p className="fp-note">Chỉ điền phần đối chiếu khi điều chỉnh; đề xuất mới ghi “Không áp dụng”.</p>
+      <h2 className="fp-section">{showComparison ? '3. Đối chiếu điều chỉnh và hồ sơ kèm theo' : '3. Hồ sơ kèm theo'}</h2>
+      {showComparison && <>
       <p className="fp-line">Căn cứ lần duyệt trước (số phiếu/email, ngày, người duyệt): {dotted(value.previousApproval, 16)}</p>
       <table className="fp-table">
         <thead>
@@ -132,6 +140,7 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
         Số tiền còn phải bố trí: {dotted(money(toNumber(value.remainingAmount, value.currency)), 12)} {unit}; phần xin tăng:{' '}
         {dotted(money(toNumber(value.increaseAmount, value.currency)), 10)} {unit}.
       </p>
+      </>}
       <p className="fp-line">
         Hồ sơ kèm theo: {ATTACHMENT_OPTIONS.slice(0, 2).map(option => (
           <React.Fragment key={option.value}>{box(value.attachments.includes(option.value), option.label)} </React.Fragment>
@@ -143,7 +152,7 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
         ))}
         {box(!!value.attachmentOther.trim(), `Tài liệu khác: ${dotted(value.attachmentOther, 10)}`)}
       </p>
-      <p className="fp-line">Đường dẫn hồ sơ BNDC: {dotted(value.bndcLink, 30)}</p>
+      {filled(value.bndcLink) && <p className="fp-line">Đường dẫn hồ sơ BNDC: {dotted(value.bndcLink, 30)}</p>}
 
       <h2 className="fp-section">4. Xác nhận và ý kiến kiểm tra</h2>
       <p className="fp-line">
@@ -152,6 +161,7 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
       </p>
 
       <h2 className="fp-section">5. Phê duyệt của người có thẩm quyền</h2>
+      {showDecision && <>
       <p className="fp-line">
         {DECISION_OPTIONS.map(option => (
           <React.Fragment key={option.value}>{box(value.decision === option.value, option.label)} </React.Fragment>
@@ -159,6 +169,7 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
       </p>
       <p className="fp-line">Tổng mức được duyệt (gồm thuế, phí): {dotted(money(toNumber(value.approvedTotal, value.currency)), 20)} {unit}.</p>
       <p className="fp-line">Điều kiện; người thực hiện; thời hạn: {dotted(value.conditions, 24)}</p>
+      </>}
       <p className="fp-note">Ký, ghi rõ họ tên, ngày ký; người phê duyệt ghi thêm chức vụ.</p>
 
       <table className="fp-signatures">

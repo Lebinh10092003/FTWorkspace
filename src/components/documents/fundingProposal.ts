@@ -214,3 +214,28 @@ export const toPayload = (proposal: FundingProposal) => ({
       amount: lineAmount(item, proposal.currency) || '',
     })),
 });
+
+/** Rebuild an editable proposal from the payload stored on the server
+ *  (used when a signer opens a proposal from a notification). */
+export const fromPayload = (payload: Record<string, any> | null | undefined, draftId: string): FundingProposal => {
+  const base = blankProposal();
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const text = (v: unknown) => (v === undefined || v === null ? '' : String(v));
+  const row = (r: any): ComparisonRow => ({ previous: text(r?.previous), current: text(r?.current), delta: text(r?.delta) });
+  const merged: FundingProposal = { ...base, ...p, draftId } as FundingProposal;
+  for (const key of ['vatRate', 'otherCost', 'advanceAmount', 'adjustedTotal', 'committedAmount', 'remainingAmount', 'increaseAmount', 'approvedTotal'] as const) {
+    merged[key] = text(p[key]);
+  }
+  merged.driveUrl = '';
+  merged.numberingMode = 'automatic';
+  merged.kind = p.kind === 'adjustment' ? 'adjustment' : 'new';
+  merged.paymentMethod = p.paymentMethod === 'cash' ? 'cash' : 'transfer';
+  merged.currency = typeof p.currency === 'string' && p.currency ? p.currency : 'VND';
+  merged.items = (Array.isArray(p.items) ? p.items : []).map((item: any, index: number) => ({
+    id: `item-${draftId}-${index}`, description: text(item?.description), unit: text(item?.unit),
+    quantity: text(item?.quantity), unitPrice: text(item?.unitPrice),
+  }));
+  merged.comparison = { quantity: row(p.comparison?.quantity), total: row(p.comparison?.total) };
+  merged.attachments = Array.isArray(p.attachments) ? p.attachments : [];
+  return merged;
+};

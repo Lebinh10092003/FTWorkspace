@@ -280,7 +280,8 @@ class FundingProposalDocxTests(TestCase):
         self.assertIn("Số: 46/PĐXKP-FT", self.document_text(content))
 
     def test_the_form_keeps_its_official_headings(self):
-        _, content = build_funding_proposal(self.payload())
+        _, content = build_funding_proposal(
+            {**self.payload(), "kind": "adjustment"})
         xml = self.document_text(content)
         for heading in [
             "PHIẾU ĐỀ XUẤT KINH PHÍ",
@@ -292,6 +293,13 @@ class FundingProposalDocxTests(TestCase):
             "5. Phê duyệt của người có thẩm quyền",
         ]:
             self.assertIn(heading, xml, heading)
+
+    def test_new_proposal_hides_empty_optional_sections(self):
+        _, content = build_funding_proposal({**self.payload(), "decision": ""})
+        xml = self.document_text(content)
+        self.assertNotIn("Đối chiếu điều chỉnh", xml)
+        self.assertNotIn("5. Phê duyệt của người có thẩm quyền", xml)
+        self.assertIn("3. Hồ sơ kèm theo", xml)
 
     def test_a4_margins_and_centered_motto_rule(self):
         _, content = build_funding_proposal(self.payload())
