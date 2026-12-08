@@ -7,6 +7,7 @@ import type { Candidate, Competition, DraftDate, ExaminationModuleProps as Props
 import ClassDetail from "./examination/ClassDetail";
 import TrainingClasses, { initialTrainingCourses, type TrainingCourse, type TrainingTeacher } from "./examination/TrainingClasses";
 import Partners, { demoPartners, type Partner } from "./examination/Partners";
+const CandidateLookupAdmin = React.lazy(() => import("./examination/CandidateLookupAdmin"));
 import ImportData from "./examination/ImportData";
 import SessionSheetSources from "./examination/SessionSheetSources";
 import { AiConfig, PaperCreate, PaperEditor, PaperLibrary } from "./examination/ExamPapers";
@@ -2193,6 +2194,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     classes,
     teachers: teachersPage,
     partners: partnersPage,
+    lookup: !isGuest && <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở cài đặt tra cứu…</p>}><CandidateLookupAdmin idToken={idToken || ""} /></React.Suspense>,
     import: importPage,
     papers: <PaperLibrary {...paperProps} />,
     blueprints: <BlueprintLibrary {...paperProps} />,

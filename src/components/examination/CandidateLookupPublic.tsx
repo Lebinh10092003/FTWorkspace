@@ -18,7 +18,7 @@ type LookupRound = {
 type LookupParticipation = { competition: string; competitionCode: string; session: string; registrationUnit?: string; rounds: LookupRound[] };
 type LookupCandidate = { code: string; name: string; birthDate: string; grade: string; className: string; school: string; phone: string; email: string; participations: LookupParticipation[] };
 type SchoolStudent = LookupParticipation & { code: string; name: string; birthDate: string; grade: string; className: string };
-type LookupCompetition = { sessionId: string; code: string; name: string; session: string };
+type LookupCompetition = { sessionId: string; code: string; name: string; session: string; modes: Mode[]; note?: string };
 
 const NAVY = '#17385e';
 const BLUE = '#0863bc';
@@ -56,8 +56,9 @@ function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
     return <div className="rounded-lg border border-[#cfe0f7] bg-[#edf5ff] p-4 text-center sm:p-5">
       <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{title}{item.sbd ? ` · SBD ${item.sbd}` : ''}</p>
       {item.released ? <>
-        <p className="mt-3 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Điểm bài thi</p>
-        <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Chưa có điểm'}</p>
+        {('scoreRate' in item || 'score' in item) && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Điểm bài thi</p>
+        <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Chưa có điểm'}</p></>}
+        {item.attendance && <p className="mt-1 text-sm" style={{ color: MUTED }}>Trạng thái dự thi: <b style={{ color: NAVY }}>{item.attendance}</b></p>}
         {item.score && item.scoreRate && <p className="mt-1 text-sm" style={{ color: MUTED }}>{item.score} điểm</p>}
         {item.result && <><p className="mt-4 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Kết quả</p>
           <p className="text-lg font-bold" style={{ color: BLUE }}>{item.result}</p></>}
@@ -136,9 +137,14 @@ function schoolRows(students: SchoolStudent[]) {
   return students.flatMap(student => (student.rounds.length ? student.rounds : [{ round: '' } as LookupRound]).map(round => ({ student, round })));
 }
 
+function visibleColumns(mode: Mode, students: SchoolStudent[]) {
+  const rows = schoolRows(students);
+  return schoolColumns(mode).filter(([, value], index) => index < 7 || rows.some(({ student, round }) => value(student, round)));
+}
+
 async function exportSchool(school: string, mode: Mode, students: SchoolStudent[]) {
   const XLSX = await import('xlsx');
-  const columns = schoolColumns(mode);
+  const columns = visibleColumns(mode, students);
   const sheet = XLSX.utils.aoa_to_sheet([columns.map(([label]) => label), ...schoolRows(students).map(({ student, round }) => columns.map(([, value]) => value(student, round)))]);
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(book, sheet, mode === 'score' ? 'Điểm' : 'Thông tin dự thi');
@@ -222,12 +228,20 @@ export default function CandidateLookupPublic() {
     } finally { setBusy(false); }
   };
 
-  const columns = schoolColumns(shownMode);
+  const chosen = competitions.find(item => item.sessionId === fields.sessionId);
+  const modeOpen = (value: Mode) => !chosen || chosen.modes.includes(value);
+  const pickCompetition = (event: React.ChangeEvent<HTMLSelectElement>) => {
+    const next = competitions.find(item => item.sessionId === event.target.value);
+    setFields(current => ({ ...current, sessionId: event.target.value }));
+    if (next && !next.modes.includes(mode) && next.modes.length) { setMode(next.modes[0]); reset(); }
+  };
   const schoolCodes = useMemo(() => [...new Set((school?.students || []).map(item => item.competitionCode))], [school]);
   const schoolShown = (school?.students || []).filter(item => !schoolFilter || item.competitionCode === schoolFilter);
+  // Bảng và file Excel chỉ giữ các cột có dữ liệu (cột bị tắt trong cài đặt không hiện).
+  const columns = visibleColumns(shownMode, schoolShown);
   const half = Math.ceil(promos.length / 2);
-  const competitionField = <Field label="Cuộc thi" required hint="Chọn cuộc thi cần tra cứu.">
-    <select required value={fields.sessionId} onChange={set('sessionId')} className={input}>
+  const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : 'Chọn cuộc thi cần tra cứu.')}>
+    <select required value={fields.sessionId} onChange={pickCompetition} className={input}>
       <option value="">--</option>
       {competitions.map(item => <option key={item.sessionId} value={item.sessionId}>{item.code} · {item.name} ({item.session})</option>)}
     </select>
@@ -257,8 +271,9 @@ export default function CandidateLookupPublic() {
           </div>
           <form onSubmit={submit} className="space-y-5 px-5 py-6 sm:px-8">
             <div className="grid grid-cols-2 gap-2 sm:max-w-md">
-              {(['info', 'score'] as Mode[]).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => { setMode(value); reset(); }}
-                className={`min-h-12 rounded-xl border px-3 text-sm font-bold transition ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
+              {(['info', 'score'] as Mode[]).map(value => <button key={value} type="button" aria-pressed={mode === value} disabled={!modeOpen(value)}
+                title={modeOpen(value) ? undefined : 'Cuộc thi đã chọn chưa mở mục này'} onClick={() => { setMode(value); reset(); }}
+                className={`min-h-12 rounded-xl border px-3 text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
                 style={mode === value ? undefined : { color: BLUE }}>{MODE_LABEL[value]}</button>)}
             </div>
             {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">

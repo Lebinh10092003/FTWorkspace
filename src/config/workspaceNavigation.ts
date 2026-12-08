@@ -27,6 +27,7 @@ import {
   Newspaper,
   Package,
   PackageSearch,
+  ScanSearch,
   Presentation,
   QrCode,
   Radio,
@@ -230,6 +231,7 @@ export const EXAMINATION_NAV: ModuleNavItem[] = [
   { id: 'registration-forms', label: 'Form đăng ký', icon: FileSignature, requires: 'member' },
   { id: 'unmatched-transfers', label: 'Khoản thu cần tra soát', icon: ReceiptText, requires: 'member' },
   { id: 'partners', label: 'Đối tác', icon: Handshake },
+  { id: 'lookup', label: 'Tra cứu thí sinh', icon: ScanSearch },
   {
     id: 'class-group',
     label: 'Lớp ôn tập',

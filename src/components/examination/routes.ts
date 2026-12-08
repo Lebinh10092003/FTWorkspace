@@ -13,6 +13,7 @@ const listRoutes: Record<string, ExaminationPage> = {
   'classes': 'classes',
   'teachers': 'teachers',
   'partners': 'partners',
+  'lookup': 'lookup',
   'import': 'import',
   'papers': 'papers',
   'blueprints': 'blueprints',
@@ -59,6 +60,7 @@ export function examinationPathFor(page: ExaminationPage, id = ''): string {
     case 'teachers': return '/examination/teachers';
     case 'teacher-detail': return encoded ? `/examination/teachers/${encoded}` : '/examination/teachers';
     case 'partners': return encoded ? `/examination/partners/${encoded}` : '/examination/partners';
+    case 'lookup': return '/examination/lookup';
     case 'import': return '/examination/import';
     case 'papers': return '/examination/papers';
     case 'blueprints': return '/examination/blueprints';

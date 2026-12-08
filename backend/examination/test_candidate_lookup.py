@@ -8,6 +8,7 @@ from rest_framework.test import APIClient
 
 from authentication.models import SystemConfig, UserProfile
 from .candidate_lookup import hash_lookup_key
+from .lookup_settings import save_lookup_settings
 from .models import Candidate, CandidateParticipation, Competition, ExamSession, LogNote, RoundResult, SchoolLookupKey, SchoolRegistration
 from .round_scoring import clean_round_scoring, formatted_score, score_release_date
 
@@ -61,6 +62,7 @@ class CandidateLookupTests(TestCase):
         other = CandidateParticipation.objects.create(candidate=self.sibling, session=self.session)
         RoundResult.objects.create(participation=other, round_id='r1', round_name='Vòng loại Quốc gia', occurrence_id='d1',
                                    sbd='130099', exam_date='2026-10-11', score='90/100')
+        save_lookup_settings({'fimo-l': {'info': True, 'score': True}, 'fieo-l': {'info': True, 'score': True}})
         self.client = APIClient()
         self.today = patch('examination.candidate_lookup.timezone.localdate', return_value=TODAY)
         self.today.start()
@@ -119,13 +121,41 @@ class CandidateLookupTests(TestCase):
     def test_competition_list_and_filter_for_a_candidate_with_several_competitions(self):
         self.add_second_competition()
         listed = self.client.get('/api/public/examination/lookup/competitions').data['competitions']
-        self.assertEqual([item['code'] for item in listed], ['FIMO', 'FIEO'])
+        self.assertEqual([(item['code'], item['modes']) for item in listed], [('FIMO', ['info', 'score']), ('FIEO', ['info', 'score'])])
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='').status_code, 400)
         fimo = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations']
         self.assertEqual([item['competitionCode'] for item in fimo], ['FIMO'])
         only = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='fieo-l').data['candidates'][0]['participations']
         self.assertEqual([item['competitionCode'] for item in only], ['FIEO'])
         self.assertEqual(self.lookup(name='Nguyễn Tuấn Anh', email='me@example.test', sessionId='fieo-l').status_code, 404)
+
+    def test_settings_hide_sessions_refuse_closed_modes_and_filter_columns(self):
+        save_lookup_settings({'fimo-l': {'info': False, 'score': True, 'scoreFields': ['scoreRate', 'result']}})
+        listed = self.client.get('/api/public/examination/lookup/competitions').data['competitions']
+        self.assertEqual([(item['sessionId'], item['modes']) for item in listed], [('fimo-l', ['score'])])
+        refused = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test')
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('chưa mở tra cứu thông tin', refused.data['error'])
+        released = self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test', sbd='130035').data['candidates'][0]['participations'][0]['rounds'][0]
+        self.assertEqual((released.get('score'), released['scoreRate'], released['result']), (None, '62%', 'Đã vượt qua Vòng loại Quốc gia'))
+
+    def test_info_columns_follow_settings(self):
+        save_lookup_settings({'fimo-l': {'info': True, 'infoFields': ['date', 'time']}})
+        first = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').data['candidates'][0]['participations'][0]['rounds'][0]
+        self.assertEqual(sorted(first), ['date', 'round', 'time'])
+
+    def test_manager_saves_settings_and_employee_cannot(self):
+        manager = UserProfile.objects.create(email='kt2@example.test', name='KT', role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(manager)
+        data = self.client.get('/api/examination/lookup/settings').data
+        fimo = next(item for item in data['sessions'] if item['sessionId'] == 'fimo-l')
+        self.assertEqual(fimo['candidates'], 2)
+        self.assertEqual(fimo['rounds'][0]['days'][0]['releaseDate'], '14/10/2026')
+        response = self.client.put('/api/examination/lookup/settings', {'sessions': {'fimo-l': {'info': True, 'score': False}, 'nope': {'info': True}}}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item['code'] for item in self.client.get('/api/public/examination/lookup/competitions').data['competitions']], ['FIMO'])
+        self.client.force_authenticate(UserProfile.objects.create(email='nv2@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
+        self.assertEqual(self.client.put('/api/examination/lookup/settings', {'sessions': {}}, format='json').status_code, 403)
 
     def test_repeated_failures_are_rate_limited(self):
         for _ in range(15):
@@ -164,6 +194,17 @@ class SchoolLookupTests(CandidateLookupTests):
         self.client.force_authenticate(None)
         self.assertEqual(self.school(first).status_code, 403)
         self.assertEqual(self.school(second).status_code, 200)
+
+    def test_school_list_and_bulk_keys_for_schools_without_one(self):
+        manager = UserProfile.objects.create(email='kt3@example.test', name='KT', role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(manager)
+        schools = self.client.get('/api/examination/lookup/schools').data['schools']
+        self.assertEqual([(row['partnerId'], row['students'], row['hasKey']) for row in schools], [('p-cg', 1, False)])
+        issued = self.client.post('/api/examination/lookup/schools', {'missingOnly': True}, format='json').data['issued']
+        self.assertEqual([row['partnerId'] for row in issued], ['p-cg'])
+        self.assertEqual(self.client.post('/api/examination/lookup/schools', {'missingOnly': True}, format='json').status_code, 400)
+        self.client.force_authenticate(None)
+        self.assertEqual(self.school(issued[0]['key']).status_code, 200)
 
     def test_employees_cannot_create_school_keys(self):
         self.client.force_authenticate(UserProfile.objects.create(email='nv@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))

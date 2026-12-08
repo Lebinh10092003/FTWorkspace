@@ -26,6 +26,7 @@ from rest_framework.response import Response
 from authentication.permissions import IsAuthenticated, request_role
 
 from .models import Candidate, CandidateParticipation, Competition, RoundResult, SchoolLookupKey
+from .lookup_settings import DEFAULT_INFO_FIELDS, DEFAULT_SCORE_FIELDS, lookup_settings, session_settings
 from .round_scoring import round_config, score_release_date
 from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob
 
@@ -82,25 +83,30 @@ def _competitions():
     return {item.id: item for item in Competition.objects.all()}
 
 
-def _round_payload(result, session, mode, today, *, private=True):
+def _round_payload(result, session, mode, today, *, private=True, settings=None):
+    """One round as shown on the lookup page; only the columns enabled for the session."""
+    settings = settings or {}
     config = round_config(session, result.round_id)
-    row = {
-        'round': result.round_name, 'sbd': result.sbd, 'date': _date(result.exam_date),
-        'time': result.time_slot, 'mode': result.mode,
-        'room': result.room_name or (result.exam_room.label if result.exam_room_id and result.exam_room else ''),
-        'location': result.location, 'eligibility': result.eligibility,
+    room = result.room_name or (result.exam_room.label if result.exam_room_id and result.exam_room else '') or result.location
+    values = {
+        'sbd': result.sbd, 'date': _date(result.exam_date), 'time': result.time_slot, 'mode': result.mode, 'room': room,
+        'link': result.link, 'account': result.account, 'password': result.password, 'eligibility': result.eligibility,
     }
+    row = {'round': result.round_name, 'sbd': result.sbd, 'date': values['date']}
     if mode == 'info':
-        row.update({'link': result.link, 'account': result.account})
-        if private:
-            row['password'] = result.password
+        fields = settings.get('infoFields', DEFAULT_INFO_FIELDS)
+        # Trường không bao giờ thấy mật khẩu làm bài của học sinh.
+        row.update({field: values[field] for field in fields if field in values and (private or field != 'password')})
+        if 'sbd' not in fields:
+            row.pop('sbd', None)
         return row
     release = score_release_date(config, result.exam_date)
     released = bool(release and today >= release)
     row.update({'released': released, 'releaseDate': release.strftime('%d/%m/%Y') if release else ''})
     if released:
-        row.update({'attendance': result.attendance, 'score': result.score, 'scoreRate': result.score_rate,
-                    'rank': result.rank, 'result': result.result})
+        scores = {'attendance': result.attendance, 'score': result.score, 'scoreRate': result.score_rate,
+                  'rank': result.rank, 'result': result.result}
+        row.update({field: scores[field] for field in settings.get('scoreFields', DEFAULT_SCORE_FIELDS) if field in scores})
     return row
 
 
@@ -113,7 +119,8 @@ def _shown(result, mode):
 def _participation_payload(participation, competitions, mode, today, *, private=True):
     session = participation.session
     competition = competitions.get(session.competition_id)
-    rounds = [_round_payload(item, session, mode, today, private=private)
+    settings = session_settings(session.id) or {}
+    rounds = [_round_payload(item, session, mode, today, private=private, settings=settings)
               for item in sorted(participation.round_results.all(), key=lambda r: (clean_txt(r.exam_date), r.round_name))
               if _shown(item, mode)]
     return {
@@ -139,13 +146,24 @@ def lookup_competitions(request):
     """Các kỳ thi có thí sinh; người tra cứu bắt buộc chọn một cuộc thi (chốt 08/12/2026)."""
     from .models import ExamSession
     competitions = _competitions()
-    session_ids = set(CandidateParticipation.objects.values_list('session_id', flat=True).distinct())
+    settings = lookup_settings()
+    enabled = {key for key, value in settings.items() if value['info'] or value['score']}
     items = []
-    for session in ExamSession.objects.filter(id__in=session_ids).order_by('sort_key'):
+    for session in ExamSession.objects.filter(id__in=enabled).order_by('sort_key'):
         competition = competitions.get(session.competition_id)
         items.append({'sessionId': session.id, 'code': session.code,
-                      'name': (competition.name if competition else '') or session.code, 'session': session.name})
+                      'name': (competition.name if competition else '') or session.code, 'session': session.name,
+                      'modes': [mode for mode in ('info', 'score') if settings[session.id][mode]],
+                      'note': settings[session.id]['note']})
     return Response({'competitions': items})
+
+
+def _mode_refused(data, mode):
+    settings = session_settings(_session_filter(data))
+    if not settings or not (settings['score'] if mode == 'score' else settings['info']):
+        label = 'tra cứu điểm' if mode == 'score' else 'tra cứu thông tin dự thi'
+        return Response({'error': f'Cuộc thi này chưa mở {label}.'}, status=status.HTTP_400_BAD_REQUEST)
+    return None
 
 
 @api_view(['POST'])
@@ -162,6 +180,9 @@ def candidate_lookup(request):
     phone, birth, sbd = _digits(data.get('phone')), clean_txt(data.get('birthDate')), clean_txt(data.get('sbd'))
     if not _session_filter(data):
         return Response({'error': 'Vui lòng chọn cuộc thi cần tra cứu.'}, status=status.HTTP_400_BAD_REQUEST)
+    refused = _mode_refused(data, mode)
+    if refused:
+        return refused
     if not normalise_str(name) or not EMAIL.fullmatch(email):
         return Response({'error': 'Vui lòng nhập họ tên và email đã đăng ký.'}, status=status.HTTP_400_BAD_REQUEST)
     if mode == 'score' and not sbd:
@@ -218,6 +239,17 @@ def new_lookup_key():
     return '-'.join(raw[index:index + 4] for index in range(0, 12, 4))
 
 
+def issue_lookup_key(partner_id, request):
+    """Create or replace a school's key; returns (plain key, record). The key is shown once."""
+    from .views import append_audit
+    key = new_lookup_key()
+    actor = getattr(request.user, 'email', '') or ''
+    record, created = SchoolLookupKey.objects.update_or_create(
+        partner_id=partner_id, defaults={'key_hash': hash_lookup_key(key), 'key_hint': key[-4:], 'created_by': actor})
+    append_audit(f'partner-{partner_id}', f'{"Tạo" if created else "Đổi"} mã tra cứu thông tin thí sinh cho trường (…{key[-4:]}).', request)
+    return key, record
+
+
 def _partner(partner_id):
     from .views import persisted_partners
     return next((item for item in persisted_partners() if item['id'] == partner_id), None)
@@ -236,6 +268,9 @@ def school_lookup(request):
     key = clean_txt(data.get('key'))
     if not _session_filter(data):
         return Response({'error': 'Vui lòng chọn cuộc thi cần tra cứu.'}, status=status.HTTP_400_BAD_REQUEST)
+    refused = _mode_refused(data, mode)
+    if refused:
+        return refused
     if len(re.sub(r'[^A-Za-z0-9]', '', key)) < 8:
         return Response({'error': 'Vui lòng nhập mã khóa của trường.'}, status=status.HTTP_400_BAD_REQUEST)
     record = SchoolLookupKey.objects.filter(key_hash=hash_lookup_key(key)).first()
@@ -264,7 +299,6 @@ def school_lookup(request):
 @permission_classes([IsAuthenticated])
 def partner_lookup_key(request, partner_id):
     """Khảo thí xem trạng thái hoặc tạo/đổi mã khóa tra cứu của một trường."""
-    from .views import append_audit
     if request_role(request) not in {'ADMIN', 'MANAGER'}:
         return Response({'error': 'Chỉ quản lý được tạo mã tra cứu cho trường.'}, status=status.HTTP_403_FORBIDDEN)
     partner = _partner(partner_id)
@@ -274,9 +308,5 @@ def partner_lookup_key(request, partner_id):
     if request.method == 'GET':
         return Response({'exists': bool(record), 'hint': record.key_hint if record else '',
                          'updatedAt': record.updated_at.isoformat() if record else ''})
-    key = new_lookup_key()
-    actor = getattr(request.user, 'email', '') or ''
-    record, created = SchoolLookupKey.objects.update_or_create(
-        partner_id=partner_id, defaults={'key_hash': hash_lookup_key(key), 'key_hint': key[-4:], 'created_by': actor})
-    append_audit(f'partner-{partner_id}', f'{"Tạo" if created else "Đổi"} mã tra cứu thông tin thí sinh cho trường (…{key[-4:]}).', request)
+    key, record = issue_lookup_key(partner_id, request)
     return Response({'key': key, 'exists': True, 'hint': record.key_hint, 'updatedAt': record.updated_at.isoformat()})
