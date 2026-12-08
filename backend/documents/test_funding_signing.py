@@ -222,3 +222,27 @@ class FundingSigningTests(TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertEqual(self.record().status, 'done')
         self.assertIsNone(self.record().saved_to_drive_at)
+
+    @override_settings(FUNDING_PROXY_SIGNER_EMAILS=['staff@example.test'])
+    def test_proxy_sign_for_manager(self):
+        self.submit()
+        state = self.staff_c.get(self.url()).data
+        self.assertTrue(state['canProxySign'])
+        response = self.staff_c.post(self.url('proxy-sign'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['status'], 'wait_accountant')
+        sig = self.record().signatures[1]
+        self.assertEqual((sig['step'], sig['email'], sig['proxy_by']), (2, 'head@example.test', 'staff@example.test'))
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+
+    def test_proxy_sign_denied_when_not_allowlisted(self):
+        self.submit()
+        self.assertFalse(self.staff_c.get(self.url()).data['canProxySign'])
+        self.assertEqual(self.staff_c.post(self.url('proxy-sign')).status_code, 403)
+
+    @override_settings(FUNDING_PROXY_SIGNER_EMAILS=['staff@example.test', 'other@example.test'])
+    def test_proxy_sign_only_owner_and_manager_needs_signature(self):
+        self.submit()
+        self.assertEqual(self.other_c.post(self.url('proxy-sign')).status_code, 403)
+        UserSignature.objects.filter(user=self.head).delete()
+        self.assertEqual(self.staff_c.post(self.url('proxy-sign')).status_code, 400)

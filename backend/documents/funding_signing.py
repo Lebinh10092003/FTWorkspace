@@ -33,6 +33,18 @@ def is_accountant(email):
     return str(email or "").strip().lower() in accountant_emails()
 
 
+def proxy_signer_emails():
+    return {str(e).strip().lower() for e in getattr(settings, "FUNDING_PROXY_SIGNER_EMAILS", []) if str(e).strip()}
+
+
+def can_proxy_sign(record, email):
+    """Owner on the proxy list may sign the manager box while the manager is away."""
+    manager = manager_email(record)
+    return (record.status == Record.STATUS_WAIT_MANAGER and bool(manager) and email in proxy_signer_emails()
+            and email == record.owner_email.lower() and email != manager
+            and not any(s.get("step") == STEP_MANAGER for s in record.signatures or []))
+
+
 def is_admin(request):
     return request_role(request) == "ADMIN"
 
@@ -88,13 +100,16 @@ def display_name(email):
     return (profile.name if profile and profile.name else email)
 
 
-def make_signature(record, step, email, image_png, name=None):
-    return {
+def make_signature(record, step, email, image_png, name=None, proxy_by=None):
+    data = {
         "step": step, "email": email, "name": name or display_name(email),
         "signed_at": timezone.now().isoformat(),
         "content_hash": content_hash(record.payload),
         "image": base64.b64encode(image_png).decode("ascii"),
     }
+    if proxy_by:
+        data["proxy_by"] = proxy_by
+    return data
 
 
 def signature_image(email):
@@ -127,7 +142,7 @@ def public_signatures(record, viewer_email):
     """Name and time for everyone; the image only to its own signer."""
     out = []
     for s in record.signatures or []:
-        item = {k: s.get(k, "") for k in ("step", "email", "name", "signed_at")}
+        item = {k: s.get(k, "") for k in ("step", "email", "name", "signed_at", "proxy_by")}
         if s.get("email") == viewer_email:
             item["image"] = "data:image/png;base64," + s.get("image", "")
         out.append(item)
@@ -149,6 +164,8 @@ def public_state(record, request):
         "payload": record.payload, "fileTitle": record.file_title,
         "isOwner": owner,
         "canSign": expected, "canReject": expected,
+        "canProxySign": can_proxy_sign(record, email),
+        "proxyManagerName": display_name(manager_email(record)) if manager_email(record) else "",
         "canRevoke": owner and record.status != Record.STATUS_DRAFT,
         "canArchive": record.status == Record.STATUS_DONE and (is_accountant(email) or is_admin(request)),
         "canPrint": can_view(record, request),

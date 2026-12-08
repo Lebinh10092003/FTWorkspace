@@ -130,6 +130,37 @@ def funding_proposal_sign(request, draft_id):
 
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_proxy_sign(request, draft_id):
+    """Owner (allow-listed) signs the manager box with the manager's saved signature."""
+    email = fs.email_of(request.user)
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        if not fs.can_proxy_sign(record, email):
+            return _err("Bạn không được ký thay ở bước này.", http.HTTP_403_FORBIDDEN)
+        manager = fs.manager_email(record)
+        image = fs.signature_image(manager)
+        if not image:
+            return _err("Phụ trách bộ phận chưa lưu chữ ký trong hồ sơ.")
+        record.signatures = [*record.signatures, fs.make_signature(
+            record, fs.STEP_MANAGER, manager, image, proxy_by=email)]
+        record.status = Record.STATUS_WAIT_ACCOUNTANT
+        record.save(update_fields=["signatures", "status", "updated_at"])
+    logger.warning("Funding proposal %s: %s signed the manager box on behalf of %s", record.draft_id, email, manager)
+    name, manager_name = fs.display_name(email), fs.display_name(manager)
+    fs.notify(record, kind="wait_accountant", emails=sorted(fs.accountant_emails()),
+              title="Phiếu đề xuất kinh phí chờ kế toán ký",
+              message=f"{name} đã ký thay {manager_name} (đã được đồng ý) cho {fs.label(record)}. Vui lòng kiểm tra và ký.",
+              severity="warning")
+    fs.notify(record, kind="proxy_signed", emails=[manager], title="Phiếu của bạn đã được ký thay",
+              message=f"{name} đã ký thay bạn cho {fs.label(record)}. Nếu không đồng ý, báo kế toán từ chối phiếu.",
+              severity="info")
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
 def funding_proposal_reject(request, draft_id):
     email = fs.email_of(request.user)
     reason = " ".join(str((request.data or {}).get("reason") or "").split())
