@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, PenLine, Trash2, Upload } from 'lucide-react';
 import { appDialog } from './AppDialog';
+import { STAGE_W, STAGE_H, loadImage, estimateBackground, renderStage, extractSignature, type Source, type View } from './signatureImage';
 
 const MAX_BYTES = 300 * 1024;
 const CANVAS_W = 600;
@@ -73,22 +74,54 @@ export default function MySignaturePanel({ idToken }: Props) {
 
   const dataUrlBytes = (url: string) => Math.floor(((url.split(',')[1] || '').length * 3) / 4);
 
-  const onFile = (file?: File) => {
+  const stageRef = useRef<HTMLCanvasElement>(null);
+  const srcRef = useRef<Source | null>(null);
+  const bgRef = useRef<[number, number, number]>([255, 255, 255]);
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const [hasSrc, setHasSrc] = useState(false);
+  const [view, setView] = useState<View>({ zoom: 1, rotate: 0, x: 0, y: 0 });
+  const [strength, setStrength] = useState(60);
+
+  useEffect(() => {
+    const st = stageRef.current;
+    if (!st || !srcRef.current) return;
+    renderStage(st, srcRef.current, bgRef.current, view);
+    const tmp = document.createElement('canvas');
+    tmp.width = st.width; tmp.height = st.height;
+    tmp.getContext('2d')!.drawImage(st, 0, 0);
+    setPreview(extractSignature(tmp, bgRef.current, strength));
+  }, [view, strength, hasSrc]);
+
+  const onFile = async (file?: File) => {
     if (!file) return;
     setNotice('');
-    if (file.type !== 'image/png') {
-      setNotice('Vui lòng chọn ảnh PNG (nền trong suốt càng tốt).');
-      return;
+    try {
+      const img = await loadImage(file);
+      srcRef.current = img;
+      bgRef.current = estimateBackground(img);
+      setView({ zoom: 1, rotate: 0, x: 0, y: 0 });
+      setHasSrc(true);
+    } catch {
+      srcRef.current = null;
+      setHasSrc(false);
+      setPreview('');
+      setNotice('Trình duyệt không đọc được ảnh này. Thử ảnh JPG/PNG/WebP hoặc chụp lại.');
     }
-    if (file.size > MAX_BYTES) {
-      setNotice('Ảnh chữ ký tối đa 300 KB.');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => setPreview(String(reader.result || ''));
-    reader.onerror = () => setNotice('Không đọc được tệp.');
-    reader.readAsDataURL(file);
   };
+
+  const stageDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = { x: e.clientX, y: e.clientY };
+  };
+  const stageMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const k = STAGE_W / e.currentTarget.getBoundingClientRect().width;
+    const dx = (e.clientX - d.x) * k, dy = (e.clientY - d.y) * k;
+    dragRef.current = { x: e.clientX, y: e.clientY };
+    setView(v => ({ ...v, x: v.x + dx, y: v.y + dy }));
+  };
+  const stageUp = () => { dragRef.current = null; };
 
   const save = async () => {
     if (!idToken || !preview) return;
@@ -106,6 +139,8 @@ export default function MySignaturePanel({ idToken }: Props) {
       setPreview('');
       clearCanvas();
       if (fileRef.current) fileRef.current.value = '';
+      srcRef.current = null;
+      setHasSrc(false);
       setNotice('Đã lưu chữ ký.');
     } catch (e: any) {
       setNotice(e.message || 'Không thể lưu chữ ký.');
@@ -145,7 +180,7 @@ export default function MySignaturePanel({ idToken }: Props) {
     <section id="my-signature" className="mt-6 rounded-2xl border border-[var(--ft-border)] p-4 sm:p-5 bg-[var(--ft-surface-2)]/50">
       <h3 className="font-extrabold text-[var(--ft-text-main)] text-base">Chữ ký của tôi</h3>
       <p className="mt-1 text-[13px] text-[var(--ft-text-sub)]">
-        Dùng để ký phiếu đề xuất kinh phí. Chỉ bạn xem được ảnh này. Ảnh PNG tối đa 300 KB.
+        Dùng để ký phiếu đề xuất kinh phí. Chỉ bạn xem được ảnh này. Tải mọi loại ảnh, hệ thống tự xóa phông và cắt sát nét ký.
       </p>
 
       <div className="mt-4 grid gap-4 md:grid-cols-2">
@@ -176,7 +211,7 @@ export default function MySignaturePanel({ idToken }: Props) {
               <PenLine className="h-4 w-4" /> Vẽ tay
             </button>
             <button type="button" className={tabCls(mode === 'upload')} onClick={() => { setMode('upload'); setPreview(''); setNotice(''); }}>
-              <Upload className="h-4 w-4" /> Tải ảnh PNG
+              <Upload className="h-4 w-4" /> Tải ảnh
             </button>
           </div>
 
@@ -200,10 +235,39 @@ export default function MySignaturePanel({ idToken }: Props) {
             </div>
           ) : (
             <div className="mt-2">
-              <input ref={fileRef} type="file" accept="image/png" onChange={e => onFile(e.target.files?.[0])} className="text-[13px]" />
-              {preview && (
-                <div className="mt-2 flex h-[120px] items-center justify-center rounded-xl border border-[var(--ft-border)] bg-white">
-                  <img src={preview} alt="Xem trước chữ ký" className="max-h-[110px] max-w-full object-contain" />
+              <input ref={fileRef} type="file" accept="image/*,.heic,.heif,.webp,.avif,.bmp" onChange={e => onFile(e.target.files?.[0])} className="text-[13px]" />
+              {hasSrc && (
+                <div className="mt-2 space-y-2">
+                  <canvas
+                    ref={stageRef}
+                    width={STAGE_W}
+                    height={STAGE_H}
+                    onPointerDown={stageDown}
+                    onPointerMove={stageMove}
+                    onPointerUp={stageUp}
+                    onPointerCancel={stageUp}
+                    aria-label="Kéo để di chuyển ảnh"
+                    className="w-full touch-none cursor-move rounded-xl border border-[var(--ft-border)]"
+                    style={{ aspectRatio: `${STAGE_W} / ${STAGE_H}` }}
+                  />
+                  <p className="text-[12px] text-slate-500">Kéo ảnh để dịch chuyển; chỉnh phóng to/xoay cho vừa nét chữ ký.</p>
+                  <label className="block text-[12px] font-bold">Phóng to
+                    <input type="range" min={0.2} max={4} step={0.05} value={view.zoom} onChange={e => setView(v => ({ ...v, zoom: Number(e.target.value) }))} className="w-full" />
+                  </label>
+                  <label className="block text-[12px] font-bold">Xoay ({view.rotate}°)
+                    <input type="range" min={-180} max={180} step={1} value={view.rotate} onChange={e => setView(v => ({ ...v, rotate: Number(e.target.value) }))} className="w-full" />
+                  </label>
+                  <label className="block text-[12px] font-bold">Độ xóa phông
+                    <input type="range" min={0} max={100} step={1} value={strength} onChange={e => setStrength(Number(e.target.value))} className="w-full" />
+                  </label>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setView(v => ({ ...v, rotate: ((v.rotate + 90 + 180) % 360) - 180 }))} className="text-[13px] font-bold text-sky-700 cursor-pointer min-h-[40px]">Xoay 90°</button>
+                    <button type="button" onClick={() => setView({ zoom: 1, rotate: 0, x: 0, y: 0 })} className="text-[13px] font-bold text-sky-700 cursor-pointer min-h-[40px]">Đặt lại</button>
+                  </div>
+                  <p className="text-[12px] font-bold uppercase text-[var(--ft-text-sub)]">Kết quả (chỉ còn chữ ký, nền trong suốt)</p>
+                  <div className="flex h-[120px] items-center justify-center rounded-xl border border-[var(--ft-border)]" style={{ background: 'repeating-conic-gradient(#e5e7eb 0% 25%, #fff 0% 50%) 50% / 16px 16px' }}>
+                    {preview ? <img src={preview} alt="Xem trước chữ ký" className="max-h-[110px] max-w-full object-contain" /> : <span className="text-[13px] text-slate-500">Không thấy nét ký, chỉnh lại độ xóa phông</span>}
+                  </div>
                 </div>
               )}
             </div>
