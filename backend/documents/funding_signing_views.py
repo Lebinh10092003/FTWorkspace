@@ -11,6 +11,7 @@ from authentication.permissions import IsWorkspaceAuthenticated
 
 from . import funding_signing as fs
 from .funding_proposal import file_title
+from .funding_numbering import change_funding_number
 from .models import FundingProposalRecord as Record
 
 logger = logging.getLogger(__name__)
@@ -205,3 +206,132 @@ def funding_proposal_revoke(request, draft_id):
         record.save(update_fields=["signatures", "status", "locked", "reject_reason", "updated_at"])
     logger.info("Funding proposal %s: %s revoked signatures %s", record.draft_id, email, removed)
     return Response(fs.public_state(record, request))
+
+
+def _diff_summary(old, new):
+    keys = sorted(k for k in set(old) | set(new) if k not in fs.NON_CONTENT_KEYS and old.get(k) != new.get(k))
+    return keys[:30]
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_edit(request, draft_id):
+    """Accountant / Mrs Phuong fix content and number of a proposal in signing."""
+    email = fs.email_of(request.user)
+    body = dict(request.data) if isinstance(request.data, dict) else {}
+    number_text = str(body.pop("documentNumber", "") or "").split("/")[0].strip()
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        if not fs.can_edit(record, email):
+            return _err("Bạn không được sửa phiếu này ở bước hiện tại.", http.HTTP_403_FORBIDDEN)
+        old = dict(record.payload or {})
+        new = {k: v for k, v in body.items() if k not in ("signatures", "driveUrl")}
+        new["draftId"] = str(draft_id)
+        try:
+            new["fileTitle"] = file_title(new)
+        except ValueError as exc:
+            return _err(str(exc))
+        changed = _diff_summary(old, new)
+        old_number = record.document_number
+        if number_text:
+            if not number_text.isdigit():
+                return _err("Số phiếu phải là số nguyên dương.")
+            try:
+                change_funding_number(record, int(number_text))
+            except ValueError as exc:
+                return _err(str(exc))
+        if record.document_number != old_number:
+            changed.append("documentNumber")
+        if not changed:
+            return Response(fs.public_state(record, request))
+        new["documentNumber"] = record.document_number
+        record.payload = new
+        record.file_title = str(new.get("fileTitle") or record.file_title)
+        record.proposer = str(new.get("proposer") or record.proposer)
+        record.project = str(new.get("project") or new.get("purpose") or record.project)
+        record.purpose = str(new.get("purpose") or "")
+        new_hash = fs.content_hash(new)
+        record.signatures = [{**sig, "content_hash": new_hash} for sig in record.signatures or []]
+        record.edit_log = [*(record.edit_log or []), {
+            "email": email, "name": fs.display_name(email),
+            "at": fs.timezone.now().isoformat(), "changes": changed,
+            "old_number": old_number, "new_number": record.document_number,
+        }]
+        record.save(update_fields=["payload", "file_title", "proposer", "project", "purpose",
+                                   "signatures", "edit_log", "updated_at"])
+    logger.warning("Funding proposal %s edited by %s: %s", record.draft_id, email, changed)
+    editor = fs.display_name(email)
+    others = {record.owner_email.lower(), fs.manager_email(record), *fs.accountant_emails()} - {email, ""}
+    fs.notify(record, kind="edited", emails=sorted(others), title="Phiếu đề xuất kinh phí được chỉnh sửa",
+              message=f"{editor} đã chỉnh sửa {fs.label(record)} (mục: {', '.join(changed[:6])}).", severity="info")
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["PUT"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_draft(request, draft_id):
+    """Keep an unsigned draft on the server so several drafts can coexist."""
+    email = fs.email_of(request.user)
+    body = dict(request.data) if isinstance(request.data, dict) else {}
+    if not fs.has_content(body):
+        return _err("Bản nháp trống.")
+    with transaction.atomic():
+        record, _ = Record.objects.select_for_update().get_or_create(
+            draft_id=draft_id, defaults={"owner_email": email})
+        if record.owner_email.lower() != email:
+            return _err("Bản nháp này thuộc tài khoản khác.", http.HTTP_403_FORBIDDEN)
+        if record.locked or record.status not in (Record.STATUS_DRAFT, Record.STATUS_REJECTED):
+            return _err("Phiếu đã gửi duyệt, không ghi đè bằng bản nháp.", http.HTTP_409_CONFLICT)
+        body["draftId"] = str(draft_id)
+        body.pop("signatures", None)
+        body.pop("driveUrl", None)
+        if record.document_number:
+            body["documentNumber"] = record.document_number
+        record.payload = body
+        record.proposer = str(body.get("proposer") or "")[:255]
+        record.project = str(body.get("project") or body.get("purpose") or "")[:255]
+        record.purpose = str(body.get("purpose") or "")
+        record.file_title = str(body.get("fileTitle") or "")[:255]
+        record.save(update_fields=["payload", "proposer", "project", "purpose", "file_title", "updated_at"])
+    return Response({"ok": True, "updatedAt": record.updated_at})
+
+
+@api_view(["DELETE"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_delete(request, draft_id):
+    email = fs.email_of(request.user)
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        if record.owner_email.lower() != email:
+            return _err("Chỉ người lập được xóa nháp.", http.HTTP_403_FORBIDDEN)
+        if record.status not in (Record.STATUS_DRAFT, Record.STATUS_REJECTED) or record.sequence_number:
+            return _err("Chỉ xóa được nháp chưa cấp số phiếu.", http.HTTP_409_CONFLICT)
+        record.delete()
+    return Response({"ok": True})
+
+
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_list(request):
+    """Proposals the user may open: own, waiting for them, or (accountant/admin) all submitted."""
+    email = fs.email_of(request.user)
+    rows = []
+    for r in Record.objects.order_by("-updated_at")[:500]:
+        mine = r.owner_email.lower() == email
+        if not mine and r.status == Record.STATUS_DRAFT:
+            continue
+        if not (mine or fs.can_view(r, request)):
+            continue
+        rows.append({
+            "draftId": str(r.draft_id), "documentNumber": r.document_number, "status": r.status,
+            "project": r.project or r.purpose[:80], "proposer": r.proposer,
+            "ownerEmail": r.owner_email, "ownerName": fs.display_name(r.owner_email),
+            "mine": mine, "updatedAt": r.updated_at.isoformat(),
+            "total": (r.payload or {}).get("adjustedTotal") or r.total_amount,
+            "actionable": bool((fs.is_expected_signer(r, email) and fs.expected_step(r)) or fs.can_edit(r, email)),
+        })
+    return Response({"results": rows})

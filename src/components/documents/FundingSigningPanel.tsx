@@ -7,6 +7,8 @@ export type SigningState = {
   signatures: { step: string; email: string; name: string; signed_at: string; proxy_by?: string }[];
   ownerName: string; managerEmail: string; driveUrl: string;
   isOwner: boolean; canSign: boolean; canProxySign?: boolean; proxyManagerName?: string; canReject: boolean; canRevoke: boolean; canArchive: boolean;
+  canEdit?: boolean;
+  editLog?: { email: string; name: string; at: string; changes: string[]; old_number?: string; new_number?: string }[];
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -22,9 +24,11 @@ type Props = {
   buildPayload: () => Record<string, unknown> | null;
   onState: (state: SigningState | null) => void;
   onPrint: () => void;
+  /** Corrected payload (with number) for an in-place edit, or null when invalid. */
+  buildEditPayload?: () => Record<string, unknown> | null;
 };
 
-export default function FundingSigningPanel({ idToken, draftId, buildPayload, onState, onPrint }: Props) {
+export default function FundingSigningPanel({ idToken, draftId, buildPayload, onState, onPrint, buildEditPayload }: Props) {
   const [state, setState] = useState<SigningState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -55,6 +59,13 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
       setError(cause.message || 'Thao tác không thành công.');
       return null;
     } finally { setBusy(false); }
+  };
+
+  const saveEdit = async () => {
+    const payload = buildEditPayload?.();
+    if (!payload) return;
+    if (await appDialog.confirm('Lưu chỉnh sửa phiếu? Chữ ký đã có được giữ nguyên, hệ thống ghi lại ai đã sửa và báo cho các bên liên quan.',
+      { title: 'Lưu chỉnh sửa', confirmText: 'Lưu chỉnh sửa' })) await call('/edit', payload);
   };
 
   const submit = async () => {
@@ -114,6 +125,8 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
       <div className="mt-4 flex flex-wrap gap-2">
         {canSubmit && <button type="button" disabled={busy} onClick={() => void submit()} className={`${btn} bg-blue-600 text-white hover:bg-blue-700`}>
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Ký và gửi duyệt</button>}
+        {state?.canEdit && <button type="button" disabled={busy} onClick={() => void saveEdit()} className={`${btn} bg-indigo-600 text-white hover:bg-indigo-700`}>
+          <PenLine className="h-4 w-4" />Lưu chỉnh sửa</button>}
         {state?.canSign && <button type="button" disabled={busy} onClick={() => void sign()} className={`${btn} bg-emerald-600 text-white hover:bg-emerald-700`}>
           <PenLine className="h-4 w-4" />Ký phiếu</button>}
         {state?.canProxySign && <button type="button" disabled={busy} onClick={() => void proxySign()} className={`${btn} bg-amber-500 text-white hover:bg-amber-600`}>

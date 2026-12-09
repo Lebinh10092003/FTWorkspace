@@ -4,6 +4,7 @@ import { appDialog } from '../AppDialog';
 import ModuleShellHeader from '../layout/ModuleShellHeader';
 import { ADMINISTRATION_NAV, type ModuleNavItem } from '../../config/workspaceNavigation';
 import FundingProposalPreview from './FundingProposalPreview';
+import FundingProposalList from './FundingProposalList';
 import FundingSigningPanel, { type SigningState } from './FundingSigningPanel';
 import {
   ATTACHMENT_OPTIONS, CURRENCIES, DECISION_OPTIONS, FundingProposal, ProposalItem,
@@ -82,25 +83,50 @@ export default function FundingProposalBuilder({
   const [remote, setRemote] = useState(false);
   const [remoteError, setRemoteError] = useState('');
 
-  // Opened from a notification (?draft=<id>): load that proposal from the
-  // server instead of the browser's own local draft.
-  useEffect(() => {
-    const linked = new URLSearchParams(window.location.search).get('draft');
-    if (!linked || !/^[0-9a-fA-F-]{36}$/.test(linked)) return;
-    let cancelled = false;
-    fetch(`/api/documents/funding-proposal/${encodeURIComponent(linked)}`, {
+  const [listKey, setListKey] = useState('');
+  const openProposal = (id: string) => {
+    setRemoteError(''); setError(''); setSaveNotice('');
+    return fetch(`/api/documents/funding-proposal/${encodeURIComponent(id)}`, {
       headers: { Authorization: `Bearer ${idToken}` },
     }).then(async response => {
       const data = await response.json().catch(() => ({}));
-      if (cancelled) return;
-      if (!response.ok) { setRemoteError(data.error || 'Không mở được phiếu từ thông báo.'); return; }
+      if (!response.ok) { setRemoteError(data.error || 'Không mở được phiếu.'); return; }
       completedDraftId.current = '';
-      setValue({ ...fromPayload(data.payload, linked), documentNumber: data.documentNumber || '' });
+      setCompleted(false);
+      setValue({ ...fromPayload(data.payload, id), documentNumber: data.documentNumber || '' });
       setRemote(!data.isOwner);
       setSavedAt(null);
-    }).catch(() => { if (!cancelled) setRemoteError('Không mở được phiếu từ thông báo. Kiểm tra kết nối rồi thử lại.'); });
-    return () => { cancelled = true; };
+      window.history.replaceState(null, '', `${window.location.pathname}?draft=${encodeURIComponent(id)}`);
+    }).catch(() => setRemoteError('Không mở được phiếu. Kiểm tra kết nối rồi thử lại.'));
+  };
+
+  // Opened from a notification (?draft=<id>): load that proposal from the server.
+  useEffect(() => {
+    const linked = new URLSearchParams(window.location.search).get('draft');
+    if (!linked || !/^[0-9a-fA-F-]{36}$/.test(linked)) return;
+    void openProposal(linked);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idToken]);
+
+  // Unsigned drafts are also kept on the server so several can coexist and
+  // "Làm lại" never destroys the previous one.
+  useEffect(() => {
+    if (completed || remote || signLocked) return;
+    if (!value.proposer.trim() && !value.project.trim() && !value.purpose.trim()) return;
+    const timer = window.setTimeout(() => {
+      fetch(`/api/documents/funding-proposal/${encodeURIComponent(value.draftId)}/draft`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` },
+        body: JSON.stringify(toPayload(value)),
+      }).then(res => { if (res.ok) setListKey(`${value.draftId}:${Date.now()}`); }).catch(() => { /* local copy remains */ });
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [value, completed, remote, signLocked, idToken]);
+
+  // Accountant / Mrs Phuong correcting a proposal in signing: number becomes editable.
+  const canEditNow = !!signState?.canEdit;
+  useEffect(() => {
+    if (canEditNow) setValue(c => (c.numberingMode === 'manual' ? c : { ...c, numberingMode: 'manual' }));
+  }, [canEditNow]);
 
   useEffect(() => {
     if (currentStorageKey.current !== storageKey) {
@@ -316,10 +342,12 @@ export default function FundingProposalBuilder({
                   setSignState(state);
                   if (state?.documentNumber) setValue(c => ({ ...c, documentNumber: state.documentNumber, driveUrl: state.driveUrl || c.driveUrl }));
                 }}
-                onPrint={() => void download()} />
+                onPrint={() => void download()}
+                buildEditPayload={() => (validate() ? toPayload(value) as Record<string, unknown> : null)} />
+              <FundingProposalList authHeader={`Bearer ${idToken}`} currentDraftId={value.draftId} refreshKey={listKey} onOpen={id => void openProposal(id)} />
             </div>
             {/* ---------- Form ---------- */}
-            <fieldset disabled={completed || remote || signLocked || downloading || savingToDrive} className="min-w-0 space-y-5">
+            <fieldset disabled={completed || (remote && !canEditNow) || (signLocked && !canEditNow) || downloading || savingToDrive} className="min-w-0 space-y-5">
               <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <h2 className="text-sm font-extrabold uppercase tracking-wide text-blue-700">1. Thông tin đề xuất</h2>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">

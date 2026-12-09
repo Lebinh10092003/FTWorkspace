@@ -36,5 +36,9 @@ urlpatterns = [
     path("documents/funding-proposal/<uuid:draft_id>/proxy-sign", signing.funding_proposal_proxy_sign, name="funding_proposal_proxy_sign"),
     path("documents/funding-proposal/<uuid:draft_id>/reject", signing.funding_proposal_reject, name="funding_proposal_reject"),
     path("documents/funding-proposal/<uuid:draft_id>/revoke", signing.funding_proposal_revoke, name="funding_proposal_revoke"),
+    path("documents/funding-proposal/list", signing.funding_proposal_list, name="funding_proposal_list"),
+    path("documents/funding-proposal/<uuid:draft_id>/edit", signing.funding_proposal_edit, name="funding_proposal_edit"),
+    path("documents/funding-proposal/<uuid:draft_id>/draft", signing.funding_proposal_draft, name="funding_proposal_draft"),
+    path("documents/funding-proposal/<uuid:draft_id>/delete", signing.funding_proposal_delete, name="funding_proposal_delete"),
     path("documents/funding-proposal/status", views.funding_proposal_status, name="funding_proposal_status"),
 ]

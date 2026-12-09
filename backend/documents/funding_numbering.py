@@ -26,3 +26,21 @@ def assign_funding_number(record, manual_number=None):
     record.document_number = f"{record.sequence_number:02d}/PĐXKP-FT"
     record.save(update_fields=["sequence_number", "document_number", "updated_at"])
     return record.document_number
+
+
+def change_funding_number(record, number):
+    """Correct the number of an already numbered proposal (inside a transaction)."""
+    if not isinstance(number, int) or not 1 <= number <= 999999999:
+        raise ValueError('Số phiếu phải là số nguyên từ 1 đến 999999999.')
+    if number == record.sequence_number:
+        return record.document_number
+    if FundingProposalRecord.objects.filter(sequence_number=number).exclude(pk=record.pk).exists():
+        raise ValueError('Số phiếu đã được sử dụng. Vui lòng nhập số khác.')
+    counter = FundingProposalNumberCounter.objects.select_for_update().get(pk=1)
+    if number > counter.last_number:
+        counter.last_number = number
+        counter.save(update_fields=['last_number'])
+    record.sequence_number = number
+    record.document_number = f"{number:02d}/PĐXKP-FT"
+    record.save(update_fields=['sequence_number', 'document_number', 'updated_at'])
+    return record.document_number
