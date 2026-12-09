@@ -66,6 +66,7 @@ Commit `6985864` từng chuyển sang "duyệt tay + banner + quét mỗi phút"
 
 ## Menu Khảo thí
 - **Không có mục Đề thi** (ngân hàng đề, ma trận đề, cấu hình AI) trong Khảo thí: đề thi có web riêng (chốt 08/12/2026). Đừng thêm lại các trang này; API `/api/examination/papers` vẫn giữ cho Office.
+- **Tổng quan, Thí sinh, Lịch thi** chung một menu thả xuống "Tổng quan" (chốt 09/12/2026).
 - **Lịch thi** (`ExamScheduleCalendar.tsx`, `/examination/schedule`): lịch tháng chỉ đọc cấu hình kỳ tổ chức. Một lịch thi = một vòng có ngày thi, hoặc một đợt của vòng chia nhiều đợt; dải 12 tháng của năm học (tháng 8 – tháng 7) đếm số lịch thi mỗi tháng.
 
 ## Dữ liệu thí sinh trong từng kỳ

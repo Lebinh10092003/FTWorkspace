@@ -214,7 +214,16 @@ export const WORK_SCHEDULE_NAV: ModuleNavItem[] = [
 
 /** Horizontal menu of "Khảo thí". Ids match the module pages. */
 export const EXAMINATION_NAV: ModuleNavItem[] = [
-  { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
+  {
+    id: 'overview-group',
+    label: 'Tổng quan',
+    icon: LayoutDashboard,
+    children: [
+      { id: 'overview', label: 'Tổng quan', icon: LayoutDashboard },
+      { id: 'candidates', label: 'Thí sinh', icon: Users },
+      { id: 'schedule', label: 'Lịch thi', icon: CalendarRange },
+    ],
+  },
   {
     id: 'competition-group',
     label: 'Cuộc thi',
@@ -224,8 +233,6 @@ export const EXAMINATION_NAV: ModuleNavItem[] = [
       { id: 'competitions', label: 'Thông tin các cuộc thi', icon: Trophy },
     ],
   },
-  { id: 'candidates', label: 'Thí sinh', icon: Users },
-  { id: 'schedule', label: 'Lịch thi', icon: CalendarRange },
   { id: 'invigilation', label: 'Coi thi', icon: CalendarCheck },
   { id: 'registration-forms', label: 'Form đăng ký', icon: FileSignature, requires: 'member' },
   { id: 'unmatched-transfers', label: 'Khoản thu cần tra soát', icon: ReceiptText, requires: 'member' },
