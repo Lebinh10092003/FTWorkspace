@@ -51,7 +51,16 @@ export function examEvents(sessions: ExaminationSession[]): ExamEvent[] {
       const name = round.name || round.label || 'Vòng thi';
       const slots = (round.slots || []).map(slot => ({ slot, date: isoDate(slot.date) })).filter(item => item.date).sort((a, b) => a.date.localeCompare(b.date));
       if (slots.length) {
-        slots.forEach(({ slot, date }, index) => add(date, name, slots.length > 1 ? slot.label || `Đợt ${index + 1}` : '', slot, `${round.id}:${slot.id}`));
+        // Các ca cùng ngày là một đợt thi: gộp thành một lịch, ghi giờ từng ca.
+        const days = [...new Set(slots.map(item => item.date))];
+        days.forEach((date, index) => {
+          const same = slots.filter(item => item.date === date).map(item => item.slot);
+          const time = same.map(slot => slot.time).filter(Boolean).join(', ');
+          const mode = [...new Set(same.map(slot => slot.mode).filter(Boolean))].join(', ');
+          const location = [...new Set(same.map(slot => slot.location).filter(Boolean))].join(', ');
+          const batch = days.length > 1 ? `Đợt ${index + 1}` : '';
+          add(date, name, batch, { time, mode, location }, `${round.id}:${date}`);
+        });
       } else {
         add(isoDate(round.date), name, '', {}, round.id);
       }
