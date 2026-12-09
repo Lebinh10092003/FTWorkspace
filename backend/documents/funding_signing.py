@@ -45,6 +45,22 @@ def can_proxy_sign(record, email):
             and not any(s.get("step") == STEP_MANAGER for s in record.signatures or []))
 
 
+EDITABLE_STATUSES = (Record.STATUS_WAIT_MANAGER, Record.STATUS_WAIT_ACCOUNTANT)
+
+
+def can_edit(record, email):
+    """Fix a proposal in place (amounts, number) without revoking signatures.
+
+    Accountants while it waits for them; the allow-listed owner (Mrs Phuong)
+    while it waits for the manager or the accountant. Every edit is logged.
+    """
+    if record.status not in EDITABLE_STATUSES:
+        return False
+    if is_accountant(email) and record.status == Record.STATUS_WAIT_ACCOUNTANT:
+        return True
+    return email in proxy_signer_emails() and email == record.owner_email.lower()
+
+
 def is_admin(request):
     return request_role(request) == "ADMIN"
 
@@ -165,6 +181,8 @@ def public_state(record, request):
         "isOwner": owner,
         "canSign": expected, "canReject": expected,
         "canProxySign": can_proxy_sign(record, email),
+        "canEdit": can_edit(record, email), "editLog": record.edit_log or [],
+        "canDelete": owner and record.status in (Record.STATUS_DRAFT, Record.STATUS_REJECTED),
         "proxyManagerName": display_name(manager_email(record)) if manager_email(record) else "",
         "canRevoke": owner and record.status != Record.STATUS_DRAFT,
         "canArchive": record.status == Record.STATUS_DONE and (is_accountant(email) or is_admin(request)),

@@ -246,3 +246,73 @@ class FundingSigningTests(TestCase):
         self.assertEqual(self.other_c.post(self.url('proxy-sign')).status_code, 403)
         UserSignature.objects.filter(user=self.head).delete()
         self.assertEqual(self.staff_c.post(self.url('proxy-sign')).status_code, 400)
+
+
+    def edited(self, **extra):
+        return {**self.payload, 'purpose': 'Mua sắm sửa', **extra}
+
+    @override_settings(FUNDING_PROXY_SIGNER_EMAILS=['staff@example.test'])
+    def test_accountant_edits_then_signs(self):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        state = self.acc_c.get(self.url()).data
+        self.assertTrue(state['canEdit'])
+        body = self.edited(documentNumber='77', adjustedTotal='1.000.000')
+        response = self.acc_c.post(self.url('edit'), body, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        record = self.record()
+        self.assertEqual(record.document_number, '77/PĐXKP-FT')
+        self.assertEqual(record.payload['adjustedTotal'], '1.000.000')
+        self.assertEqual(len(record.edit_log), 1)
+        self.assertEqual(record.edit_log[0]['email'], 'ketoan@example.test')
+        self.assertEqual(len({s['content_hash'] for s in record.signatures}), 1)
+        self.assertEqual(record.status, 'wait_accountant')
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+        self.assertEqual(self.record().status, 'done')
+
+    def test_edit_denied_for_others_and_done(self):
+        self.submit()
+        self.assertEqual(self.other_c.post(self.url('edit'), self.edited(), format='json').status_code, 403)
+        # Accountant cannot edit while it still waits for the manager.
+        self.assertEqual(self.acc_c.post(self.url('edit'), self.edited(), format='json').status_code, 403)
+        self.head_c.post(self.url('sign'))
+        self.acc_c.post(self.url('sign'))
+        self.assertEqual(self.acc_c.post(self.url('edit'), self.edited(), format='json').status_code, 403)
+
+    @override_settings(FUNDING_PROXY_SIGNER_EMAILS=['staff@example.test'])
+    def test_owner_on_allowlist_edits_while_waiting_manager(self):
+        self.submit()
+        response = self.staff_c.post(self.url('edit'), self.edited(), format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.record().status, 'wait_manager')
+        self.assertEqual(len(self.record().signatures), 1)
+
+    def test_number_collision_rejected(self):
+        self.submit()
+        other = uuid.uuid4()
+        FundingProposalRecord.objects.create(draft_id=other, owner_email='x@example.test', sequence_number=90,
+                                             document_number='90/PĐXKP-FT')
+        self.head_c.post(self.url('sign'))
+        response = self.acc_c.post(self.url('edit'), self.edited(documentNumber='90'), format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_server_draft_list_and_delete(self):
+        d2 = str(uuid.uuid4())
+        for draft, project in ((self.draft, 'A'), (d2, 'B')):
+            response = self.staff_c.put(f'{BASE}/{draft}/draft', {**self.payload, 'project': project}, format='json')
+            self.assertEqual(response.status_code, 200)
+        rows = self.staff_c.get(f'{BASE}/list').data['results']
+        self.assertEqual({r['project'] for r in rows}, {'A', 'B'})
+        self.assertEqual(self.other_c.get(f'{BASE}/list').data['results'], [])
+        self.assertEqual(self.other_c.put(f'{BASE}/{d2}/draft', self.payload, format='json').status_code, 403)
+        self.assertEqual(self.staff_c.delete(f'{BASE}/{d2}/delete').status_code, 200)
+        self.assertEqual(len(self.staff_c.get(f'{BASE}/list').data['results']), 1)
+
+    def test_draft_save_refused_after_submit_and_old_proposal_kept(self):
+        self.submit()
+        self.assertEqual(self.staff_c.put(self.url('draft'), self.payload, format='json').status_code, 409)
+        new = str(uuid.uuid4())
+        self.staff_c.put(f'{BASE}/{new}/draft', self.payload, format='json')
+        statuses = {r['status'] for r in self.staff_c.get(f'{BASE}/list').data['results']}
+        self.assertEqual(statuses, {'wait_manager', 'draft'})
+        self.assertEqual(self.acc_c.get(f'{BASE}/list').data['results'][0]['status'], 'wait_manager')

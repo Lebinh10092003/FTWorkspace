@@ -36,6 +36,8 @@ class FundingProposalRecord(models.Model):
     signatures = models.JSONField(default=list, blank=True)
     locked = models.BooleanField(default=False)
     reject_reason = models.TextField(blank=True, default="")
+    # [{email, name, at, changes}] — corrections made after signing started.
+    edit_log = models.JSONField(default=list, blank=True)
     saved_to_drive_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
