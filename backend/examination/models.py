@@ -860,6 +860,7 @@ class QuilgoSubmission(models.Model):
     STATUS_MATCHED = 'matched'
     STATUS_AMBIGUOUS = 'ambiguous'
     STATUS_UNMATCHED = 'unmatched'
+    STATUS_PRACTICE = 'practice'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     received_at = models.DateTimeField(auto_now_add=True, db_index=True)

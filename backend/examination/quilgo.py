@@ -85,8 +85,21 @@ def _grade_in(test_name):
     return match.group(1) if match else ''
 
 
+# Practice papers (đề thi thử, mock/sample/review) never write into an exam result:
+# they are taken the days around the real exam and would otherwise replace its
+# score (chốt 09/12/2026).
+PRACTICE_TEST = re.compile(r'\b(thi thu|de on tap|on tap|mock|sample|practice|review exam|trial)\b')
+
+
+def is_practice_test(test_name):
+    return bool(PRACTICE_TEST.search(_norm(test_name)))
+
+
 def match_submission(submission):
     """Sets status/result/candidate_codes from the e-mail, the test's grade and the name."""
+    if is_practice_test(submission.test_name):
+        submission.status, submission.result, submission.candidate_codes = QuilgoSubmission.STATUS_PRACTICE, None, []
+        return submission
     day = timezone.localtime(submission.submitted_at or submission.received_at or timezone.now()).date()
     window = {(day + timedelta(days=offset)).isoformat() for offset in (-1, 0, 1)}
     scope = RoundResult.objects.filter(exam_room__isnull=False, exam_date__in=window).select_related('participation__candidate')
@@ -257,6 +270,7 @@ def quilgo_settings(request):
     return Response({
         'url': f'{url}?key={secret}', 'secret': secret, 'header': 'X-Quilgo-Webhook-Secret',
         'total': QuilgoSubmission.objects.count(),
-        'unmatched': [serialize(item) for item in items if item.status != QuilgoSubmission.STATUS_MATCHED][:50],
+        'unmatched': [serialize(item) for item in items
+                      if item.status not in (QuilgoSubmission.STATUS_MATCHED, QuilgoSubmission.STATUS_PRACTICE)][:50],
         'recent': [serialize(item) for item in items[:30]],
     })

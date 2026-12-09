@@ -34,6 +34,18 @@ class QuilgoWebhookTests(TestCase):
     def post(self, data, key=None):
         return self.client.post(f'{self.url}?key={key if key is not None else self.secret}', data, format='json')
 
+    def test_practice_paper_never_writes_the_exam_score(self):
+        for name in ['FIEO – Đề thi thử 1 – Khối 6', 'SIAIO MOCK TEST – GRADE 6', 'FERMATTECH ENGLISH OLYMPIAD - Sample Exam – Grade 6']:
+            response = self.post({'email': 'an@example.test', 'name': 'Lê An', 'test': name, 'score': '40'})
+            self.assertEqual(response.status_code, 201, response.data)
+            self.assertEqual(response.data['status'], QuilgoSubmission.STATUS_PRACTICE)
+        self.results['FT-Q3'].refresh_from_db()
+        self.assertEqual(self.results['FT-Q3'].score, '')
+        self.assertEqual(live_entry(self.results['FT-Q3'])['submittedAt'], '')
+        self.post({'email': 'an@example.test', 'name': 'Lê An', 'test': 'FIEO Preliminary Round 2 – Official Exam – Khối 6', 'score': '70'})
+        self.results['FT-Q3'].refresh_from_db()
+        self.assertEqual(self.results['FT-Q3'].score, '70')
+
     def test_wrong_key_is_refused(self):
         self.assertEqual(self.post({'email': 'an@example.test'}, key='sai').status_code, 403)
         self.assertFalse(QuilgoSubmission.objects.exists())
