@@ -340,6 +340,13 @@ export default function FundingProposalBuilder({
                 buildPayload={() => (validate() ? toPayload(value) as Record<string, unknown> : null)}
                 onState={state => {
                   setSignState(state);
+                  // Fully signed: it is finished, not a draft any more. Drop the local copy.
+                  if (state?.status === 'done') {
+                    completedDraftId.current = state.draftId;
+                    setCompleted(true); setSavedAt(null);
+                    try { localStorage.removeItem(storageKey); setDraftError(false); } catch { /* ignore */ }
+                    setListKey(`${state.draftId}:done`);
+                  }
                   if (state?.documentNumber) setValue(c => ({ ...c, documentNumber: state.documentNumber, driveUrl: state.driveUrl || c.driveUrl }));
                 }}
                 onPrint={() => void download()}
