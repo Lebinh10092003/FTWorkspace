@@ -25,8 +25,9 @@ DEFAULT_SCORE_FIELDS = ['score', 'scoreRate', 'rank', 'result']
 # Chốt 10/12/2026: tạm thời chỉ tra cứu FIMO và FIEO (thông tin và điểm); quảng cáo
 # trên trang chỉ FIMO, FIEO và SCO Cycle 2 (SIFKO, SIMAO, SIGKO).
 DEFAULT_SESSIONS = {
-    'fieo-2026-2027': {'info': True, 'score': True, 'promo': True},
-    'fimo-2026-2027': {'info': True, 'score': True, 'promo': True},
+    # Tra cứu điểm tạm tắt (chốt 10/12/2026); bật lại ở Khảo thí → Tra cứu thí sinh.
+    'fieo-2026-2027': {'info': True, 'score': False, 'promo': True},
+    'fimo-2026-2027': {'info': True, 'score': False, 'promo': True},
     'ifko-2026-2027': {'promo': True},
     'imao-2026-2027': {'promo': True},
     'igko-2026-2027': {'promo': True},

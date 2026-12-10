@@ -58,7 +58,7 @@ function InfoRows({ rows }: { rows: Array<[string, string | undefined]> }) {
 const roundTitle = (item: LookupRound) => [item.round || 'Vòng thi', item.batch].filter(Boolean).join(' · ');
 
 function StatusBadge({ item }: { item: LookupRound }) {
-  const label = item.status === 'upcoming' ? 'Sắp thi' : item.status === 'pending' ? 'Chờ công bố điểm' : item.status === 'past' ? 'Đã thi' : '';
+  const label = item.status === 'upcoming' ? 'Sắp thi' : item.status === 'pending' ? 'Đang cập nhật' : item.status === 'past' ? 'Đã thi' : '';
   if (!label) return null;
   const tone = item.status === 'upcoming' ? 'bg-emerald-50 text-emerald-700 ring-emerald-200' : item.status === 'pending' ? 'bg-amber-50 text-amber-800 ring-amber-200' : 'bg-slate-100 text-slate-600 ring-slate-200';
   return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ${tone}`}>{label}</span>;
@@ -71,13 +71,13 @@ function RoundCard({ item, mode, duration }: { item: LookupRound; mode: Mode; du
       return <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#e1e9f5] bg-white px-4 py-3 text-sm">
         <span><b style={{ color: NAVY }}>{roundTitle(item)}</b><span style={{ color: MUTED }}>{item.date ? ` · ${item.date}` : ''}</span></span>
         <span className="flex items-center gap-2"><StatusBadge item={item} />
-          <span style={{ color: MUTED }}>{item.status === 'upcoming' ? `Thi ngày ${item.date}` : `Công bố từ ${item.releaseDate || 'sau kỳ thi'}`}</span></span>
+          <span style={{ color: MUTED }}>Thông tin đang cập nhật</span></span>
       </div>;
     }
     return <div className="rounded-lg border border-[#cfe0f7] bg-[#edf5ff] p-4 text-center sm:p-5">
       <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{[roundTitle(item), item.date].filter(Boolean).join(' · ')}{item.sbd ? ` · SBD ${item.sbd}` : ''}</p>
       {('scoreRate' in item || 'score' in item) && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Điểm bài thi</p>
-      <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Chưa có điểm'}</p></>}
+      <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Thông tin đang cập nhật'}</p></>}
       {item.attendance && <p className="mt-1 text-sm" style={{ color: MUTED }}>Trạng thái dự thi: <b style={{ color: NAVY }}>{item.attendance}</b></p>}
       {item.score && item.scoreRate && <p className="mt-1 text-sm" style={{ color: MUTED }}>{item.score} điểm</p>}
       {item.result && <><p className="mt-4 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Kết quả</p>
@@ -250,7 +250,7 @@ function schoolColumns(mode: Mode): Array<[string, (student: SchoolStudent, roun
     ['Cuộc thi', s => s.competitionCode], ['Vòng', (_, r) => r.round], ['Đợt', (_, r) => r.batch || ''], ['SBD', (_, r) => r.sbd || ''], ['Ngày thi', (_, r) => r.date || ''],
   ];
   if (mode === 'info') return [...base, ['Giờ/Ca', (_, r) => r.time || ''], ['Phòng thi', (_, r) => r.room || r.location || ''], ['Link làm bài', (_, r) => r.link || '']];
-  const released = (r: LookupRound, value?: string) => r.released ? value || '' : r.status === 'upcoming' ? 'Chưa thi' : `Công bố từ ${r.releaseDate || ''}`;
+  const released = (r: LookupRound, value?: string) => r.released ? value || '' : 'Thông tin đang cập nhật';
   return [...base, ['Điểm', (_, r) => released(r, r.score)], ['Tỷ lệ điểm', (_, r) => r.released ? r.scoreRate || '' : ''],
     ['Kết quả/Giải', (_, r) => r.released ? r.result || '' : '']];
 }
@@ -375,6 +375,8 @@ export default function CandidateLookupPublic() {
   const [fields, setFields] = useState({ name: '', email: '', phone: '', birthDate: '', sbd: '', key: '', sessionId: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Kỳ chưa mở tra cứu điểm (tạm tắt 10/12/2026): báo "Thông tin đang cập nhật" thay vì lỗi.
+  const [notice, setNotice] = useState('');
   const [people, setPeople] = useState<LookupCandidate[] | null>(null);
   const [school, setSchool] = useState<{ school: string; students: SchoolStudent[] } | null>(null);
   const [shownMode, setShownMode] = useState<Mode>('info');
@@ -398,11 +400,17 @@ export default function CandidateLookupPublic() {
   }, []);
 
   const set = (key: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFields(current => ({ ...current, [key]: event.target.value }));
-  const reset = () => { setPeople(null); setSchool(null); setError(''); setSchoolFilter(''); };
+  const reset = () => { setPeople(null); setSchool(null); setError(''); setNotice(''); setSchoolFilter(''); };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setBusy(true); setError('');
+    setError(''); setNotice('');
+    if (mode === 'score' && chosen && !chosen.modes.includes('score')) {
+      setPeople(null); setSchool(null);
+      setNotice('Kết quả thi: Thông tin đang cập nhật.');
+      return;
+    }
+    setBusy(true);
     try {
       if (portal === 'student') {
         const data = await postLookup<{ candidates: LookupCandidate[] }>('/api/public/examination/lookup/candidate', { mode, name: fields.name, email: fields.email, phone: fields.phone, birthDate: fields.birthDate, sbd: fields.sbd, sessionId: fields.sessionId });
@@ -419,11 +427,11 @@ export default function CandidateLookupPublic() {
   };
 
   const chosen = competitions.find(item => item.sessionId === fields.sessionId);
-  const modeOpen = (value: Mode) => !chosen || chosen.modes.includes(value);
+  const modeOpen = (value: Mode) => value === 'score' || !chosen || chosen.modes.includes(value);
   const pickCompetition = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const next = competitions.find(item => item.sessionId === event.target.value);
     setFields(current => ({ ...current, sessionId: event.target.value }));
-    if (next && !next.modes.includes(mode) && next.modes.length) { setMode(next.modes[0]); reset(); }
+    if (next && mode === 'info' && !next.modes.includes('info') && next.modes.length) { setMode(next.modes[0]); reset(); }
   };
   const schoolCodes = useMemo(() => [...new Set((school?.students || []).map(item => item.competitionCode))], [school]);
   const schoolShown = (school?.students || []).filter(item => !schoolFilter || item.competitionCode === schoolFilter);
@@ -493,6 +501,7 @@ export default function CandidateLookupPublic() {
             </div>}
             <p className="text-xs" style={{ color: MUTED }}><span className="font-bold text-rose-600">*</span> Thông tin bắt buộc</p>
             {error && <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-semibold text-rose-700">{error}</p>}
+            {notice && <p role="status" className="rounded-lg border border-[#cfe0f7] bg-[#edf5ff] px-4 py-3 text-sm font-semibold" style={{ color: BLUE }}>{notice}</p>}
             <button disabled={busy} className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-[#0863bc] px-6 text-sm font-bold text-white hover:bg-[#0755a3] disabled:opacity-60">
               <Search className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang tra cứu...' : MODE_LABEL[mode]}
             </button>
