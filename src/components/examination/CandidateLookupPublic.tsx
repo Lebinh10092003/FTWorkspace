@@ -479,7 +479,6 @@ export default function CandidateLookupPublic() {
           <div className="border-b-2 border-[#2875bf] bg-[#edf5ff] px-5 py-6 sm:px-8">
             <p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>FERMATTECH · KHẢO THÍ · {portal === 'school' ? 'NHÀ TRƯỜNG' : 'HỌC SINH / PHỤ HUYNH'}</p>
             <h1 className="mt-2 text-2xl font-bold sm:text-3xl" style={{ color: BLUE }}>Tra cứu thông tin thí sinh</h1>
-            <p className="mt-2 text-sm" style={{ color: BLUE }}>Thông tin dự thi và điểm thi các cuộc thi do FermatTech tổ chức. Điểm được công bố sau ngày thi ít nhất 03 ngày.</p>
           </div>
           <form onSubmit={submit} className="space-y-5 px-5 py-6 sm:px-8">
             <div className="grid grid-cols-2 gap-2 sm:max-w-md">
