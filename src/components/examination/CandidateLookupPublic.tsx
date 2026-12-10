@@ -58,6 +58,13 @@ function InfoRows({ rows }: { rows: Array<[string, string | undefined]> }) {
 }
 
 const roundTitle = (item: LookupRound) => [item.round || 'Vòng thi', item.batch].filter(Boolean).join(' · ');
+/** "06/12/2026" -> 20261206 để xếp đợt mới nhất lên đầu; ngày trống xếp cuối. */
+const dayKey = (date?: string) => {
+  const match = String(date || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  return match ? Number(match[3]) * 10000 + Number(match[2]) * 100 + Number(match[1]) : 0;
+};
+const newestFirst = (rounds: LookupRound[]) => [...rounds].sort((a, b) => dayKey(b.date) - dayKey(a.date));
+const PASSED = /^đã vượt qua/i;
 
 function StatusBadge({ item }: { item: LookupRound }) {
   const label = item.status === 'upcoming' ? 'Sắp thi' : item.status === 'pending' ? 'Đang cập nhật' : item.status === 'past' ? 'Đã thi' : '';
@@ -66,7 +73,7 @@ function StatusBadge({ item }: { item: LookupRound }) {
   return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ${tone}`}>{label}</span>;
 }
 
-function RoundCard({ item, mode, duration }: { item: LookupRound; mode: Mode; duration?: string }) {
+function RoundCard({ item, mode, duration, latest }: { item: LookupRound; mode: Mode; duration?: string; latest?: boolean }) {
   if (mode === 'score') {
     if (!item.released) {
       // Đợt chưa thi hoặc chưa đến ngày công bố: một dòng gọn, không chiếm chỗ của đợt đã có điểm.
@@ -76,8 +83,14 @@ function RoundCard({ item, mode, duration }: { item: LookupRound; mode: Mode; du
           <span style={{ color: MUTED }}>Thông tin đang cập nhật</span></span>
       </div>;
     }
-    return <div className="rounded-lg border border-[#cfe0f7] bg-[#edf5ff] p-4 text-center sm:p-5">
-      <p className="text-xs font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{[roundTitle(item), item.date].filter(Boolean).join(' · ')}{item.sbd ? ` · SBD ${item.sbd}` : ''}</p>
+    // Mỗi đợt một thẻ, đợt mới nhất lên đầu và ghi rõ "Đợt n · Ngày thi" (10/12/2026).
+    return <div className={`rounded-lg border p-4 text-center sm:p-5 ${latest ? 'border-[#0863bc] bg-[#edf5ff] ring-1 ring-[#0863bc]/30' : 'border-[#cfe0f7] bg-[#f6f9fe]'}`}>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        {item.batch && <span className="rounded-full bg-[#0863bc] px-3 py-1 text-sm font-bold text-white">{item.batch}</span>}
+        {item.date && <span className="text-sm font-bold" style={{ color: NAVY }}>Ngày thi {item.date}</span>}
+        {latest && <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-700 ring-1 ring-emerald-200">Mới nhất</span>}
+      </div>
+      <p className="mt-1 text-xs font-semibold uppercase tracking-wide" style={{ color: MUTED }}>{item.round || 'Vòng thi'}{item.sbd ? ` · SBD ${item.sbd}` : ''}</p>
       {('scoreRate' in item || 'score' in item) && <><p className="mt-3 text-[11px] font-semibold uppercase tracking-wide" style={{ color: MUTED }}>Điểm bài thi</p>
       <p className="text-3xl font-bold leading-tight" style={{ color: BLUE }}>{item.scoreRate || item.score || 'Thông tin đang cập nhật'}</p></>}
       {item.attendance && <p className="mt-1 text-sm" style={{ color: MUTED }}>Trạng thái dự thi: <b style={{ color: NAVY }}>{item.attendance}</b></p>}
@@ -178,7 +191,14 @@ function DeviceNotes({ notes }: { notes: string[] }) {
 
 function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: Mode }) {
   // Tra cứu thông tin: đợt sắp thi hiện đầy đủ; các đợt đã thi thu gọn (không còn link/mật khẩu).
-  const upcoming = mode === 'info' ? item.rounds.filter(round => round.status !== 'past') : item.rounds;
+  const upcoming = mode === 'info' ? item.rounds.filter(round => round.status !== 'past') : newestFirst(item.rounds);
+  // Tra cứu điểm: vòng đã vượt qua ở đợt nào (đợt sau chưa đạt vẫn giữ kết quả đợt trước).
+  const passedBy = mode === 'score' ? newestFirst(item.rounds).reverse().filter(round => round.released && PASSED.test(round.result || '')).reduce<Record<string, string[]>>((acc, round) => {
+    const key = round.round || 'Vòng thi';
+    acc[key] = [...(acc[key] || []), round.batch || round.date || ''].filter(Boolean);
+    return acc;
+  }, {}) : {};
+  const releasedCount = upcoming.filter(round => round.released).length;
   const past = mode === 'info' ? item.rounds.filter(round => round.status === 'past') : [];
   const page = mode === 'info' ? item.page : undefined;
   return <section className="space-y-6">
@@ -187,7 +207,10 @@ function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: M
     <h3 className="text-base font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
     {page?.examNote && <p className="mt-2 text-sm leading-6" style={{ color: NAVY }}>{page.examNote}</p>}
     <div className="mt-3 grid gap-4">
-      {upcoming.map((round, index) => <RoundCard key={index} item={round} mode={mode} duration={page?.duration} />)}
+      {Object.entries(passedBy).map(([name, batches]) => <p key={name} className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
+        Kết quả {name}: <b>Đã vượt qua</b>{batches.length ? ` (${batches.join(', ').toLowerCase()})` : ''}
+      </p>)}
+      {upcoming.map((round, index) => <RoundCard key={index} item={round} mode={mode} duration={page?.duration} latest={mode === 'score' && releasedCount > 1 && index === 0 && !!round.released} />)}
       {!item.rounds.length && <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
       {mode === 'info' && !upcoming.length && past.length > 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi sắp tới.</p>}
       {page?.deviceNotes && page.deviceNotes.length > 0 && upcoming.length > 0 && <DeviceNotes notes={page.deviceNotes} />}
@@ -233,7 +256,7 @@ function CandidateResult({ person, mode }: { person: LookupCandidate; mode: Mode
     </header>
     <div className="space-y-6 px-5 py-6 sm:px-7">
       {mode === 'info' && <SectionTitle>01. Thông tin thí sinh</SectionTitle>}
-      <InfoRows rows={[['Họ và tên thí sinh', person.name], ['Số báo danh', person.participations.flatMap(item => item.rounds).find(round => round.sbd)?.sbd], ['Mã hồ sơ', person.code], ['Ngày sinh', person.birthDate],
+      <InfoRows rows={[['Họ và tên thí sinh', person.name], ['Số báo danh', newestFirst(person.participations.flatMap(item => item.rounds)).find(round => round.sbd)?.sbd], ['Mã hồ sơ', person.code], ['Ngày sinh', person.birthDate],
         ['Khối lớp', person.grade], ['Lớp', person.className], ['Trường', person.school], ['Số điện thoại', person.phone]]} />
       {mode === 'info' && <p className="text-sm leading-6" style={{ color: NAVY }}>Quý Phụ huynh và thí sinh vui lòng đối chiếu các thông tin trên với thông tin đã đăng ký. Nếu phát hiện sai lệch, vui lòng liên hệ Ban Tổ chức qua email <a href="mailto:khaothi@fermat.vn" className="font-bold underline" style={{ color: BLUE }}>khaothi@fermat.vn</a> trước giờ thi.</p>}
       {person.participations.length === 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi nào.</p>}
