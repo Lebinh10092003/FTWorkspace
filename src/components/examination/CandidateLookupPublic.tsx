@@ -48,8 +48,10 @@ function Field({ label, required, hint, children }: { label: string; required?: 
 
 function InfoRows({ rows }: { rows: Array<[string, string | undefined]> }) {
   const shown = rows.filter(([, value]) => value);
-  return <dl className="rounded-lg border border-[#e1e9f5] bg-[#f8fbff] px-4 sm:px-5">
-    {shown.map(([label, value], index) => <div key={label} className={`flex flex-wrap gap-x-2 py-2.5 text-sm ${index < shown.length - 1 ? 'border-b border-[#e1e9f5]' : ''}`}>
+  // Hai cột trên màn rộng; dòng cuối mỗi cột không kẻ viền dưới.
+  const lastRowStart = shown.length - (shown.length % 2 || 2);
+  return <dl className="grid rounded-lg border border-[#e1e9f5] bg-[#f8fbff] px-4 sm:px-5 md:grid-cols-2 md:gap-x-8">
+    {shown.map(([label, value], index) => <div key={label} className={`flex flex-wrap gap-x-2 py-2.5 text-sm ${index < shown.length - 1 ? 'border-b border-[#e1e9f5]' : ''} ${index >= lastRowStart ? 'md:border-b-0' : ''} ${shown.length % 2 && index === shown.length - 1 ? 'md:col-span-2' : ''}`}>
       <dt style={{ color: MUTED }}>{label}:</dt><dd className="min-w-0 break-words font-bold" style={{ color: NAVY }}>{value}</dd>
     </div>)}
   </dl>;
@@ -336,7 +338,7 @@ const FOOTER_LINKS = [
 function SiteFooter() {
   const heading = 'text-xs font-bold uppercase tracking-[0.12em] text-[#8fb3df]';
   return <footer className="bg-[#0d2747] text-[#c9d8ec]">
-    <div className="mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:px-6 md:grid-cols-[1.3fr_1fr_1.2fr] md:gap-12">
+    <div className="mx-auto grid max-w-[1400px] gap-10 px-4 py-12 sm:px-6 md:grid-cols-[1.3fr_1fr_1.2fr] md:gap-12">
       <div>
         <span className="inline-flex rounded-lg bg-white px-3 py-2"><img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-9 w-auto" /></span>
         <p className="mt-5 text-[15px] font-bold leading-snug text-white">CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</p>
@@ -361,7 +363,7 @@ function SiteFooter() {
       </div>
     </div>
     <div className="border-t border-white/10">
-      <div className="mx-auto flex max-w-6xl flex-col gap-1 px-4 py-5 text-xs text-[#8fb3df] sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <div className="mx-auto flex max-w-[1400px] flex-col gap-1 px-4 py-5 text-xs text-[#8fb3df] sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <span>© {new Date().getFullYear()} Công ty Cổ phần Công nghệ Fermat. Bảo lưu mọi quyền.</span>
         <span>Khảo thí FermatTech</span>
       </div>
@@ -468,7 +470,7 @@ export default function CandidateLookupPublic() {
       </div>
     </header>
 
-    <div className={`mx-auto grid w-full flex-1 gap-8 px-4 py-6 sm:px-6 sm:py-10 ${byDeadline.length ? 'max-w-6xl lg:grid-cols-[280px_minmax(0,1fr)]' : 'max-w-4xl'}`}>
+    <div className={`mx-auto grid w-full flex-1 gap-8 px-4 py-6 sm:px-6 sm:py-10 ${byDeadline.length ? 'max-w-[1400px] lg:grid-cols-[300px_minmax(0,1fr)]' : 'max-w-[1100px]'}`}>
       <PromoSidebar items={byDeadline} fits={fits} grade={people?.[0]?.grade} />
       <main className="min-w-0">
         {hasResult ? <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d7e3f5] bg-white px-4 py-3 sm:px-5">
@@ -487,8 +489,8 @@ export default function CandidateLookupPublic() {
                 className={`min-h-12 rounded-xl border px-2 text-[13px] font-bold leading-tight transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 sm:text-sm ${mode === value ? 'border-[#0863bc] bg-[#0863bc] text-white' : 'border-[#cfe0f7] bg-white hover:border-[#0863bc]'}`}
                 style={mode === value ? undefined : { color: BLUE }}>{MODE_LABEL[value]}</button>)}
             </div>
-            {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
-              <div className="sm:col-span-2">{competitionField}</div>
+            {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="sm:col-span-2 xl:col-span-4">{competitionField}</div>
               <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
               <Field label="Ngày sinh" required><input required inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
               <Field label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
