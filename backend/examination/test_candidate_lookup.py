@@ -360,3 +360,20 @@ class SchoolLookupTests(CandidateLookupTests):
     def test_employees_cannot_create_school_keys(self):
         self.client.force_authenticate(UserProfile.objects.create(email='nv@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
         self.assertEqual(self.client.post('/api/examination/partners/p-cg/lookup-key').status_code, 403)
+
+
+class FieoLookupPageMigrationTests(TestCase):
+    def test_fills_the_mail_sections_without_touching_edited_fields(self):
+        import importlib
+        from django.apps import apps
+        migration = importlib.import_module('examination.migrations.0078_fieo_lookup_page_like_mail')
+        save_lookup_settings({'fieo-2026-2027': {'info': True, 'page': {
+            'examNote': migration.OLD_NOTE_START + ', link bài thi…', 'zaloLink': 'https://zalo.me/g/abc',
+            'documents': [{'title': 'Tài liệu riêng', 'url': 'https://drive.test/x'}]}}})
+        migration.fill(apps, None)
+        page = SystemConfig.objects.get(key='candidate_lookup_settings').data['sessions']['fieo-2026-2027']['page']
+        self.assertEqual(page['duration'], '60 phút')
+        self.assertEqual(len(page['deviceNotes']), 4)
+        self.assertTrue(page['examNote'].startswith('Thi trực tuyến trên hệ thống Quilgo, có giám sát'))
+        self.assertEqual(page['documents'], [{'title': 'Tài liệu riêng', 'url': 'https://drive.test/x'}])
+        self.assertEqual(page['zaloLink'], 'https://zalo.me/g/abc')
