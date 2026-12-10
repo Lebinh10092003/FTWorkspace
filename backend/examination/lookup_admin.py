@@ -74,7 +74,8 @@ def lookup_settings_view(request):
     counts = dict(CandidateParticipation.objects.values_list('session_id').annotate(total=Count('id')))
     practice = dict(PracticeTestLink.objects.values_list('participation__session_id').annotate(total=Count('participation', distinct=True)))
     sessions = []
-    for session in ExamSession.objects.filter(id__in=counts).order_by('sort_key'):
+    # Mọi kỳ thi, kể cả kỳ chưa có thí sinh: kỳ đang mở đăng ký vẫn cần bật "Quảng cáo trên trang".
+    for session in ExamSession.objects.order_by('sort_key'):
         competition = competitions.get(session.competition_id)
         sessions.append({
             'sessionId': session.id, 'code': session.code, 'session': session.name,
