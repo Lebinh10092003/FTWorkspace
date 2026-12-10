@@ -444,7 +444,7 @@ class FundingProposalDocxTests(TestCase):
                 )
                 self.assertEqual(saved.status_code, 200)
                 self.assertEqual(saved.json()["documentNumber"], "03/PĐXKP-FT")
-                self.assertEqual(saved.json()["fileName"], "3. Phiếu đề xuất kinh phí TK AI TH Đại Mỗ.docx")
+                self.assertEqual(saved.json()["fileName"], "3. Phiếu đề xuất kinh phí TK AI TH Đại Mỗ.pdf")
         self.assertEqual(save.call_count, 2)
         self.assertEqual(save.call_args.kwargs["file_id"], "drive-file-1")
 
