@@ -230,8 +230,9 @@ def funding_proposal_save_to_drive(request):
     try:
         file_id, drive_url = save_proposal(
             draft_id=record.draft_id, filename=filename, content=content,
-            file_id=record.drive_file_id,
+            file_id=record.drive_file_id, as_pdf=True,
         )
+        filename = os.path.splitext(filename)[0] + ".pdf"
     except Exception:
         logger.exception("Could not archive funding proposal draft %s", record.draft_id)
         return Response({"error": "Chưa lưu được phiếu vào Drive. Vui lòng thử lại; số phiếu sẽ được giữ nguyên."},

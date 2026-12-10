@@ -211,6 +211,8 @@ class FundingSigningTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['driveUrl'], 'https://drive.test/fid')
         save.assert_called_once()
+        self.assertTrue(save.call_args.kwargs['as_pdf'])
+        self.assertTrue(response.data['fileName'].endswith('.pdf'))
         record = self.record()
         self.assertEqual(record.drive_file_id, 'fid')
         self.assertIsNotNone(record.saved_to_drive_at)
@@ -345,3 +347,20 @@ class FundingSigningTests(TestCase):
         statuses = {r['status'] for r in self.staff_c.get(f'{BASE}/list').data['results']}
         self.assertEqual(statuses, {'wait_manager', 'draft'})
         self.assertEqual(self.acc_c.get(f'{BASE}/list').data['results'][0]['status'], 'wait_manager')
+
+
+class SaveProposalPdfTests(TestCase):
+    def test_pdf_upload_converts_and_cleans_temp(self):
+        from unittest.mock import MagicMock
+        from documents import funding_archive as fa
+        svc = MagicMock()
+        svc.files().create().execute.side_effect = [{'id': 'tmp'}, {'id': 'pdf1', 'webViewLink': 'u'}]
+        svc.files().export().execute.return_value = b'%PDF-x'
+        svc.files().list().execute.return_value = {'files': []}
+        with patch.object(fa, '_service', return_value=svc):
+            fid, _ = fa.save_proposal(draft_id='d', filename='a.docx', content=b'w', as_pdf=True)
+        self.assertEqual(fid, 'pdf1')
+        svc.files().delete.assert_called()
+        last = svc.files().create.call_args_list[-1].kwargs
+        self.assertEqual(last['body']['name'], 'a.pdf')
+        self.assertEqual(last['media_body'].mimetype(), 'application/pdf')
