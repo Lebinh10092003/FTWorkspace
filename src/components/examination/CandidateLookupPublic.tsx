@@ -391,6 +391,10 @@ export default function CandidateLookupPublic() {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (portal === 'student' && !fields.email.trim() && !fields.birthDate.trim()) {
+      setError('Vui lòng nhập email đã đăng ký hoặc ngày sinh của thí sinh.');
+      return;
+    }
     setBusy(true); setError('');
     try {
       if (portal === 'student') {
@@ -472,9 +476,9 @@ export default function CandidateLookupPublic() {
             {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>
               <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
-              <Field label="Email đã đăng ký" required><input required type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
+              <Field label="Email đã đăng ký" hint="Nhập email hoặc ngày sinh (một trong hai)."><input type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
               <Field label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
-              <Field label="Ngày sinh"><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
+              <Field label="Ngày sinh" hint="Dùng khi không nhập email."><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
               {mode === 'score' && <Field label="Số báo danh" required hint="Số báo danh trong thư hướng dẫn dự thi."><input required value={fields.sbd} onChange={set('sbd')} className={input} /></Field>}
             </div> : <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>

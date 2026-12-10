@@ -77,6 +77,17 @@ class CandidateLookupTests(TestCase):
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='').status_code, 400)
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi').status_code, 400)
         self.assertEqual(self.lookup(email='me@example.test').status_code, 400)
+        self.assertEqual(self.lookup(birthDate='02/05/2014').status_code, 400)
+
+    def test_name_with_birth_date_alone_is_enough(self):
+        # Họ tên + ngày sinh (không email) cũng tra được; sai ngày sinh thì không thấy.
+        response = self.lookup(name='nguyen minh khoi', birthDate='02/05/2014')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual([p['code'] for p in response.data['candidates']], ['FT-L1'])
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', birthDate='03/05/2014').status_code, 404)
+        self.assertEqual(self.lookup(name='Nguyễn Tuấn Anh', birthDate='02/05/2014').status_code, 404)
+        # Tra cứu điểm vẫn cần số báo danh.
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', birthDate='02/05/2014', mode='score').status_code, 400)
 
     def test_info_lookup_matches_name_without_accents_and_any_registered_email(self):
         response = self.lookup(name='nguyen minh khoi', email='BO@example.test')
