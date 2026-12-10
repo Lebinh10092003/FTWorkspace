@@ -279,18 +279,41 @@ function PromoCard({ item, showPitch = false, className = '' }: { item: Competit
   </a>;
 }
 
-/** Dải cuộc thi đang mở: vuốt ngang, không kéo dài trang và không chen vào phần tra cứu. */
-function PromoStrip({ items, title, more }: { items: CompetitionOption[]; title: string; more?: boolean }) {
+/** Cột trái: mọi cuộc thi đang mở đăng ký (chốt 10/12/2026). Có kết quả tra cứu thì cuộc thi hợp khối,
+    thí sinh chưa đăng ký lên đầu và có nhãn "Phù hợp". Màn hình nhỏ: cột này xuống dưới phần tra cứu. */
+function PromoSidebar({ items, fits, grade }: { items: CompetitionOption[]; fits: Set<string>; grade?: string }) {
   if (!items.length) return null;
-  return <section aria-label={title} className="mt-8">
+  const ordered = fits.size ? [...items.filter(item => fits.has(item.code)), ...items.filter(item => !fits.has(item.code))] : items;
+  return <aside aria-labelledby="promo-title" className="order-last min-w-0 lg:order-first lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
     <div className="mb-3 flex items-baseline justify-between gap-3">
-      <h2 className="text-sm font-bold" style={{ color: NAVY }}>{title}</h2>
-      {more && <a href="/dang-ky-du-thi" className="inline-flex min-h-9 items-center gap-1 text-sm font-bold" style={{ color: BLUE }}>Xem tất cả<ArrowRight className="h-4 w-4" aria-hidden="true" /></a>}
+      <h2 id="promo-title" className="text-sm font-bold" style={{ color: NAVY }}>Cuộc thi đang mở đăng ký</h2>
+      <a href="/dang-ky-du-thi" className="inline-flex min-h-9 items-center gap-1 text-sm font-bold" style={{ color: BLUE }}>Xem tất cả<ArrowRight className="h-4 w-4" aria-hidden="true" /></a>
     </div>
-    <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
-      {items.map(item => <PromoCard key={item.code} item={item} className="w-60 shrink-0 snap-start" />)}
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+      {ordered.map(item => <div key={item.code} className="relative">
+        {fits.has(item.code) && <span className="absolute bottom-4 right-3 z-10 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">Phù hợp{grade ? ` lớp ${grade}` : ''}</span>}
+        <PromoCard item={item} className="h-full w-full" />
+      </div>)}
     </div>
-  </section>;
+  </aside>;
+}
+
+/** Thông tin liên hệ theo mẫu chữ ký cuối thư Khảo thí. */
+function ContactSignature() {
+  const link = 'font-semibold no-underline hover:underline';
+  return <footer className="border-t border-[#d7e3f5] bg-[#f8fafd]">
+    <div className="mx-auto flex max-w-6xl flex-col gap-5 px-4 py-7 sm:flex-row sm:items-start sm:gap-8 sm:px-6">
+      <img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-10 w-auto self-start" />
+      <div className="text-[13px] leading-7" style={{ color: NAVY }}>
+        <p className="text-sm font-bold">CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</p>
+        <p className="mb-2 italic" style={{ color: MUTED }}>Kiến tạo năng lực – Đồng hành phát triển</p>
+        <p><b>Hotline:</b> <a href="tel:0969627162" className={link} style={{ color: BLUE }}>0969 627 162</a></p>
+        <p><b>Email:</b> <a href="mailto:khaothi@fermat.vn" className={link} style={{ color: BLUE }}>khaothi@fermat.vn</a></p>
+        <p><b>Zalo OA:</b> <a href="https://zalo.me/fermattech" target="_blank" rel="noreferrer" className={link} style={{ color: BLUE }}>zalo.me/fermattech</a></p>
+        <p><b>Facebook:</b> <a href="https://facebook.com/fermattech" target="_blank" rel="noreferrer" className={link} style={{ color: BLUE }}>facebook.com/fermattech</a></p>
+      </div>
+    </div>
+  </footer>;
 }
 
 export default function CandidateLookupPublic() {
@@ -356,12 +379,12 @@ export default function CandidateLookupPublic() {
   // Hạn gần trước; cuộc thi chưa có hạn xếp cuối.
   const byDeadline = useMemo(() => promos.filter(item => promoSessions !== null && promoSessions.includes(item.sessionId || ''))
     .sort((a, b) => (daysLeft(a.deadline) ?? 9999) - (daysLeft(b.deadline) ?? 9999)), [promos, promoSessions]);
-  // Gợi ý theo kết quả: cuộc thi hợp khối của thí sinh mà thí sinh chưa đăng ký.
-  const suggestions = useMemo(() => {
+  // Có kết quả: cuộc thi hợp khối của thí sinh mà thí sinh chưa đăng ký được đánh dấu "Phù hợp" ở cột trái.
+  const fits = useMemo(() => {
     const person = people?.[0];
-    if (!person) return [];
+    if (!person) return new Set<string>();
     const joined = new Set(person.participations.map(item => item.competitionCode.toUpperCase()));
-    return byDeadline.filter(item => !joined.has(item.code.toUpperCase()) && fitsGrade(item, person.grade)).slice(0, 6);
+    return new Set(byDeadline.filter(item => !joined.has(item.code.toUpperCase()) && fitsGrade(item, person.grade)).map(item => item.code));
   }, [people, byDeadline]);
   const chosenLabel = chosen ? `${chosen.code} · ${chosen.session}` : '';
   const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : undefined)}>
@@ -384,7 +407,8 @@ export default function CandidateLookupPublic() {
       </div>
     </header>
 
-    <div className="mx-auto w-full max-w-4xl flex-1 px-4 py-6 sm:px-6 sm:py-10">
+    <div className={`mx-auto grid w-full flex-1 gap-8 px-4 py-6 sm:px-6 sm:py-10 ${byDeadline.length ? 'max-w-6xl lg:grid-cols-[280px_minmax(0,1fr)]' : 'max-w-4xl'}`}>
+      <PromoSidebar items={byDeadline} fits={fits} grade={people?.[0]?.grade} />
       <main className="min-w-0">
         {hasResult ? <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#d7e3f5] bg-white px-4 py-3 sm:px-5">
           <p className="min-w-0 text-sm" style={{ color: MUTED }}>{MODE_LABEL[shownMode]} · <b style={{ color: NAVY }}>{[chosenLabel, portal === 'school' ? school?.school : fields.name].filter(Boolean).join(' · ')}</b></p>
@@ -447,14 +471,9 @@ export default function CandidateLookupPublic() {
           </section>}
         </div>
 
-        {people?.length ? <PromoStrip items={suggestions} title={`Cuộc thi phù hợp với ${people[0].name}${people[0].grade ? ` (lớp ${people[0].grade})` : ''}`} more />
-          : <PromoStrip items={byDeadline} title="Cuộc thi đang mở đăng ký" more />}
       </main>
     </div>
 
-    <footer className="border-t border-[#d7e3f5] bg-white px-4 py-6 text-center text-xs leading-6" style={{ color: MUTED }}>
-      <b style={{ color: NAVY }}>CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</b><br />
-      Hotline: <a href="tel:0969627162" style={{ color: BLUE }}>0969 627 162</a> · Email: <a href="mailto:khaothi@fermat.vn" style={{ color: BLUE }}>khaothi@fermat.vn</a> · Zalo OA: <a href="https://zalo.me/fermattech" style={{ color: BLUE }}>zalo.me/fermattech</a>
-    </footer>
+    <ContactSignature />
   </div>;
 }
