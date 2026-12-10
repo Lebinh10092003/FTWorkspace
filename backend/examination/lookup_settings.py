@@ -2,9 +2,13 @@
 
 Mỗi kỳ thi bật riêng "Tra cứu thông tin dự thi" và "Tra cứu điểm", kèm các
 cột được hiện. Kỳ không bật thì không xuất hiện trên trang công khai.
-Chưa có cài đặt thì dùng mặc định chốt 08/12/2026: FIEO tra cứu thông tin
-(đợt 2), FIMO và SIAIO tra cứu điểm.
+Chưa có cài đặt thì dùng mặc định (chốt 10/12/2026): FIMO và FIEO tra cứu
+thông tin và điểm. Mỗi kỳ còn có "page" (nội dung trang tra cứu thông tin theo
+mẫu mail: buổi hỗ trợ, nhóm Zalo, Fanpage, tài liệu) và "promo" (hiện ở dải
+quảng cáo cuộc thi đang mở đăng ký).
 """
+import re
+
 from authentication.models import SystemConfig
 
 CONFIG_KEY = 'candidate_lookup_settings'
@@ -18,11 +22,19 @@ SCORE_FIELDS = {
 }
 DEFAULT_INFO_FIELDS = ['sbd', 'date', 'time', 'mode', 'room', 'link', 'account', 'password']
 DEFAULT_SCORE_FIELDS = ['score', 'scoreRate', 'rank', 'result']
+# Chốt 10/12/2026: tạm thời chỉ tra cứu FIMO và FIEO (thông tin và điểm); quảng cáo
+# trên trang chỉ FIMO, FIEO và SCO Cycle 2 (SIFKO, SIMAO, SIGKO).
 DEFAULT_SESSIONS = {
-    'fieo-2026-2027': {'info': True, 'score': False},
-    'fimo-2026-2027': {'info': False, 'score': True},
-    'iaio-2026-2027': {'info': False, 'score': True},
+    'fieo-2026-2027': {'info': True, 'score': True, 'promo': True},
+    'fimo-2026-2027': {'info': True, 'score': True, 'promo': True},
+    'ifko-2026-2027': {'promo': True},
+    'imao-2026-2027': {'promo': True},
+    'igko-2026-2027': {'promo': True},
 }
+# Nội dung chung của trang tra cứu thông tin, theo mẫu mail xác nhận đăng ký.
+PAGE_TEXT_FIELDS = {'examNote': 500, 'practiceNote': 500, 'supportTitle': 200, 'supportTime': 200, 'supportNote': 300}
+PAGE_LINK_FIELDS = ('supportLink', 'zaloLink', 'facebookLink')
+MAX_DOCUMENTS = 6
 
 
 def _clean_fields(value, allowed, default):
@@ -31,14 +43,37 @@ def _clean_fields(value, allowed, default):
     return [field for field in allowed if field in value]
 
 
+def clean_url(value):
+    text = str(value or '').strip()[:1000]
+    return text if re.fullmatch(r'https?://[^\s<>"]+', text) else ''
+
+
+def clean_page(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    page = {key: ' '.join(str(raw.get(key) or '').split())[:limit] for key, limit in PAGE_TEXT_FIELDS.items()}
+    page.update({key: clean_url(raw.get(key)) for key in PAGE_LINK_FIELDS})
+    documents = []
+    for item in raw.get('documents') if isinstance(raw.get('documents'), list) else []:
+        if not isinstance(item, dict):
+            continue
+        url = clean_url(item.get('url'))
+        title = ' '.join(str(item.get('title') or '').split())[:200]
+        if url and title:
+            documents.append({'title': title, 'url': url})
+    page['documents'] = documents[:MAX_DOCUMENTS]
+    return page
+
+
 def clean_session_settings(raw):
     raw = raw if isinstance(raw, dict) else {}
     return {
         'info': bool(raw.get('info')),
         'score': bool(raw.get('score')),
+        'promo': bool(raw.get('promo')),
         'infoFields': _clean_fields(raw.get('infoFields'), INFO_FIELDS, DEFAULT_INFO_FIELDS),
         'scoreFields': _clean_fields(raw.get('scoreFields'), SCORE_FIELDS, DEFAULT_SCORE_FIELDS),
         'note': str(raw.get('note') or '').strip()[:500],
+        'page': clean_page(raw.get('page')),
     }
 
 

@@ -168,16 +168,24 @@ def _participation_payload(participation, competitions, mode, today, *, private=
         # Đợt sắp thi lên đầu (gần nhất trước), các đợt đã thi xếp sau, mới nhất trước.
         upcoming = [row for row in rounds if row['status'] == 'upcoming']
         rounds = upcoming + [row for row in reversed(rounds) if row['status'] == 'past']
-    return {
+    payload = {
         'competition': (competition.name if competition else '') or session.code,
         'competitionCode': session.code, 'session': session.name,
         'registrationUnit': participation.registration_unit, 'rounds': rounds,
     }
+    if mode == 'info' and private:
+        # Trang tra cứu thông tin theo mẫu mail xác nhận: nội dung chung của kỳ và link thi thử riêng còn hạn.
+        payload['page'] = settings.get('page') or {}
+        payload['practice'] = [
+            {'title': link.title or f'Bài thi thử số {link.position}', 'url': link.url,
+             'until': link.available_until.strftime('%d/%m/%Y') if link.available_until else ''}
+            for link in participation.practice_links.all() if not link.available_until or link.available_until >= today]
+    return payload
 
 
 def _participations():
     return CandidateParticipation.objects.select_related('session', 'candidate').prefetch_related(
-        Prefetch('round_results', queryset=RoundResult.objects.select_related('exam_room')))
+        Prefetch('round_results', queryset=RoundResult.objects.select_related('exam_room')), 'practice_links')
 
 
 def _session_filter(data):
@@ -200,7 +208,9 @@ def lookup_competitions(request):
                       'name': (competition.name if competition else '') or session.code, 'session': session.name,
                       'modes': [mode for mode in ('info', 'score') if settings[session.id][mode]],
                       'note': settings[session.id]['note']})
-    return Response({'competitions': items})
+    # Dải quảng cáo trên trang chỉ gồm các kỳ được đánh dấu (chốt 10/12/2026: FIMO, FIEO, SCO Cycle 2).
+    promo = sorted(key for key, value in settings.items() if value.get('promo'))
+    return Response({'competitions': items, 'promoSessions': promo})
 
 
 def _mode_refused(data, mode):

@@ -188,6 +188,45 @@ class CandidateLookupTests(TestCase):
         self.client.force_authenticate(UserProfile.objects.create(email='nv2@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
         self.assertEqual(self.client.put('/api/examination/lookup/settings', {'sessions': {}}, format='json').status_code, 403)
 
+    def test_info_page_follows_the_confirmation_mail_with_personal_practice_links(self):
+        save_lookup_settings({'fimo-l': {'info': True, 'score': True, 'promo': True, 'page': {
+            'supportTime': '19:00–20:00 thứ Sáu, 11/12/2026', 'supportLink': 'https://meet.google.com/abc-defg-hij',
+            'zaloLink': 'https://zalo.me/g/abc', 'facebookLink': 'javascript:alert(1)',
+            'documents': [{'title': 'Hướng dẫn dự thi', 'url': 'https://drive.test/huong-dan'}, {'title': 'Không link', 'url': ''}]}},
+            'sco-x': {'promo': True}})
+        manager = UserProfile.objects.create(email='kt3@example.test', name='KT', role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(manager)
+        response = self.client.post('/api/examination/lookup/practice-links', {
+            'sessionId': 'fimo-l', 'availableUntil': '2026-12-13', 'titles': ['Bài thi thử số 1', 'Bài thi thử số 2'],
+            'rows': [{'code': 'ft-l1', 'links': ['jGosprsf3LybM0yh', 'https://app.quilgo.com/link/TgflWGccyNdFyghv']},
+                     {'code': 'FT-NOPE', 'links': ['abcdefgh']}, {'code': 'FT-L2', 'links': ['<script>']}]}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual((response.data['saved'], response.data['links'], response.data['unknown'], response.data['invalid']),
+                         (1, 2, ['FT-NOPE'], ['FT-L2']))
+        self.client.force_authenticate(None)
+        item = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', mode='info').data['candidates'][0]['participations'][0]
+        self.assertEqual(item['page']['supportTime'], '19:00–20:00 thứ Sáu, 11/12/2026')
+        self.assertEqual(item['page']['facebookLink'], '')
+        self.assertEqual(item['page']['documents'], [{'title': 'Hướng dẫn dự thi', 'url': 'https://drive.test/huong-dan'}])
+        self.assertEqual([link['url'] for link in item['practice']],
+                         ['https://app.quilgo.com/link/jGosprsf3LybM0yh', 'https://app.quilgo.com/link/TgflWGccyNdFyghv'])
+        self.assertEqual(item['practice'][0]['until'], '13/12/2026')
+        # Score lookup and the school portal never carry the practice links.
+        score = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', mode='score', sbd='FT150003').data
+        self.assertNotIn('practice', score['candidates'][0]['participations'][0])
+        self.assertEqual(self.client.get('/api/public/examination/lookup/competitions').data['promoSessions'], ['fimo-l', 'sco-x'])
+        # Expired links disappear from the page.
+        self.today.stop()
+        with patch('examination.candidate_lookup.timezone.localdate', return_value=datetime.date(2026, 12, 14)):
+            later = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', mode='info').data['candidates'][0]['participations'][0]
+        self.today.start()
+        self.assertEqual(later['practice'], [])
+
+    def test_employees_cannot_load_practice_links(self):
+        self.client.force_authenticate(UserProfile.objects.create(email='nv3@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
+        response = self.client.post('/api/examination/lookup/practice-links', {'sessionId': 'fimo-l', 'rows': []}, format='json')
+        self.assertEqual(response.status_code, 403)
+
     def test_schedule_merges_one_round_day_stored_in_two_formats(self):
         other = CandidateParticipation.objects.get(candidate=self.sibling)
         RoundResult.objects.filter(participation=other).update(exam_date='11/10/2026', round_name='Vòng loại Quốc gia ')

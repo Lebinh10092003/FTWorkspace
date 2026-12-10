@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Copy, Download, ExternalLink, KeyRound, Save, Search } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Copy, Download, ExternalLink, KeyRound, Plus, Save, Search, Trash2, Upload } from 'lucide-react';
 import ConfirmModal from '../ConfirmModal';
 import { matchesSearch } from '../../lib/searchText';
 
@@ -7,9 +7,12 @@ import { matchesSearch } from '../../lib/searchText';
    Bật từng kỳ thi cho "Tra cứu thông tin dự thi" / "Tra cứu điểm", chọn cột được hiện,
    xem ngày điểm được công bố, và cấp mã cho nhà trường (chốt 08/12/2026). */
 
-type SessionSettings = { info: boolean; score: boolean; infoFields: string[]; scoreFields: string[]; note: string };
+type PageDocument = { title: string; url: string };
+type PageContent = { examNote: string; practiceNote: string; supportTitle: string; supportTime: string; supportNote: string; supportLink: string; zaloLink: string; facebookLink: string; documents: PageDocument[] };
+type SessionSettings = { info: boolean; score: boolean; promo: boolean; infoFields: string[]; scoreFields: string[]; note: string; page: PageContent };
 type RoundDay = { date: string; candidates: number; scored: number; releaseDate: string; released: boolean };
-type LookupSession = { sessionId: string; code: string; name: string; session: string; candidates: number; settings: SessionSettings; rounds: { roundId: string; round: string; days: RoundDay[] }[] };
+type LookupSession = { sessionId: string; code: string; name: string; session: string; candidates: number; practiceCandidates: number; settings: SessionSettings; rounds: { roundId: string; round: string; days: RoundDay[] }[] };
+type PracticeResult = { saved: number; links: number; unknown: string[]; invalid: string[]; practiceCandidates: number };
 type SettingsPayload = { publicUrl: string; canManage: boolean; sessions: LookupSession[]; fields: { info: Record<string, string>; score: Record<string, string> } };
 type SchoolRow = { partnerId: string; school: string; known: boolean; sessions: string[]; students: number; registrations: number; hasKey: boolean; hint: string; updatedAt: string };
 type IssuedKey = { partnerId: string; school: string; key: string };
@@ -29,6 +32,70 @@ function Toggle({ checked, disabled, onChange, label }: { checked: boolean; disa
     <input type="checkbox" className="h-5 w-5 rounded border-slate-300 accent-[#0863bc]" checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} />
     <span className={checked ? 'text-[#0863bc]' : 'text-slate-600'}>{label}</span>
   </label>;
+}
+
+const textInput = 'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-50';
+
+/** Nội dung trang tra cứu thông tin của một kỳ, theo bố cục mail xác nhận (chốt 10/12/2026). */
+function PageEditor({ page, disabled, onChange }: { page: PageContent; disabled: boolean; onChange: (page: PageContent) => void }) {
+  const set = (key: keyof PageContent) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange({ ...page, [key]: event.target.value });
+  const field = (key: keyof PageContent, label: string, placeholder: string, long = false) => <label className="block"><span className="text-xs font-bold text-slate-500">{label}</span>
+    {long ? <textarea rows={2} value={String(page[key] || '')} disabled={disabled} onChange={set(key)} placeholder={placeholder} className={textInput} />
+      : <input value={String(page[key] || '')} disabled={disabled} onChange={set(key)} placeholder={placeholder} className={textInput} />}</label>;
+  const docs = page.documents || [];
+  const setDoc = (index: number, patch: Partial<PageDocument>) => onChange({ ...page, documents: docs.map((doc, i) => i === index ? { ...doc, ...patch } : doc) });
+  return <div className="rounded-xl border border-slate-200 bg-white p-4 lg:col-span-2">
+    <p className="text-xs font-bold uppercase text-slate-500">Nội dung trang tra cứu thông tin (theo mẫu mail xác nhận)</p>
+    <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <div className="md:col-span-2">{field('examNote', 'Ghi chú thông tin dự thi', 'Ví dụ: Thi trực tuyến, giám sát qua Google Meet; có mặt trước giờ thi 30 phút.', true)}</div>
+      <div className="md:col-span-2">{field('practiceNote', 'Ghi chú bài thi thử', 'Ví dụ: Hai bài thi thử mở đến 12:00 ngày 13/12/2026, mỗi bài 60 phút, có giám sát camera và màn hình.', true)}</div>
+      {field('supportTitle', 'Tên buổi hỗ trợ', 'Buổi hỗ trợ trực tuyến qua Google Meet')}
+      {field('supportTime', 'Thời gian buổi hỗ trợ', '19:00–20:00 thứ Sáu, 11/12/2026')}
+      {field('supportLink', 'Link Google Meet', 'https://meet.google.com/...')}
+      {field('supportNote', 'Mô tả buổi hỗ trợ', 'Hướng dẫn làm bài thi thử, bài thi chính thức và giải đáp thắc mắc.')}
+      {field('zaloLink', 'Nhóm Zalo chung', 'https://zalo.me/g/...')}
+      {field('facebookLink', 'Fanpage', 'https://www.facebook.com/...')}
+    </div>
+    <p className="mt-4 text-xs font-bold text-slate-500">Tài liệu (Hướng dẫn dự thi, Quy chế…; link Drive xem được công khai)</p>
+    <div className="mt-2 grid gap-2">
+      {docs.map((doc, index) => <div key={index} className="grid gap-2 sm:grid-cols-[1fr_2fr_auto]">
+        <input value={doc.title} disabled={disabled} onChange={event => setDoc(index, { title: event.target.value })} placeholder="Tên tài liệu" aria-label="Tên tài liệu" className={textInput.replace('mt-1 ', '')} />
+        <input value={doc.url} disabled={disabled} onChange={event => setDoc(index, { url: event.target.value })} placeholder="https://drive.google.com/..." aria-label="Link tài liệu" className={textInput.replace('mt-1 ', '')} />
+        {!disabled && <button type="button" onClick={() => onChange({ ...page, documents: docs.filter((_, i) => i !== index) })} aria-label="Xóa tài liệu" className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-300 px-3 text-slate-500 hover:text-rose-600"><Trash2 className="h-4 w-4" aria-hidden="true" /></button>}
+      </div>)}
+      {!disabled && docs.length < 6 && <button type="button" onClick={() => onChange({ ...page, documents: [...docs, { title: '', url: '' }] })} className="inline-flex w-fit items-center gap-1.5 rounded-lg border border-dashed border-[#0863bc] px-3 py-2 text-xs font-bold text-[#0863bc]"><Plus className="h-3.5 w-3.5" aria-hidden="true" />Thêm tài liệu</button>}
+    </div>
+  </div>;
+}
+
+/** Dán từ Sheet "Mã hồ sơ, link/mã thi thử 1, link/mã thi thử 2" để mỗi em thấy link riêng trên trang tra cứu. */
+function PracticeImporter({ sessionId, count, idToken, onDone }: { sessionId: string; count: number; idToken: string; onDone: (count: number) => void }) {
+  const [text, setText] = useState('');
+  const [until, setUntil] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<PracticeResult | null>(null);
+  const [problem, setProblem] = useState('');
+  const rows = text.split(/\r?\n/).map(line => line.split(/\t|\s*[|;,]\s*/).map(cell => cell.trim()).filter(Boolean)).filter(cells => /^FT-\d+$/i.test(cells[0] || ''));
+  const submit = async () => {
+    setBusy(true); setProblem(''); setResult(null);
+    try {
+      const data = await api<PracticeResult>('/api/examination/lookup/practice-links', idToken, { method: 'POST', body: JSON.stringify({
+        sessionId, availableUntil: until, titles: ['Bài thi thử số 1', 'Bài thi thử số 2', 'Bài thi thử số 3', 'Bài thi thử số 4'],
+        rows: rows.map(cells => ({ code: cells[0], links: cells.slice(1) })) }) });
+      setResult(data); onDone(data.practiceCandidates); setText('');
+    } catch (error) { setProblem(error instanceof Error ? error.message : 'Không nạp được.'); } finally { setBusy(false); }
+  };
+  return <div className="rounded-xl border border-slate-200 bg-white p-4 lg:col-span-2">
+    <p className="text-xs font-bold uppercase text-slate-500">Link thi thử riêng của thí sinh · đang có {count} thí sinh</p>
+    <p className="mt-1 text-xs text-slate-500">Dán các cột Mã hồ sơ, Link_thi_thu_1, Link_thi_thu_2 từ tab Nháp (chỉ mã Quilgo hoặc cả đường link đều được). Mỗi em được thay toàn bộ link cũ của kỳ này.</p>
+    <textarea rows={4} value={text} onChange={event => setText(event.target.value)} placeholder={'FT-00801\tjGosprsf3LybM0yh\tTgflWGccyNdFyghv'} className={`${textInput} font-mono`} />
+    <div className="mt-2 flex flex-wrap items-end gap-3">
+      <label className="block"><span className="text-xs font-bold text-slate-500">Hiện đến hết ngày</span><input type="date" value={until} onChange={event => setUntil(event.target.value)} className={textInput} /></label>
+      <button type="button" disabled={busy || !rows.length} onClick={() => void submit()} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#0863bc] px-4 text-sm font-bold text-white disabled:opacity-50"><Upload className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang nạp…' : `Nạp link cho ${rows.length} thí sinh`}</button>
+    </div>
+    {problem && <p role="alert" className="mt-2 text-sm font-semibold text-rose-700">{problem}</p>}
+    {result && <p role="status" className="mt-2 text-sm text-emerald-800">Đã nạp {result.links} link cho {result.saved} thí sinh.{result.unknown.length ? ` Không thuộc kỳ: ${result.unknown.join(', ')}.` : ''}{result.invalid.length ? ` Link không hợp lệ: ${result.invalid.join(', ')}.` : ''}</p>}
+  </div>;
 }
 
 export default function CandidateLookupAdmin({ idToken }: { idToken: string }) {
@@ -141,6 +208,7 @@ export default function CandidateLookupAdmin({ idToken }: { idToken: string }) {
               <div className="flex flex-wrap gap-4">
                 <Toggle checked={value.info} disabled={!canManage} onChange={checked => update(item.sessionId, { info: checked })} label="Tra cứu thông tin dự thi" />
                 <Toggle checked={value.score} disabled={!canManage} onChange={checked => update(item.sessionId, { score: checked })} label="Tra cứu điểm" />
+                <Toggle checked={value.promo} disabled={!canManage} onChange={checked => update(item.sessionId, { promo: checked })} label="Quảng cáo trên trang" />
               </div>
             </div>
             {open && <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -152,6 +220,9 @@ export default function CandidateLookupAdmin({ idToken }: { idToken: string }) {
               </div></div>}
               <label className="block lg:col-span-2"><span className="text-xs font-bold uppercase text-slate-500">Ghi chú hiện dưới ô Cuộc thi (không bắt buộc)</span>
                 <input value={value.note} disabled={!canManage} maxLength={500} onChange={event => update(item.sessionId, { note: event.target.value })} placeholder="Ví dụ: Điểm FIMO đợt 2 công bố ngày 09/12/2026." className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" /></label>
+              {value.info && <PageEditor page={value.page} disabled={!canManage} onChange={page => update(item.sessionId, { page })} />}
+              {value.info && canManage && <PracticeImporter sessionId={item.sessionId} count={item.practiceCandidates} idToken={idToken}
+                onDone={count => setData(current => current && { ...current, sessions: current.sessions.map(row => row.sessionId === item.sessionId ? { ...row, practiceCandidates: count } : row) })} />}
               {item.rounds.length > 0 && <div className="overflow-x-auto lg:col-span-2"><table className="min-w-full text-left text-sm">
                 <thead className="text-xs uppercase text-slate-500"><tr><th className="py-2 pr-4">Vòng</th><th className="py-2 pr-4">Ngày thi</th><th className="py-2 pr-4">Thí sinh</th><th className="py-2 pr-4">Đã có điểm</th><th className="py-2">Điểm hiện từ</th></tr></thead>
                 <tbody>{item.rounds.flatMap(round => round.days.map(day => <tr key={`${round.roundId}-${day.date}`} className="border-t border-slate-100">

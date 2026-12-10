@@ -890,3 +890,26 @@ class SchoolLookupKey(models.Model):
     created_by = models.CharField(max_length=255, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class PracticeTestLink(models.Model):
+    """Link bài thi thử riêng của một thí sinh trong một kỳ (chốt 10/12/2026).
+
+    Khảo thí nạp ở Tra cứu thí sinh (Quilgo tạo mỗi em một link); trang
+    /khaothi/thongtinthisinh hiện các link còn hạn trong phần tra cứu thông tin,
+    giống hai nút "Làm bài thi thử" trong mail xác nhận.
+    """
+    participation = models.ForeignKey(CandidateParticipation, on_delete=models.CASCADE, related_name='practice_links')
+    position = models.PositiveSmallIntegerField(default=1)
+    title = models.CharField(max_length=255, blank=True, default='')
+    url = models.URLField(max_length=1000)
+    available_until = models.DateField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['position']
+        constraints = [models.UniqueConstraint(fields=['participation', 'position'], name='unique_practice_link_position')]
+
+    def __str__(self):
+        return f'{self.participation} / thi thử {self.position}'

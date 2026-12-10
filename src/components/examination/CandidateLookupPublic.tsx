@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Download, RotateCcw, Search } from 'lucide-react';
+import { ArrowRight, Download, ExternalLink, FileText, MessageCircle, RotateCcw, Search, Video } from 'lucide-react';
 import { competitionIdentity } from './competitionIdentity';
 import { daysLeft, deadlineText, feeLabel, fitsGrade, pitchFor } from './registrationOffers';
 import type { CompetitionOption } from './registrationConfig';
@@ -16,7 +16,11 @@ type LookupRound = {
   link?: string; account?: string; password?: string;
   released?: boolean; releaseDate?: string; attendance?: string; score?: string; scoreRate?: string; rank?: string; result?: string;
 };
-type LookupParticipation = { competition: string; competitionCode: string; session: string; registrationUnit?: string; rounds: LookupRound[] };
+type PageDocument = { title: string; url: string };
+/** Nội dung chung của kỳ trên trang tra cứu thông tin, theo mẫu mail xác nhận (Khảo thí cài ở Tra cứu thí sinh). */
+type LookupPage = { examNote?: string; practiceNote?: string; supportTitle?: string; supportTime?: string; supportNote?: string; supportLink?: string; zaloLink?: string; facebookLink?: string; documents?: PageDocument[] };
+type PracticeLink = { title: string; url: string; until?: string };
+type LookupParticipation = { competition: string; competitionCode: string; session: string; registrationUnit?: string; rounds: LookupRound[]; page?: LookupPage; practice?: PracticeLink[] };
 type LookupCandidate = { code: string; name: string; birthDate: string; grade: string; className: string; school: string; phone: string; email: string; participations: LookupParticipation[] };
 type SchoolStudent = LookupParticipation & { code: string; name: string; birthDate: string; grade: string; className: string };
 type LookupCompetition = { sessionId: string; code: string; name: string; session: string; modes: Mode[]; note?: string };
@@ -91,12 +95,72 @@ function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
   </div>;
 }
 
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  return <h4 className="mb-3 text-base font-bold" style={{ color: BLUE }}>{children}</h4>;
+}
+
+const shortLink = (url: string) => url.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+
+/** Hai nút làm bài thi thử riêng của thí sinh, đặt cạnh nhau như trong mail. */
+function PracticeBlock({ links, note }: { links: PracticeLink[]; note?: string }) {
+  const until = links.find(link => link.until)?.until;
+  return <section className="rounded-xl border border-[#cfe0f7] bg-[#f5f9ff] p-4 text-center sm:p-5">
+    <SectionTitle>Làm quen với hệ thống qua bài thi thử</SectionTitle>
+    <p className="text-sm leading-6" style={{ color: NAVY }}>{note || 'Thí sinh nên làm bài thi thử trước ngày thi chính thức để làm quen với hệ thống và cách làm bài.'}</p>
+    {until && <p className="mt-1 text-sm font-bold" style={{ color: NAVY }}>Mở đến ngày {until}</p>}
+    <div className={`mx-auto mt-4 grid max-w-lg gap-3 ${links.length > 1 ? 'sm:grid-cols-2' : ''}`}>
+      {links.map(link => <a key={link.url} href={link.url} target="_blank" rel="noreferrer"
+        className="inline-flex min-h-12 items-center justify-center rounded-lg bg-[#155ca2] px-4 text-sm font-bold text-white hover:bg-[#0f4c88] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">Làm {link.title.charAt(0).toLowerCase() + link.title.slice(1)}</a>)}
+    </div>
+    <p className="mt-3 text-xs" style={{ color: MUTED }}>Bài thi thử hiển thị điểm ngay sau khi hoàn thành; điểm bài thi chính thức được Ban Tổ chức công bố sau.</p>
+  </section>;
+}
+
+function DocumentsBlock({ documents }: { documents: PageDocument[] }) {
+  return <section>
+    <SectionTitle>Tài liệu hướng dẫn</SectionTitle>
+    <ul className="grid gap-2 sm:grid-cols-2">
+      {documents.map(doc => <li key={doc.url}><a href={doc.url} target="_blank" rel="noreferrer"
+        className="flex min-h-12 items-center gap-3 rounded-lg border border-[#d7e3f5] bg-white px-4 text-sm font-bold hover:border-[#0863bc]" style={{ color: NAVY }}>
+        <FileText className="h-5 w-5 shrink-0" style={{ color: BLUE }} aria-hidden="true" /><span className="min-w-0 flex-1">{doc.title}</span><ExternalLink className="h-4 w-4 shrink-0" style={{ color: MUTED }} aria-hidden="true" /></a></li>)}
+    </ul>
+  </section>;
+}
+
+/** Các kênh hỗ trợ như phần cuối mail: buổi hỗ trợ có nút, nhóm Zalo và Fanpage là link chữ. */
+function SupportBlock({ page }: { page: LookupPage }) {
+  const hasMeet = Boolean(page.supportTime || page.supportLink);
+  if (!hasMeet && !page.zaloLink && !page.facebookLink) return null;
+  return <section>
+    <SectionTitle>Các kênh hỗ trợ</SectionTitle>
+    <div className="divide-y divide-[#e1e9f5] rounded-xl border border-[#d7e3f5] bg-white">
+      {hasMeet && <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="min-w-0">
+          <p className="flex items-center gap-2 text-sm font-bold" style={{ color: NAVY }}><Video className="h-4 w-4" style={{ color: BLUE }} aria-hidden="true" />{page.supportTitle || 'Buổi hỗ trợ trực tuyến qua Google Meet'}</p>
+          {page.supportTime && <p className="mt-1 text-base font-bold" style={{ color: BLUE }}>{page.supportTime}</p>}
+          <p className="mt-0.5 text-sm" style={{ color: MUTED }}>{page.supportNote || 'Hướng dẫn và giải đáp thắc mắc trước ngày thi. Giờ Việt Nam.'}</p>
+        </div>
+        {page.supportLink && <a href={page.supportLink} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center rounded-lg bg-[#d72026] px-4 text-sm font-bold text-white hover:bg-[#b91c1c]">Tham gia buổi hỗ trợ</a>}
+      </div>}
+      {(page.zaloLink || page.facebookLink) && <div className="space-y-1.5 p-4 text-sm" style={{ color: NAVY }}>
+        {page.zaloLink && <p className="flex flex-wrap items-center gap-x-2"><MessageCircle className="h-4 w-4" style={{ color: BLUE }} aria-hidden="true" />Nhóm Zalo chung: <a href={page.zaloLink} target="_blank" rel="noreferrer" className="font-bold underline" style={{ color: BLUE }}>{shortLink(page.zaloLink)}</a></p>}
+        {page.facebookLink && <p className="flex flex-wrap items-center gap-x-2"><MessageCircle className="h-4 w-4" style={{ color: BLUE }} aria-hidden="true" />Fanpage: <a href={page.facebookLink} target="_blank" rel="noreferrer" className="font-bold underline" style={{ color: BLUE }}>{shortLink(page.facebookLink)}</a></p>}
+      </div>}
+    </div>
+    <p className="mt-2 text-xs leading-5" style={{ color: MUTED }}>Khi liên hệ, vui lòng cung cấp họ tên, số báo danh, khối lớp, email đăng ký và nội dung cần hỗ trợ.</p>
+  </section>;
+}
+
 function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: Mode }) {
   // Tra cứu thông tin: đợt sắp thi hiện đầy đủ; các đợt đã thi thu gọn (không còn link/mật khẩu).
   const upcoming = mode === 'info' ? item.rounds.filter(round => round.status !== 'past') : item.rounds;
   const past = mode === 'info' ? item.rounds.filter(round => round.status === 'past') : [];
-  return <section>
+  const page = mode === 'info' ? item.page : undefined;
+  return <section className="space-y-6">
+    <div>
     <h3 className="text-lg font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
+    {mode === 'info' && <p className="mt-1 text-sm font-semibold" style={{ color: NAVY }}>Thông tin dự thi</p>}
+    {page?.examNote && <p className="mt-2 text-sm leading-6" style={{ color: NAVY }}>{page.examNote}</p>}
     <div className="mt-3 grid gap-4">
       {upcoming.map((round, index) => <RoundCard key={index} item={round} mode={mode} />)}
       {!item.rounds.length && <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
@@ -111,6 +175,10 @@ function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: M
         </ul>
       </details>}
     </div>
+    </div>
+    {mode === 'info' && item.practice && item.practice.length > 0 && <PracticeBlock links={item.practice} note={page?.practiceNote} />}
+    {page?.documents && page.documents.length > 0 && <DocumentsBlock documents={page.documents} />}
+    {page && <SupportBlock page={page} />}
   </section>;
 }
 
@@ -138,7 +206,7 @@ function CandidateResult({ person, mode }: { person: LookupCandidate; mode: Mode
       <h2 className="mt-1 text-xl font-bold sm:text-2xl" style={{ color: BLUE }}>{mode === 'score' ? 'Kết quả thi' : 'Thông tin dự thi'} · {person.name}</h2>
     </header>
     <div className="space-y-6 px-5 py-6 sm:px-7">
-      <InfoRows rows={[['Họ và tên thí sinh', person.name], ['Mã hồ sơ', person.code], ['Ngày sinh', person.birthDate],
+      <InfoRows rows={[['Họ và tên thí sinh', person.name], ['Số báo danh', person.participations.flatMap(item => item.rounds).find(round => round.sbd)?.sbd], ['Mã hồ sơ', person.code], ['Ngày sinh', person.birthDate],
         ['Khối lớp', person.grade], ['Lớp', person.className], ['Trường', person.school], ['Số điện thoại', person.phone]]} />
       {person.participations.length === 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi nào.</p>}
       {person.participations.length > 1 && <div>
@@ -236,6 +304,7 @@ export default function CandidateLookupPublic() {
   const [shownMode, setShownMode] = useState<Mode>('info');
   const [competitions, setCompetitions] = useState<LookupCompetition[]>([]);
   const [promos, setPromos] = useState<CompetitionOption[]>([]);
+  const [promoSessions, setPromoSessions] = useState<string[] | null>(null);
   const [schoolFilter, setSchoolFilter] = useState('');
   const resultRef = useRef<HTMLDivElement>(null);
   const hasResult = Boolean(people?.length || school);
@@ -245,8 +314,8 @@ export default function CandidateLookupPublic() {
   useEffect(() => {
     const controller = new AbortController();
     fetch('/api/public/examination/lookup/competitions', { signal: controller.signal })
-      .then(response => response.ok ? response.json() : { competitions: [] }).then(data => setCompetitions(data.competitions || [])).catch(() => undefined);
-    // Banner hai bên: các cuộc thi đang mở đăng ký, cùng dữ liệu với /dang-ky-du-thi.
+      .then(response => response.ok ? response.json() : { competitions: [] }).then(data => { setCompetitions(data.competitions || []); setPromoSessions(data.promoSessions || []); }).catch(() => undefined);
+    // Dải quảng cáo: cuộc thi đang mở đăng ký (cùng dữ liệu với /dang-ky-du-thi), chỉ các kỳ Khảo thí đánh dấu quảng cáo.
     fetch('/api/public/examination/registration', { signal: controller.signal })
       .then(response => response.ok ? response.json() : { competitions: [] }).then(data => setPromos(data.competitions || [])).catch(() => undefined);
     return () => controller.abort();
@@ -285,7 +354,8 @@ export default function CandidateLookupPublic() {
   // Bảng và file Excel chỉ giữ các cột có dữ liệu (cột bị tắt trong cài đặt không hiện).
   const columns = visibleColumns(shownMode, schoolShown);
   // Hạn gần trước; cuộc thi chưa có hạn xếp cuối.
-  const byDeadline = useMemo(() => [...promos].sort((a, b) => (daysLeft(a.deadline) ?? 9999) - (daysLeft(b.deadline) ?? 9999)), [promos]);
+  const byDeadline = useMemo(() => promos.filter(item => promoSessions !== null && promoSessions.includes(item.sessionId || ''))
+    .sort((a, b) => (daysLeft(a.deadline) ?? 9999) - (daysLeft(b.deadline) ?? 9999)), [promos, promoSessions]);
   // Gợi ý theo kết quả: cuộc thi hợp khối của thí sinh mà thí sinh chưa đăng ký.
   const suggestions = useMemo(() => {
     const person = people?.[0];

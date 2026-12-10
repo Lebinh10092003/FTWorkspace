@@ -27,6 +27,7 @@ urlpatterns = [
     path('examination/partners/<str:partner_id>/lookup-key', candidate_lookup.partner_lookup_key),
     path('examination/lookup/settings', lookup_admin.lookup_settings_view),
     path('examination/lookup/schools', lookup_admin.lookup_schools_view),
+    path('examination/lookup/practice-links', lookup_admin.practice_links_view),
     path('examination/invigilation/quilgo', quilgo_settings),
     path('public/invigilation/<str:token>/roster/<str:code>', invigilation_guest.guest_roster_update),
     path('examination/sessions/<str:session_id>/rooms-from-links', rooms_from_links.rooms_from_links),
