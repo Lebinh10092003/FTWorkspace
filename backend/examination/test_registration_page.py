@@ -137,6 +137,18 @@ class RegistrationPageTests(TestCase):
         self.assertEqual([(item['fee'], item['registrationDeadline']) for item in session.rounds], [(350000, '2026-12-20'), (None, '')])
         self.assertEqual([slot['registrationDeadline'] for slot in session.rounds[0]['slots']], ['2027-01-03', ''])
 
+    def test_session_editor_keeps_shift_labels_and_max_score(self):
+        # Nhãn ca ("Ca 1", "Ca 2") đi vào trang tra cứu và mail; lưu kỳ không được làm mất (10/12/2026).
+        session = ExamSession.objects.get(pk=SESSION_IDS['SIBO'])
+        rounds = [{'id': 'r1', 'name': 'Vòng loại', 'maxScore': '100', 'slots': [
+            {'id': 's1', 'date': '2027-01-10', 'time': '09:00-10:00', 'label': 'Ca 1'},
+            {'id': 's2', 'date': '2027-01-10', 'time': '10:30-11:30', 'label': 'Ca 2'}]}]
+        response = self.client.put(f'/api/examination/sessions/{session.id}', {'rounds': rounds}, format='json')
+        self.assertEqual(response.status_code, 200, response.data)
+        session.refresh_from_db()
+        self.assertEqual([slot['label'] for slot in session.rounds[0]['slots']], ['Ca 1', 'Ca 2'])
+        self.assertEqual(session.rounds[0]['maxScore'], '100')
+
     def test_invalid_hidden_codes_and_mismatched_class_are_rejected(self):
         content = deepcopy(DEFAULT_CONTENT)
         content['hiddenCodes'] = ['không hợp lệ']
