@@ -1478,6 +1478,113 @@ def session_create(request):
     _refresh_examination_work_schedule()
     return Response(serialize_session(sess), status=status.HTTP_201_CREATED)
 
+
+def _calendar_date(value):
+    """Read the date formats that the exam calendar displays."""
+    text = str(value or '').strip()
+    iso = clean_iso_date(text[:10])
+    if iso:
+        return iso
+    try:
+        return datetime.strptime(text, '%d/%m/%Y').date().isoformat()
+    except ValueError:
+        return ''
+
+
+def _calendar_date_label(label, old_day, new_day):
+    if not label:
+        return label
+    new_label = datetime.fromisoformat(new_day).strftime('%d/%m/%Y')
+    return re.sub(
+        r'(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})(?!\d)',
+        lambda match: new_label if _calendar_date(match[0]) == old_day else match[0],
+        str(label),
+    )
+
+
+@api_view(['PATCH'])
+@permission_classes([IsManagerOrAdmin])
+def session_calendar_date(request, pk):
+    data = request.data
+    if not isinstance(data, dict):
+        return Response({'error': 'Dữ liệu đổi ngày thi không hợp lệ.'}, status=status.HTTP_400_BAD_REQUEST)
+    round_id = str(data.get('roundId') or '').strip()
+    old_day = clean_iso_date(data.get('fromDate'))
+    new_day = clean_iso_date(data.get('toDate'))
+    if not round_id or not old_day or not new_day or old_day == new_day:
+        return Response({'error': 'Hãy chọn vòng và một ngày thi mới hợp lệ.'}, status=status.HTTP_400_BAD_REQUEST)
+
+    stale = {'error': 'Lịch thi này đã thay đổi. Hãy tải lại bảng lịch rồi thử lại.'}
+    summary_fields = ('national', 'national_date', 'international', 'international_date')
+    with transaction.atomic():
+        sess = ExamSession.objects.select_for_update().filter(pk=pk).first()
+        if not sess:
+            return Response({'error': 'Không tìm thấy kỳ tổ chức.'}, status=status.HTTP_404_NOT_FOUND)
+
+        rounds = [r for r in sess.rounds or [] if isinstance(r, dict)]
+        round_data = next((r for r in rounds if str(r.get('id') or '') == round_id), None)
+        if round_data is None:
+            fields = {'legacy-national': ('national', 'Vòng Quốc gia'),
+                      'legacy-international': ('international', 'Vòng Quốc tế')}
+            field, round_name = fields.get(round_id, ('', ''))
+            has_dated_round = any(
+                _calendar_date(r.get('date')) or any(
+                    _calendar_date(slot.get('date')) for slot in r.get('slots') or [] if isinstance(slot, dict)
+                ) for r in rounds
+            )
+            if not field or has_dated_round or _calendar_date(getattr(sess, f'{field}_date')) != old_day:
+                return Response(stale, status=status.HTTP_409_CONFLICT)
+            setattr(sess, f'{field}_date', new_day)
+            label = getattr(sess, field)
+            setattr(sess, field, _calendar_date_label(label, old_day, new_day) if label
+                    else datetime.fromisoformat(new_day).strftime('%d/%m/%Y'))
+        else:
+            round_name = round_data.get('name') or 'Vòng thi'
+            slots = [slot for slot in (round_data.get('slots') or []) if isinstance(slot, dict)]
+            dated_slots = [(slot, _calendar_date(slot.get('date'))) for slot in slots]
+            days = {day for _, day in dated_slots if day}
+            if old_day not in (days or {_calendar_date(round_data.get('date'))}):
+                return Response(stale, status=status.HTTP_409_CONFLICT)
+            if new_day in days:
+                return Response({'error': 'Vòng thi đã có một đợt vào ngày này. Hãy chọn ngày khác.'},
+                                status=status.HTTP_409_CONFLICT)
+            previous_summary = {field: getattr(sess, field) for field in summary_fields}
+            sync_legacy_round_milestones(sess, rounds)
+            before = {field: getattr(sess, field) for field in summary_fields}
+            for slot, when in dated_slots:
+                if when == old_day:
+                    slot['date'] = new_day
+                    if slot.get('label'):
+                        slot['label'] = _calendar_date_label(slot['label'], old_day, new_day)
+            if _calendar_date(round_data.get('date')) in ('', old_day):
+                round_data['date'] = new_day
+            if round_data.get('label'):
+                round_data['label'] = _calendar_date_label(round_data['label'], old_day, new_day)
+            elif round_day := _calendar_date(round_data.get('date')):
+                round_data['label'] = datetime.fromisoformat(round_day).strftime('%d/%m/%Y')
+            sync_legacy_round_milestones(sess, rounds)
+            for field, value in previous_summary.items():
+                if getattr(sess, field) == before[field]:
+                    setattr(sess, field, value)
+
+        sess.time = f"{sess.national or ''} · {sess.international or ''}".strip()
+        sess.save(update_fields=['rounds', *summary_fields, 'time', 'updated_at'])
+        old_label = datetime.fromisoformat(old_day).strftime('%d/%m/%Y')
+        new_label = datetime.fromisoformat(new_day).strftime('%d/%m/%Y')
+        change = f'Đổi ngày thi {round_name} từ {old_label} sang {new_label}.'
+        append_audit(f'session-{sess.id}', change, request)
+        append_competition_scope_audit(sess, change, request)
+
+    notify_examination_staff(
+        event_key=f'examination-session-updated:{sess.id}',
+        title=f'Đã cập nhật kỳ tổ chức {sess.code}',
+        message=f'{audit_actor(request)} đã cập nhật: {change}',
+        action_url=f'/examination/sessions/{sess.id}',
+    )
+    _refresh_examination_work_schedule()
+    return Response(serialize_session(sess))
+
+
 @api_view(['PUT', 'DELETE'])
 @permission_classes([IsManagerOrAdmin])
 def session_detail(request, pk):

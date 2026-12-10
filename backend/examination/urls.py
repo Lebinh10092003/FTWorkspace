@@ -94,6 +94,7 @@ urlpatterns = [
     path('examination/competitions/<str:pk>', views.competition_detail, name='competition_detail'),
     path('examination/sessions', views.session_create, name='session_create'),
     path('examination/sessions/<str:pk>', views.session_detail, name='session_detail'),
+    path('examination/sessions/<str:pk>/calendar-date', views.session_calendar_date, name='session_calendar_date'),
     path('examination/sessions/<str:session_id>/rounds/<str:round_id>/apply-slot', views.apply_round_slot, name='apply_round_slot'),
     path('examination/sessions/<str:session_id>/rounds/<str:round_id>/rooms', views.exam_room_allocation, name='exam_room_allocation'),
     path('examination/sessions/<str:session_id>/room-options', views.session_room_options, name='session_room_options'),

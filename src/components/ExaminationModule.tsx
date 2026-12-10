@@ -9,6 +9,7 @@ import TrainingClasses, { initialTrainingCourses, type TrainingCourse, type Trai
 import Partners, { demoPartners, type Partner } from "./examination/Partners";
 const CandidateLookupAdmin = React.lazy(() => import("./examination/CandidateLookupAdmin"));
 const ExamScheduleCalendar = React.lazy(() => import("./examination/ExamScheduleCalendar"));
+import type { ExamEvent } from "./examination/ExamScheduleCalendar";
 import ImportData from "./examination/ImportData";
 import SessionSheetSources from "./examination/SessionSheetSources";
 import LogNotes, { appendLogNote as saveLogNote, formatChangeLog } from "./examination/LogNotes";
@@ -717,6 +718,15 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     setCompetitionEdit(selectedCompetition);
     setDialogError("");
     setDialog("competition");
+  };
+  const moveExamCalendarItem = async (event: ExamEvent, date: string) => {
+    const row: Session = await api(`/sessions/${encodeURIComponent(event.sessionId)}/calendar-date`, {
+      method: "PATCH",
+      body: JSON.stringify({ roundId: event.roundId, fromDate: event.date, toDate: date }),
+    });
+    setSessions(list => list.map(session => session.id === row.id ? row : session));
+    setSelected(current => current?.id === row.id ? row : current);
+    setNotice("Đã cập nhật ngày thi.");
   };
   const updateSelectedSession = () => {
     setSessionEdit({ ...selected, rounds: sessionRounds(selected) });
@@ -2186,7 +2196,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     partners: partnersPage,
     lookup: !isGuest && <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở cài đặt tra cứu…</p>}><CandidateLookupAdmin idToken={idToken || ""} /></React.Suspense>,
     import: importPage,
-    schedule: <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở lịch thi…</p>}><ExamScheduleCalendar sessions={sessions} onOpenSession={(id) => { const item = sessions.find((value) => value.id === id); if (item) select(item); }} /></React.Suspense>,
+    schedule: <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở lịch thi…</p>}><ExamScheduleCalendar sessions={sessions} onMove={canManage ? moveExamCalendarItem : undefined} onOpenSession={(id) => { const item = sessions.find((value) => value.id === id); if (item) select(item); }} /></React.Suspense>,
     "competition-detail": competitionDetail,
     "session-detail": sessionDetail,
     "candidate-detail": candidateDetail,

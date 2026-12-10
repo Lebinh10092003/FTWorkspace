@@ -5,11 +5,12 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from authentication.models import Department, UserProfile
 from work_schedule.models import WorkItem
 
-from .models import Competition, ExamSession
+from .models import Competition, ExamSession, LogNote
 from .work_schedule_sync import RECORD_PREFIX, examination_staff, planned_entries, sync_examination_work_schedule
 
 TODAY = date(2026, 9, 1)
@@ -216,6 +217,85 @@ class ExaminationScheduleSyncTests(TestCase):
         self.assertEqual(self.items().count(), 1)
 
 
+
+class ExaminationCalendarMoveTests(TestCase):
+    def setUp(self):
+        a_competition("fimo", "FIMO", "Fermat")
+        self.qualifying = {
+            "id": "round-national", "name": "Vòng loại Quốc gia", "date": "2026-10-11",
+            "label": "11/10/2026; 06/12/2026; 28/02/2027", "fee": 250000,
+            "slots": [
+                {"id": "one", "date": "2026-10-11", "label": "Ca 1"},
+                {"id": "two-am", "date": "06/12/2026", "time": "09:00", "label": "Ca 1"},
+                {"id": "two-pm", "date": "2026-12-06", "time": "10:30", "label": "06/12/2026", "note": "Ca bổ sung"},
+                {"id": "three", "date": "2027-02-28", "registrationDeadline": "2027-02-21"},
+            ],
+        }
+        self.final = {"id": "round-international", "name": "Vòng Chung kết Quốc tế",
+                      "label": "11/04/2027", "date": "2027-04-11"}
+        self.session = a_session("fimo-2026-2027", "fimo", rounds=[self.qualifying, self.final])
+        self.manager = UserProfile.objects.create(email="calendar-manager@example.com", name="Quản lý",
+                                                  role="MANAGER", access_modules=["examination"])
+        self.client = APIClient()
+        self.client.force_authenticate(self.manager)
+
+    def move(self, from_date, to_date, round_id="round-national"):
+        return self.client.patch(f"/api/examination/sessions/{self.session.pk}/calendar-date", {
+            "roundId": round_id, "fromDate": from_date, "toDate": to_date,
+        }, format="json")
+
+    def test_moves_every_shift_of_one_batch_and_audits_the_edit(self):
+        with mock.patch("examination.views._refresh_examination_work_schedule") as refresh:
+            response = self.move("2026-12-06", "2026-12-09")
+        self.assertEqual(response.status_code, 200, response.data)
+        refresh.assert_called_once()
+        self.session.refresh_from_db()
+        updated, final = self.session.rounds
+        self.assertEqual(final, self.final)
+        self.assertEqual(updated, {
+            **self.qualifying, "label": "11/10/2026; 09/12/2026; 28/02/2027",
+            "slots": [
+                self.qualifying["slots"][0],
+                {**self.qualifying["slots"][1], "date": "2026-12-09"},
+                {**self.qualifying["slots"][2], "date": "2026-12-09", "label": "09/12/2026"},
+                self.qualifying["slots"][3],
+            ],
+        })
+        note = LogNote.objects.get(entity_key=f"session-{self.session.pk}")
+        self.assertEqual(note.actor_email, self.manager.email)
+        self.assertIn("06/12/2026 sang 09/12/2026", note.content)
+
+    def test_moves_a_standalone_round_and_its_summary(self):
+        ExamSession.objects.filter(pk=self.session.pk).update(national="Mốc đã thông báo", national_date="2026-10-11")
+        response = self.move("2027-04-11", "2027-04-12", "round-international")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.rounds[0], self.qualifying)
+        self.assertEqual(self.session.rounds[1], {**self.final, "date": "2027-04-12", "label": "12/04/2027"})
+        self.assertEqual(self.session.international_date, "2027-04-12")
+        self.assertEqual(self.session.national, "Mốc đã thông báo")
+
+    def test_rejects_a_stale_date_and_does_not_merge_batches(self):
+        self.assertEqual(self.move("2026-12-04", "2026-12-05").status_code, 409)
+        self.assertEqual(self.move("2026-12-06", "2027-02-28").status_code, 409)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.rounds, [self.qualifying, self.final])
+
+    def test_read_only_staff_cannot_move_an_exam(self):
+        self.manager.role = "EMPLOYEE"
+        self.assertEqual(self.move("2026-12-06", "2026-12-09").status_code, 403)
+
+    def test_legacy_calendar_can_move_its_international_date(self):
+        ExamSession.objects.filter(pk=self.session.pk).update(
+            rounds=[], international="11/04/2027", international_date="2027-04-11",
+        )
+        response = self.move("2027-04-11", "2027-04-13", "legacy-international")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.international_date, "2027-04-13")
+        self.assertEqual(self.session.rounds, [])
+
+
 class ExaminationSessionHooksTests(TestCase):
     """Saving a kỳ tổ chức must reach the schedule without waiting for 05:30."""
 
@@ -230,10 +310,10 @@ class ExaminationSessionHooksTests(TestCase):
     def refresh_calls(self):
         return mock.patch("examination.views.sync_examination_work_schedule")
 
-    def test_the_helper_is_wired_into_create_update_and_delete(self):
+    def test_the_helper_is_wired_into_create_update_delete_and_move(self):
         source = (Path(__file__).resolve().parent / "views.py").read_text(encoding="utf-8")
-        # One definition plus the three save paths.
-        self.assertEqual(source.count("_refresh_examination_work_schedule"), 4, source.count(
+        # One definition plus create, full update, delete and calendar move.
+        self.assertEqual(source.count("_refresh_examination_work_schedule"), 5, source.count(
             "_refresh_examination_work_schedule"))
 
     def test_a_failure_does_not_break_the_exam_save(self):

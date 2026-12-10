@@ -1,17 +1,19 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type DragEvent } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, MapPin } from 'lucide-react';
 import type { ExaminationSession } from './types';
 import { competitionIdentity } from './competitionIdentity';
 import { sessionDisplayName } from './ui';
+import { appDialog } from '../AppDialog';
 
 /* Lịch thi Khảo thí (chốt 08/12/2026): lịch tháng như Đào tạo số, mỗi ngày hiện các lịch thi.
    Một lịch thi = một vòng có ngày thi, hoặc một đợt của vòng chia nhiều đợt (FIMO, FIEO).
-   Dải 12 tháng của năm học cho biết tháng nào có bao nhiêu lịch thi. Chỉ đọc cấu hình kỳ tổ chức. */
+   Dải 12 tháng của năm học cho biết tháng nào có bao nhiêu lịch thi. */
 
 export type ExamEvent = {
   key: string;
   date: string;
   sessionId: string;
+  roundId: string;
   code: string;
   session: string;
   round: string;
@@ -43,9 +45,9 @@ export function examEvents(sessions: ExaminationSession[]): ExamEvent[] {
   for (const session of sessions) {
     const before = events.length;
     const label = sessionDisplayName(session);
-    const add = (date: string, round: string, batch = '', extra: { time?: string; mode?: string; location?: string } = {}, id = '') => {
+    const add = (date: string, round: string, batch = '', extra: { time?: string; mode?: string; location?: string } = {}, roundId = '') => {
       if (!date) return;
-      events.push({ key: `${session.id}:${id || round}:${date}`, date, sessionId: session.id, code: session.code, session: label, round, batch, time: extra.time || '', mode: extra.mode || '', location: extra.location || '' });
+      events.push({ key: `${session.id}:${roundId || round}:${date}`, date, sessionId: session.id, roundId, code: session.code, session: label, round, batch, time: extra.time || '', mode: extra.mode || '', location: extra.location || '' });
     };
     for (const round of session.rounds || []) {
       const name = round.name || round.label || 'Vòng thi';
@@ -59,7 +61,7 @@ export function examEvents(sessions: ExaminationSession[]): ExamEvent[] {
           const mode = [...new Set(same.map(slot => slot.mode).filter(Boolean))].join(', ');
           const location = [...new Set(same.map(slot => slot.location).filter(Boolean))].join(', ');
           const batch = days.length > 1 ? `Đợt ${index + 1}` : '';
-          add(date, name, batch, { time, mode, location }, `${round.id}:${date}`);
+          add(date, name, batch, { time, mode, location }, round.id);
         });
       } else {
         add(isoDate(round.date), name, '', {}, round.id);
@@ -67,8 +69,8 @@ export function examEvents(sessions: ExaminationSession[]): ExamEvent[] {
     }
     // Kỳ cũ chưa cấu hình vòng: dùng ngày vòng quốc gia/quốc tế ghi ở thông tin kỳ.
     if (events.length === before) {
-      add(isoDate(session.nationalDate), 'Vòng Quốc gia', '', {}, 'national');
-      add(isoDate(session.internationalDate), 'Vòng Quốc tế', '', {}, 'international');
+      add(isoDate(session.nationalDate), 'Vòng Quốc gia', '', {}, 'legacy-national');
+      add(isoDate(session.internationalDate), 'Vòng Quốc tế', '', {}, 'legacy-international');
     }
   }
   return events.sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
@@ -77,21 +79,40 @@ export function examEvents(sessions: ExaminationSession[]): ExamEvent[] {
 /** Năm học bắt đầu từ tháng 8: tháng 8/2026 – tháng 7/2027 là năm học 2026-2027. */
 const academicStart = (value: Date) => value.getMonth() >= 7 ? value.getFullYear() : value.getFullYear() - 1;
 
-function EventChip({ event, onOpen, compact = false }: { event: ExamEvent; onOpen: () => void; compact?: boolean }) {
+type CalendarProps = {
+  sessions: ExaminationSession[];
+  onOpenSession: (sessionId: string) => void;
+  onMove?: (event: ExamEvent, date: string) => Promise<void>;
+};
+
+function EventChip({ event, onOpen, onDragStart, onDragEnd, moving }: {
+  event: ExamEvent;
+  onOpen: () => void;
+  onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
+  onDragEnd: () => void;
+  moving: boolean;
+}) {
   const identity = competitionIdentity(event.code);
   const title = [event.code, event.round, event.batch, event.time].filter(Boolean).join(' · ');
-  return <button type="button" onClick={onOpen} title={`${title}\n${event.session}`}
-    className="block w-full truncate rounded-md border-l-[3px] px-1.5 py-1 text-left text-[11px] font-semibold leading-4 transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1"
+  return <button type="button" onClick={onOpen} draggable={Boolean(onDragStart)} onDragStart={onDragStart} onDragEnd={onDragEnd}
+    title={`${title}\n${event.session}`}
+    className={`block w-full truncate rounded-md border-l-[3px] px-1.5 py-1 text-left text-[11px] font-semibold leading-4 hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 ${onDragStart ? 'cursor-grab active:cursor-grabbing' : ''} ${moving ? 'opacity-50' : ''}`}
     style={{ borderLeftColor: identity.accent, background: identity.tint, color: identity.accent }}>
-    <b>{event.code}</b>{!compact && <span className="font-medium text-slate-700"> · {[event.batch || event.round].filter(Boolean).join('')}</span>}
+    <b>{event.code}</b><span className="font-medium text-slate-700"> · {event.batch || event.round}</span>
   </button>;
 }
 
-export default function ExamScheduleCalendar({ sessions, onOpenSession }: { sessions: ExaminationSession[]; onOpenSession: (sessionId: string) => void }) {
+export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }: CalendarProps) {
   const events = useMemo(() => examEvents(sessions), [sessions]);
   const [cursor, setCursor] = useState(() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); });
   const [hidden, setHidden] = useState<string[]>([]);
   const [picked, setPicked] = useState('');
+  const [moving, setMoving] = useState<ExamEvent | null>(null);
+  const [dropDate, setDropDate] = useState('');
+  const [saving, setSaving] = useState(false);
+  const movingRef = useRef<ExamEvent | null>(null);
+  const draggedRef = useRef(false);
+  const agendaHeading = useRef<HTMLHeadingElement>(null);
   const today = keyOf(new Date());
 
   const codes = useMemo(() => [...new Set(events.map(item => item.code))].sort(), [events]);
@@ -119,7 +140,55 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession }: { sess
   const step = (amount: number) => go(new Date(cursor.getFullYear(), cursor.getMonth() + amount, 1));
   const toggleCode = (code: string) => setHidden(current => current.includes(code) ? current.filter(item => item !== code) : [...current, code]);
 
-  return <div className="space-y-5">
+  const beginMove = (event: DragEvent, item: ExamEvent) => {
+    draggedRef.current = true;
+    movingRef.current = item;
+    setMoving(item);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', item.key);
+  };
+  const clearMove = () => {
+    movingRef.current = null;
+    setMoving(null);
+    setDropDate('');
+    window.setTimeout(() => { draggedRef.current = false; }, 0);
+  };
+  const move = async (item: ExamEvent, date: string) => {
+    if (!onMove || saving || !date || date === item.date) return;
+    const label = [item.code, item.round, item.batch].filter(Boolean).join(' · ');
+    const format = (value: string) => `${shortDate(value)}/${value.slice(0, 4)}`;
+    setSaving(true);
+    try {
+      const confirmed = await appDialog.confirm(`${label}\nNgày cũ: ${format(item.date)}\nNgày mới: ${format(date)}`, {
+        title: 'Xác nhận đổi ngày thi', confirmText: 'Đổi ngày', cancelText: 'Giữ ngày cũ',
+      });
+      if (!confirmed) return;
+      await onMove(item, date);
+      go(asDate(date));
+      agendaHeading.current?.focus();
+    } catch (error) {
+      await appDialog.alert(error instanceof Error ? error.message : 'Không thể cập nhật ngày thi.', {
+        title: 'Đổi ngày thi chưa thành công', tone: 'danger',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+  const chooseDate = async (item: ExamEvent) => {
+    const date = await appDialog.prompt('Chọn ngày mới cho vòng hoặc đợt thi này.', {
+      title: 'Đổi ngày thi', inputType: 'date', defaultValue: item.date, confirmText: 'Tiếp tục',
+    });
+    if (date) await move(item, date);
+  };
+  const dropMove = (event: DragEvent, date: string) => {
+    const item = movingRef.current;
+    if (!item) return;
+    event.preventDefault();
+    clearMove();
+    void move(item, date);
+  };
+
+  return <div className="space-y-5" aria-busy={saving}>
     <section className="ft-surface p-4 sm:p-5" aria-label="Số lịch thi theo tháng">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -177,12 +246,30 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession }: { sess
               const inMonth = value.getMonth() === cursor.getMonth();
               const list = byDay.get(key) || [];
               const selected = picked === key;
-              return <div key={key} className={`min-h-[108px] border-b border-r border-slate-100 p-1.5 ${inMonth ? 'bg-white' : 'bg-slate-50/70'} ${selected ? 'ring-2 ring-inset ring-sky-400' : ''}`}>
+              return <div key={key}
+                data-exam-calendar-date={key}
+                onDragOver={event => {
+                  if (!movingRef.current || movingRef.current.date === key) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  setDropDate(key);
+                }}
+                onDragLeave={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                    setDropDate(current => current === key ? '' : current);
+                  }
+                }}
+                onDrop={event => dropMove(event, key)}
+                className={`min-h-[108px] border-b border-r border-slate-100 p-1.5 ${inMonth ? 'bg-white' : 'bg-slate-50/70'} ${selected || dropDate === key ? 'ring-2 ring-inset ring-sky-400' : ''}`}>
                 <button type="button" onClick={() => setPicked(selected ? '' : key)} disabled={!list.length}
                   className={`mb-1 grid h-7 min-w-7 place-items-center rounded-full px-1.5 text-xs font-bold ${key === today ? 'bg-sky-600 text-white' : inMonth ? 'text-slate-700' : 'text-slate-300'} ${list.length ? 'hover:bg-sky-100' : 'cursor-default'}`}
                   aria-label={list.length ? `Xem ${list.length} lịch thi ngày ${shortDate(key)}` : undefined}>{value.getDate()}</button>
                 <div className="space-y-1">
-                  {list.slice(0, 3).map(item => <EventChip key={item.key} event={item} onOpen={() => onOpenSession(item.sessionId)} />)}
+                  {list.slice(0, 3).map(item => <EventChip key={item.key} event={item}
+                    moving={moving?.key === item.key}
+                    onOpen={() => { if (!draggedRef.current) onOpenSession(item.sessionId); }}
+                    onDragStart={onMove && item.roundId && !saving ? event => beginMove(event, item) : undefined}
+                    onDragEnd={clearMove} />)}
                   {list.length > 3 && <button type="button" onClick={() => setPicked(key)} className="w-full rounded px-1.5 text-left text-[11px] font-bold text-sky-700 hover:bg-sky-50">+{list.length - 3} lịch khác</button>}
                 </div>
               </div>;
@@ -194,7 +281,7 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession }: { sess
 
       <section className="ft-surface self-start overflow-hidden" aria-label="Danh sách lịch thi">
         <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
-          <h3 className="font-bold text-slate-900">{picked ? `Ngày ${shortDate(picked)}` : `Các lịch thi tháng ${cursor.getMonth() + 1}`}</h3>
+          <h3 ref={agendaHeading} tabIndex={-1} className="font-bold text-slate-900">{picked ? `Ngày ${shortDate(picked)}` : `Các lịch thi tháng ${cursor.getMonth() + 1}`}</h3>
           {picked && <button type="button" onClick={() => setPicked('')} className="min-h-9 px-1 text-xs font-bold text-sky-700 underline">Cả tháng</button>}
         </header>
         {agenda.length ? <ol className="divide-y divide-slate-100">
@@ -215,6 +302,9 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession }: { sess
                   </span>}
                 </span>
               </button>
+              {onMove && item.roundId && <button type="button" disabled={saving} onClick={() => void chooseDate(item)}
+                aria-label={`Đổi ngày ${item.code} ${item.round} ${item.batch}`}
+                className="mb-2 ml-8 min-h-11 rounded-md px-3 text-xs font-semibold text-sky-700 hover:bg-sky-50 focus-visible:outline focus-visible:outline-2 disabled:opacity-50">Đổi ngày</button>}
             </li>;
           })}
         </ol> : <p className="px-4 py-8 text-center text-sm text-slate-500">Không có lịch thi{picked ? ' ngày này' : ' trong tháng này'}.</p>}
