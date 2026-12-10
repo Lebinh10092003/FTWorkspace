@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Download, ExternalLink, FileText, MessageCircle, RotateCcw, Search, Video } from 'lucide-react';
+import { ArrowRight, Download, ExternalLink, Facebook, FileText, Mail, MessageCircle, Phone, RotateCcw, Search, Video } from 'lucide-react';
 import { competitionIdentity } from './competitionIdentity';
 import { daysLeft, deadlineText, feeLabel, fitsGrade } from './registrationOffers';
 import type { CompetitionOption } from './registrationConfig';
@@ -294,19 +294,50 @@ function PromoSidebar({ items, fits, grade }: { items: CompetitionOption[]; fits
   </aside>;
 }
 
-/** Thông tin liên hệ theo mẫu chữ ký cuối thư Khảo thí. */
-function ContactSignature() {
-  const link = 'font-semibold no-underline hover:underline';
-  return <footer className="border-t border-[#d7e3f5] bg-[#f8fafd]">
-    <div className="mx-auto flex max-w-6xl flex-col gap-5 px-4 py-7 sm:flex-row sm:items-start sm:gap-8 sm:px-6">
-      <img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-10 w-auto self-start" />
-      <div className="text-[13px] leading-7" style={{ color: NAVY }}>
-        <p className="text-sm font-bold">CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</p>
-        <p className="mb-2 italic" style={{ color: MUTED }}>Kiến tạo năng lực – Đồng hành phát triển</p>
-        <p><b>Hotline:</b> <a href="tel:0969627162" className={link} style={{ color: BLUE }}>0969 627 162</a></p>
-        <p><b>Email:</b> <a href="mailto:khaothi@fermat.vn" className={link} style={{ color: BLUE }}>khaothi@fermat.vn</a></p>
-        <p><b>Zalo OA:</b> <a href="https://zalo.me/fermattech" target="_blank" rel="noreferrer" className={link} style={{ color: BLUE }}>zalo.me/fermattech</a></p>
-        <p><b>Facebook:</b> <a href="https://facebook.com/fermattech" target="_blank" rel="noreferrer" className={link} style={{ color: BLUE }}>facebook.com/fermattech</a></p>
+const CONTACTS = [
+  { icon: Phone, label: 'Hotline', text: '0969 627 162', href: 'tel:0969627162' },
+  { icon: Mail, label: 'Email', text: 'khaothi@fermat.vn', href: 'mailto:khaothi@fermat.vn' },
+  { icon: MessageCircle, label: 'Zalo OA', text: 'zalo.me/fermattech', href: 'https://zalo.me/fermattech' },
+  { icon: Facebook, label: 'Facebook', text: 'facebook.com/fermattech', href: 'https://facebook.com/fermattech' },
+];
+const FOOTER_LINKS = [
+  { text: 'Tra cứu thông tin dự thi', href: '/khaothi/thongtinthisinh' },
+  { text: 'Đăng ký dự thi', href: '/dang-ky-du-thi' },
+  { text: 'Các cuộc thi', href: '/cuoc-thi' },
+];
+
+/** Chân trang: nội dung theo mẫu chữ ký thư Khảo thí (công ty, khẩu hiệu, Hotline, Email, Zalo OA, Facebook). */
+function SiteFooter() {
+  const heading = 'text-xs font-bold uppercase tracking-[0.12em] text-[#8fb3df]';
+  return <footer className="bg-[#0d2747] text-[#c9d8ec]">
+    <div className="mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:px-6 md:grid-cols-[1.3fr_1fr_1.2fr] md:gap-12">
+      <div>
+        <span className="inline-flex rounded-lg bg-white px-3 py-2"><img src="/logo.png" alt="FermatTech" width={110} height={42} className="h-9 w-auto" /></span>
+        <p className="mt-5 text-[15px] font-bold leading-snug text-white">CÔNG TY CỔ PHẦN CÔNG NGHỆ FERMAT</p>
+        <p className="mt-1 text-sm italic text-[#8fb3df]">Kiến tạo năng lực – Đồng hành phát triển</p>
+      </div>
+      <nav aria-labelledby="footer-links">
+        <h2 id="footer-links" className={heading}>Thí sinh & phụ huynh</h2>
+        <ul className="mt-4 space-y-1">
+          {FOOTER_LINKS.map(item => <li key={item.href}><a href={item.href} className="inline-flex min-h-9 items-center text-sm hover:text-white hover:underline">{item.text}</a></li>)}
+        </ul>
+      </nav>
+      <div>
+        <h2 className={heading}>Liên hệ Ban Tổ chức</h2>
+        <ul className="mt-4 space-y-3">
+          {CONTACTS.map(({ icon: Icon, label, text, href }) => <li key={label}>
+            <a href={href} {...(href.startsWith('http') ? { target: '_blank', rel: 'noreferrer' } : {})} className="group flex items-center gap-3 text-sm">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white/10 transition group-hover:bg-white/20 motion-reduce:transition-none"><Icon className="h-4 w-4 text-white" aria-hidden="true" /></span>
+              <span className="min-w-0"><span className="block text-[11px] uppercase tracking-wide text-[#8fb3df]">{label}</span><span className="block font-semibold text-white group-hover:underline">{text}</span></span>
+            </a>
+          </li>)}
+        </ul>
+      </div>
+    </div>
+    <div className="border-t border-white/10">
+      <div className="mx-auto flex max-w-6xl flex-col gap-1 px-4 py-5 text-xs text-[#8fb3df] sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <span>© {new Date().getFullYear()} Công ty Cổ phần Công nghệ Fermat. Bảo lưu mọi quyền.</span>
+        <span>Khảo thí FermatTech</span>
       </div>
     </div>
   </footer>;
@@ -470,6 +501,6 @@ export default function CandidateLookupPublic() {
       </main>
     </div>
 
-    <ContactSignature />
+    <SiteFooter />
   </div>;
 }
