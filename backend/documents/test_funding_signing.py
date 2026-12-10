@@ -270,6 +270,35 @@ class FundingSigningTests(TestCase):
         self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
         self.assertEqual(self.record().status, 'done')
 
+    @patch('documents.funding_archive.next_drive_number', return_value=25)
+    def test_accountant_sign_follows_bndc_number(self, _mock):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        self.assertEqual(self.acc_c.get(self.url()).data['suggestedNumber'], 25)
+        self.assertIsNone(self.staff_c.get(self.url()).data['suggestedNumber'])
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+        record = self.record()
+        self.assertEqual(record.document_number, '25/PĐXKP-FT')
+        self.assertEqual(record.payload['documentNumber'], '25/PĐXKP-FT')
+        self.assertEqual(len({s['content_hash'] for s in record.signatures}), 1)
+        self.assertEqual(record.status, 'done')
+
+    @patch('documents.funding_archive.next_drive_number', return_value=25)
+    def test_accountant_manual_number_beats_bndc(self, _mock):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        self.acc_c.post(self.url('edit'), self.edited(documentNumber='77'), format='json')
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+        self.assertEqual(self.record().document_number, '77/PĐXKP-FT')
+
+    @patch('documents.funding_archive.next_drive_number', return_value=None)
+    def test_drive_unreachable_keeps_number(self, _mock):
+        self.submit()
+        before = self.record().document_number
+        self.head_c.post(self.url('sign'))
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+        self.assertEqual(self.record().document_number, before)
+
     def test_edit_denied_for_others_and_done(self):
         self.submit()
         self.assertEqual(self.other_c.post(self.url('edit'), self.edited(), format='json').status_code, 403)

@@ -127,6 +127,11 @@ export default function FundingProposalBuilder({
   useEffect(() => {
     if (canEditNow) setValue(c => (c.numberingMode === 'manual' ? c : { ...c, numberingMode: 'manual' }));
   }, [canEditNow]);
+  // Accountant: number follows the newest file in BNDC + 1 (server applies it when signing).
+  const suggestedNumber = signState?.suggestedNumber ?? null;
+  useEffect(() => {
+    if (canEditNow && suggestedNumber) setValue(c => ({ ...c, numberingMode: 'manual', documentNumber: String(suggestedNumber) }));
+  }, [canEditNow, suggestedNumber]);
 
   useEffect(() => {
     if (currentStorageKey.current !== storageKey) {
@@ -354,7 +359,7 @@ export default function FundingProposalBuilder({
                   <div><label className="block"><span className={LABEL}>Số phiếu</span>
                     <input value={value.numberingMode === 'manual' ? value.documentNumber.split('/')[0] : formatProposalNumber(value.documentNumber) || 'Cấp khi tải hoặc lưu'}
                       type="text" inputMode={value.numberingMode === 'manual' ? 'numeric' : undefined} aria-label="Số phiếu" readOnly={value.numberingMode !== 'manual'} maxLength={9} onChange={event => set('documentNumber', event.target.value)} className={FIELD} />
-                  </label><label className="mt-2 flex min-h-11 items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={value.numberingMode === 'manual'} onChange={event => setValue(current => ({ ...current, numberingMode: event.target.checked ? 'manual' : 'automatic', documentNumber: '' }))} />Tự nhập số phiếu</label><p className="text-xs text-slate-500">Hậu tố /PĐXKP-FT được thêm tự động.</p></div>
+                  </label><label className="mt-2 flex min-h-11 items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={value.numberingMode === 'manual'} onChange={event => setValue(current => ({ ...current, numberingMode: event.target.checked ? 'manual' : 'automatic', documentNumber: '' }))} />Tự nhập số phiếu</label><p className="text-xs text-slate-500">Hậu tố /PĐXKP-FT được thêm tự động.</p>{suggestedNumber ? <p className="text-xs text-indigo-600">Số mới nhất trong BNDC là {suggestedNumber - 1}, phiếu này lấy {suggestedNumber}. Có thể sửa tay trước khi ký.</p> : null}</div>
                   <label className="block"><span className={LABEL}>Ngày lập</span>
                     <input type="date" value={value.issuedOn} onChange={e => set('issuedOn', e.target.value)} className={FIELD} />
                   </label>

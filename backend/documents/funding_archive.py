@@ -1,5 +1,7 @@
 """Store a generated Word file directly in the funding proposal Drive folder."""
 import os
+import re
+import time
 from io import BytesIO
 
 from googleapiclient.discovery import build
@@ -55,3 +57,53 @@ def save_proposal(*, draft_id, filename, content, file_id=""):
             ).execute()
     saved_id = result["id"]
     return saved_id, result.get("webViewLink") or f"https://drive.google.com/file/d/{saved_id}/view"
+
+
+_NUMBER_RE = re.compile(r"^\s*(\d{1,5})\s*[.\-_)]")
+_latest_cache = {"at": 0.0, "value": None}
+
+
+def _folder_id():
+    return os.getenv("FUNDING_PROPOSAL_DRIVE_FOLDER_ID", FOLDER_ID).strip() or FOLDER_ID
+
+
+def latest_drive_number(*, max_age=30):
+    """Largest leading number ("21. ...") among files in the BNDC proposal folder.
+
+    Returns None when the folder cannot be read or holds no numbered file; the
+    caller then keeps the number the proposal already has.
+    """
+    now = time.monotonic()
+    if _latest_cache["value"] is not None and now - _latest_cache["at"] < max_age:
+        return _latest_cache["value"]
+    try:
+        main = SystemConfig.objects.filter(key="main").first()
+        data = main.data if main and isinstance(main.data, dict) else {}
+        credentials = build_google_credentials(
+            main.last_google_access_token if main else None, data,
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        service = build("drive", "v3", credentials=credentials, cache_discovery=False)
+        best, token = None, None
+        while True:
+            page = service.files().list(
+                q=f"'{_folder_id()}' in parents and trashed = false",
+                fields="nextPageToken,files(name)", pageSize=1000, pageToken=token,
+                supportsAllDrives=True, includeItemsFromAllDrives=True,
+            ).execute()
+            for item in page.get("files", []):
+                match = _NUMBER_RE.match(item.get("name") or "")
+                if match:
+                    best = max(best or 0, int(match.group(1)))
+            token = page.get("nextPageToken")
+            if not token:
+                break
+    except Exception:  # noqa: BLE001 - Drive being unreachable must not block signing
+        return None
+    _latest_cache.update(at=now, value=best)
+    return best
+
+
+def next_drive_number():
+    latest = latest_drive_number()
+    return latest + 1 if latest else None

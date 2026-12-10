@@ -91,6 +91,36 @@ def funding_proposal_submit(request, draft_id):
     return Response(fs.public_state(record, request))
 
 
+def _follow_bndc_number(record, email):
+    """Accountant signing: number = newest file number in BNDC + 1.
+
+    A number the accountant already set by hand (edit log) is kept, and an
+    unreachable Drive leaves the number untouched.
+    """
+    if any(e.get("email") == email and e.get("new_number") != e.get("old_number")
+           for e in record.edit_log or []):
+        return
+    from .funding_archive import next_drive_number
+    from .models import FundingProposalRecord
+    number = next_drive_number()
+    if not number or number == record.sequence_number:
+        return
+    while FundingProposalRecord.objects.filter(sequence_number=number).exclude(pk=record.pk).exists():
+        number += 1
+    old = record.document_number
+    change_funding_number(record, number)
+    payload = dict(record.payload or {})
+    payload["documentNumber"] = record.document_number
+    record.payload = payload
+    new_hash = fs.content_hash(payload)
+    record.signatures = [{**sig, "content_hash": new_hash} for sig in record.signatures or []]
+    record.edit_log = [*(record.edit_log or []), {
+        "email": email, "name": fs.display_name(email), "at": fs.timezone.now().isoformat(),
+        "changes": ["documentNumber"], "old_number": old, "new_number": record.document_number,
+        "note": "Tự lấy theo số mới nhất trong BNDC + 1"}]
+    record.save(update_fields=["payload", "signatures", "edit_log", "updated_at"])
+
+
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
 def funding_proposal_sign(request, draft_id):
@@ -113,6 +143,8 @@ def funding_proposal_sign(request, draft_id):
         image = fs.signature_image(email)
         if not image:
             return _signature_required()
+        if step == fs.STEP_ACCOUNTANT:
+            _follow_bndc_number(record, email)
         record.signatures = [*record.signatures, fs.make_signature(record, step, email, image)]
         record.status = Record.STATUS_WAIT_ACCOUNTANT if step == fs.STEP_MANAGER else Record.STATUS_DONE
         record.save(update_fields=["signatures", "status", "updated_at"])

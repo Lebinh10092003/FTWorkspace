@@ -165,6 +165,14 @@ def public_signatures(record, viewer_email):
     return out
 
 
+def suggested_number(record, email):
+    """Accountant only: newest number in the BNDC folder plus one."""
+    if not (is_accountant(email) and record.status == Record.STATUS_WAIT_ACCOUNTANT):
+        return None
+    from .funding_archive import next_drive_number
+    return next_drive_number()
+
+
 def public_state(record, request):
     email = email_of(request.user)
     owner = email == record.owner_email.lower()
@@ -181,7 +189,8 @@ def public_state(record, request):
         "isOwner": owner,
         "canSign": expected, "canReject": expected,
         "canProxySign": can_proxy_sign(record, email),
-        "canEdit": can_edit(record, email), "editLog": record.edit_log or [],
+        "canEdit": can_edit(record, email), "suggestedNumber": suggested_number(record, email),
+        "editLog": record.edit_log or [],
         "canDelete": owner and record.status in (Record.STATUS_DRAFT, Record.STATUS_REJECTED),
         "proxyManagerName": display_name(manager_email(record)) if manager_email(record) else "",
         "canRevoke": owner and record.status != Record.STATUS_DRAFT,
