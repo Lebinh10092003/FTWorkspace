@@ -236,13 +236,17 @@ def _cost_table(document, data):
     other = _number(data.get("otherCost"))
     total = subtotal + vat_amount + other
 
-    summary = [
-        ("CỘNG", _money(subtotal) if subtotal else ""),
-        (f"Thuế GTGT VAT ({_trim(vat_rate)}%)" if vat_rate else "Thuế GTGT VAT ( …%)",
-         _money(vat_amount) if vat_amount else ""),
-        ("CHI PHÍ KHÁC", _money(other) if other else ""),
-        ("TỔNG CỘNG", _money(total) if total else ""),
-    ]
+    summary = [("CỘNG", _money(subtotal) if subtotal else "")]
+    if vat_rate or vat_amount or other:
+        summary += [
+            (f"Thuế GTGT VAT ({_trim(vat_rate)}%)" if vat_rate else "Thuế GTGT VAT ( …%)",
+             _money(vat_amount) if vat_amount else ""),
+            ("CHI PHÍ KHÁC", _money(other) if other else ""),
+            ("TỔNG CỘNG", _money(total) if total else ""),
+        ]
+    else:
+        for _ in range(4 - len(summary)):
+            table._tbl.remove(table.rows[-1]._tr)
     for offset, (label, value) in enumerate(summary):
         row = rows + 1 + offset
         merged = table.cell(row, 0).merge(table.cell(row, 4))
