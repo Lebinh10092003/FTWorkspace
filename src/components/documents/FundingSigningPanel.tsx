@@ -8,6 +8,7 @@ export type SigningState = {
   ownerName: string; managerEmail: string; driveUrl: string;
   isOwner: boolean; canSign: boolean; canProxySign?: boolean; proxyManagerName?: string; canReject: boolean; canRevoke: boolean; canArchive: boolean;
   canEdit?: boolean;
+  suggestedNumber?: number | null;
   editLog?: { email: string; name: string; at: string; changes: string[]; old_number?: string; new_number?: string }[];
 };
 
