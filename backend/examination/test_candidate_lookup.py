@@ -8,6 +8,7 @@ from rest_framework.test import APIClient
 
 from authentication.models import SystemConfig, UserProfile
 from .candidate_lookup import hash_lookup_key
+from .sync import normalise_str
 from .lookup_settings import save_lookup_settings
 from .models import Candidate, CandidateParticipation, Competition, ExamSession, LogNote, RoundResult, SchoolLookupKey, SchoolRegistration
 from .round_scoring import clean_round_scoring, formatted_score, score_release_date
@@ -48,7 +49,7 @@ class CandidateLookupTests(TestCase):
                                                   school='THCS Cầu Giấy', email='me@example.test, bo@example.test', phone='0912 345 678',
                                                   birth_date='2014-05-02', sort_key='a')
         self.sibling = Candidate.objects.create(id='FT-L2', code='FT-L2', name='Nguyễn Tuấn Anh', grade='4',
-                                                email='me@example.test', sort_key='b')
+                                                email='me@example.test', birth_date='2016-03-01', sort_key='b')
         SystemConfig.objects.update_or_create(key='examination_partners', defaults={'data': {'partners': [
             {'id': 'p-cg', 'school': 'THCS Cầu Giấy'}, {'id': 'p-other', 'school': 'THCS Khác'}]}})
         self.registration = SchoolRegistration.objects.create(partner_id='p-cg', session=self.session, school='THCS Cầu Giấy')
@@ -69,18 +70,24 @@ class CandidateLookupTests(TestCase):
         self.today.start()
         self.addCleanup(self.today.stop)
 
+    BIRTHS = {'khoi': '02/05/2014', 'tuananh': '01/03/2016'}
+
     def lookup(self, **data):
         data.setdefault('sessionId', 'fimo-l')
+        # Ngày sinh bắt buộc (chốt 10/12/2026): test nào không ghi thì dùng ngày sinh đúng của thí sinh.
+        if 'birthDate' not in data and data.get('name'):
+            folded = normalise_str(data['name']).replace(' ', '')
+            data['birthDate'] = next((day for key, day in self.BIRTHS.items() if folded.endswith(key)), '')
         return self.client.post('/api/public/examination/lookup/candidate', data, format='json')
 
-    def test_competition_name_and_email_are_required(self):
+    def test_competition_name_and_birth_date_are_required(self):
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', sessionId='').status_code, 400)
-        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi').status_code, 400)
-        self.assertEqual(self.lookup(email='me@example.test').status_code, 400)
-        self.assertEqual(self.lookup(birthDate='02/05/2014').status_code, 400)
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', birthDate='').status_code, 400)
+        self.assertEqual(self.lookup(email='me@example.test', birthDate='02/05/2014').status_code, 400)
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', birthDate='02/05/2014', email='sai-email').status_code, 400)
 
     def test_name_with_birth_date_alone_is_enough(self):
-        # Họ tên + ngày sinh (không email) cũng tra được; sai ngày sinh thì không thấy.
+        # Họ tên + ngày sinh (không email) tra được; sai ngày sinh thì không thấy.
         response = self.lookup(name='nguyen minh khoi', birthDate='02/05/2014')
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual([p['code'] for p in response.data['candidates']], ['FT-L1'])
@@ -88,6 +95,18 @@ class CandidateLookupTests(TestCase):
         self.assertEqual(self.lookup(name='Nguyễn Tuấn Anh', birthDate='02/05/2014').status_code, 404)
         # Tra cứu điểm vẫn cần số báo danh.
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', birthDate='02/05/2014', mode='score').status_code, 400)
+
+    def test_two_candidates_with_the_same_name_and_birth_date_need_the_email(self):
+        twin = Candidate.objects.create(id='FT-L9', code='FT-L9', name='Nguyễn Minh Khôi', grade='6', birth_date='2014-05-02',
+                                        email='khac@example.test', sort_key='c')
+        participation = CandidateParticipation.objects.create(candidate=twin, session=self.session)
+        RoundResult.objects.create(participation=participation, round_id='r1', round_name='Vòng loại Quốc gia', occurrence_id='d2',
+                                   sbd='FT150099', exam_date='2026-12-06')
+        response = self.lookup(name='Nguyễn Minh Khôi', birthDate='02/05/2014')
+        self.assertEqual(response.status_code, 409)
+        self.assertTrue(response.data['needEmail'])
+        chosen = self.lookup(name='Nguyễn Minh Khôi', birthDate='02/05/2014', email='khac@example.test')
+        self.assertEqual([p['code'] for p in chosen.data['candidates']], ['FT-L9'])
 
     def test_info_lookup_matches_name_without_accents_and_any_registered_email(self):
         response = self.lookup(name='nguyen minh khoi', email='BO@example.test')
@@ -274,16 +293,16 @@ class CandidateLookupTests(TestCase):
         # nginx nối IP thật vào cuối X-Forwarded-For; phần đầu do người gọi tự đặt.
         for index in range(15):
             self.client.post('/api/public/examination/lookup/candidate',
-                             {'sessionId': 'fimo-l', 'name': 'Nguyễn Minh Khôi', 'email': 'sai@example.test'}, format='json',
+                             {'sessionId': 'fimo-l', 'name': 'Nguyễn Minh Khôi', 'email': 'sai@example.test', 'birthDate': '02/05/2014'}, format='json',
                              HTTP_X_FORWARDED_FOR=f'10.0.0.{index}, 203.0.113.9', HTTP_X_REAL_IP='203.0.113.9')
         response = self.client.post('/api/public/examination/lookup/candidate',
-                                    {'sessionId': 'fimo-l', 'name': 'Nguyễn Minh Khôi', 'email': 'me@example.test'}, format='json',
+                                    {'sessionId': 'fimo-l', 'name': 'Nguyễn Minh Khôi', 'email': 'me@example.test', 'birthDate': '02/05/2014'}, format='json',
                                     HTTP_X_FORWARDED_FOR='10.9.9.9, 203.0.113.9', HTTP_X_REAL_IP='203.0.113.9')
         self.assertEqual(response.status_code, 429)
 
     def test_repeated_failures_are_rate_limited(self):
         for _ in range(15):
-            self.lookup(name='Không Có', email='none@example.test')
+            self.lookup(name='Không Có', email='none@example.test', birthDate='01/01/2014')
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test').status_code, 429)
 
 

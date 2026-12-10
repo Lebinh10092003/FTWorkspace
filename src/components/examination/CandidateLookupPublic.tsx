@@ -18,7 +18,7 @@ type LookupRound = {
 };
 type PageDocument = { title: string; url: string };
 /** Nội dung chung của kỳ trên trang tra cứu thông tin, theo mẫu mail xác nhận (Khảo thí cài ở Tra cứu thí sinh). */
-type LookupPage = { examNote?: string; practiceNote?: string; supportTitle?: string; supportTime?: string; supportNote?: string; supportLink?: string; zaloLink?: string; facebookLink?: string; documents?: PageDocument[] };
+type LookupPage = { duration?: string; deviceNotes?: string[]; reportLink?: string; examNote?: string; practiceNote?: string; supportTitle?: string; supportTime?: string; supportNote?: string; supportLink?: string; zaloLink?: string; facebookLink?: string; documents?: PageDocument[] };
 type PracticeLink = { title: string; url: string; until?: string };
 type LookupParticipation = { competition: string; competitionCode: string; session: string; registrationUnit?: string; rounds: LookupRound[]; page?: LookupPage; practice?: PracticeLink[] };
 type LookupCandidate = { code: string; name: string; birthDate: string; grade: string; className: string; school: string; phone: string; email: string; participations: LookupParticipation[] };
@@ -64,7 +64,7 @@ function StatusBadge({ item }: { item: LookupRound }) {
   return <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ring-1 ${tone}`}>{label}</span>;
 }
 
-function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
+function RoundCard({ item, mode, duration }: { item: LookupRound; mode: Mode; duration?: string }) {
   if (mode === 'score') {
     if (!item.released) {
       // Đợt chưa thi hoặc chưa đến ngày công bố: một dòng gọn, không chiếm chỗ của đợt đã có điểm.
@@ -90,7 +90,7 @@ function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
   return <div>
     <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-bold" style={{ color: BLUE }}>{roundTitle(item)}<StatusBadge item={item} /></p>
     <InfoRows rows={[
-      ['Số báo danh', item.sbd], ['Ngày thi', item.date], [item.shift ? 'Ca thi' : 'Giờ thi', [item.shift, item.time].filter(Boolean).join(' · ')],
+      ['Số báo danh', item.sbd], ['Ngày thi', item.date], [item.shift ? 'Ca thi' : 'Giờ thi', [item.shift, item.time].filter(Boolean).join(' · ')], ['Thời lượng', duration],
       ['Hình thức', item.mode], ['Phòng thi', room], ['Tài khoản', item.account], ['Mật khẩu', item.password], ['Điều kiện tham gia', item.eligibility],
     ]} />
     {item.status === 'upcoming' && (item.link || item.meet || room) && <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -133,7 +133,7 @@ function PracticeBlock({ links, note }: { links: PracticeLink[]; note?: string }
 
 function DocumentsBlock({ documents }: { documents: PageDocument[] }) {
   return <section>
-    <SectionTitle>Tài liệu hướng dẫn</SectionTitle>
+    <p className="mb-2 text-sm font-bold" style={{ color: NAVY }}>Vui lòng đọc kỹ hướng dẫn và quy chế trước ngày thi</p>
     <ul className="grid gap-2 sm:grid-cols-2">
       {documents.map(doc => <li key={doc.url}><a href={doc.url} target="_blank" rel="noreferrer"
         className="flex min-h-12 items-center gap-3 rounded-lg border border-[#d7e3f5] bg-white px-4 text-sm font-bold hover:border-[#0863bc]" style={{ color: NAVY }}>
@@ -143,11 +143,11 @@ function DocumentsBlock({ documents }: { documents: PageDocument[] }) {
 }
 
 /** Các kênh hỗ trợ như phần cuối mail: buổi hỗ trợ có nút, nhóm Zalo và Fanpage là link chữ. */
-function SupportBlock({ page }: { page: LookupPage }) {
+function SupportBlock({ page, title = 'Các kênh hỗ trợ' }: { page: LookupPage; title?: string }) {
   const hasMeet = Boolean(page.supportTime || page.supportLink);
-  if (!hasMeet && !page.zaloLink && !page.facebookLink) return null;
+  if (!hasMeet && !page.zaloLink && !page.facebookLink && !page.reportLink) return null;
   return <section>
-    <SectionTitle>Các kênh hỗ trợ</SectionTitle>
+    <SectionTitle>{title}</SectionTitle>
     <div className="divide-y divide-[#e1e9f5] rounded-xl border border-[#d7e3f5] bg-white">
       {hasMeet && <div className="flex flex-wrap items-center justify-between gap-3 p-4">
         <div className="min-w-0">
@@ -162,8 +162,16 @@ function SupportBlock({ page }: { page: LookupPage }) {
         {page.facebookLink && <p className="flex flex-wrap items-center gap-x-2"><MessageCircle className="h-4 w-4" style={{ color: BLUE }} aria-hidden="true" />Fanpage: <a href={page.facebookLink} target="_blank" rel="noreferrer" className="font-bold underline" style={{ color: BLUE }}>{shortLink(page.facebookLink)}</a></p>}
       </div>}
     </div>
-    <p className="mt-2 text-xs leading-5" style={{ color: MUTED }}>Khi liên hệ, vui lòng cung cấp họ tên, số báo danh, khối lớp, email đăng ký và nội dung cần hỗ trợ.</p>
+    <p className="mt-3 text-sm leading-6" style={{ color: NAVY }}>Nếu gặp sự cố trong giờ thi, báo ngay cho cán bộ giám sát hoặc Ban Tổ chức{page.reportLink ? <> và gửi <a href={page.reportLink} target="_blank" rel="noreferrer" className="font-bold underline" style={{ color: BLUE }}>Phiếu khiếu nại/báo lỗi</a></> : ''}, ghi rõ thông tin thí sinh, thời điểm, mô tả sự cố và ảnh chụp màn hình nếu có.</p>
   </section>;
+}
+
+/** Lưu ý bắt buộc về thiết bị và camera, mỗi dòng một ý như trong mail hướng dẫn. */
+function DeviceNotes({ notes }: { notes: string[] }) {
+  return <div className="rounded-lg border border-[#f3d9a4] bg-[#fffaf0] p-4">
+    <p className="text-sm font-bold" style={{ color: NAVY }}>Lưu ý bắt buộc về thiết bị và camera</p>
+    <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm leading-6" style={{ color: NAVY }}>{notes.map(note => <li key={note}>{note}</li>)}</ul>
+  </div>;
 }
 
 function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: Mode }) {
@@ -173,13 +181,15 @@ function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: M
   const page = mode === 'info' ? item.page : undefined;
   return <section className="space-y-6">
     <div>
-    <h3 className="text-lg font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
-    {mode === 'info' && <p className="mt-1 text-sm font-semibold" style={{ color: NAVY }}>Thông tin dự thi</p>}
+    {mode === 'info' && <SectionTitle>02. Thông tin và hướng dẫn dự thi</SectionTitle>}
+    <h3 className="text-base font-bold" style={{ color: BLUE }}>{item.competition} <span className="text-sm font-semibold" style={{ color: MUTED }}>· {item.session}</span></h3>
     {page?.examNote && <p className="mt-2 text-sm leading-6" style={{ color: NAVY }}>{page.examNote}</p>}
     <div className="mt-3 grid gap-4">
-      {upcoming.map((round, index) => <RoundCard key={index} item={round} mode={mode} />)}
+      {upcoming.map((round, index) => <RoundCard key={index} item={round} mode={mode} duration={page?.duration} />)}
       {!item.rounds.length && <p className="text-sm" style={{ color: MUTED }}>{mode === 'score' ? 'Chưa có vòng thi nào đã diễn ra.' : 'Ban Tổ chức chưa xếp lịch thi.'}</p>}
       {mode === 'info' && !upcoming.length && past.length > 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi sắp tới.</p>}
+      {page?.deviceNotes && page.deviceNotes.length > 0 && upcoming.length > 0 && <DeviceNotes notes={page.deviceNotes} />}
+      {page?.documents && page.documents.length > 0 && <DocumentsBlock documents={page.documents} />}
       {past.length > 0 && <details className="rounded-lg border border-[#e1e9f5] bg-white">
         <summary className="min-h-11 cursor-pointer px-4 py-3 text-sm font-bold" style={{ color: NAVY }}>Các đợt đã thi ({past.length})</summary>
         <ul className="divide-y divide-[#e1e9f5] border-t border-[#e1e9f5]">
@@ -191,9 +201,8 @@ function ParticipationBlock({ item, mode }: { item: LookupParticipation; mode: M
       </details>}
     </div>
     </div>
+    {page && <SupportBlock page={page} title="03. Hỗ trợ thí sinh" />}
     {mode === 'info' && item.practice && item.practice.length > 0 && <PracticeBlock links={item.practice} note={page?.practiceNote} />}
-    {page?.documents && page.documents.length > 0 && <DocumentsBlock documents={page.documents} />}
-    {page && <SupportBlock page={page} />}
   </section>;
 }
 
@@ -221,8 +230,10 @@ function CandidateResult({ person, mode }: { person: LookupCandidate; mode: Mode
       <h2 className="mt-1 text-xl font-bold sm:text-2xl" style={{ color: BLUE }}>{mode === 'score' ? 'Kết quả thi' : 'Thông tin dự thi'} · {person.name}</h2>
     </header>
     <div className="space-y-6 px-5 py-6 sm:px-7">
+      {mode === 'info' && <SectionTitle>01. Thông tin thí sinh</SectionTitle>}
       <InfoRows rows={[['Họ và tên thí sinh', person.name], ['Số báo danh', person.participations.flatMap(item => item.rounds).find(round => round.sbd)?.sbd], ['Mã hồ sơ', person.code], ['Ngày sinh', person.birthDate],
         ['Khối lớp', person.grade], ['Lớp', person.className], ['Trường', person.school], ['Số điện thoại', person.phone]]} />
+      {mode === 'info' && <p className="text-sm leading-6" style={{ color: NAVY }}>Quý Phụ huynh và thí sinh vui lòng đối chiếu các thông tin trên với thông tin đã đăng ký. Nếu phát hiện sai lệch, vui lòng liên hệ Ban Tổ chức qua email <a href="mailto:khaothi@fermat.vn" className="font-bold underline" style={{ color: BLUE }}>khaothi@fermat.vn</a> trước giờ thi.</p>}
       {person.participations.length === 0 && <p className="text-sm" style={{ color: MUTED }}>Thí sinh chưa có lịch thi nào.</p>}
       {person.participations.length > 1 && <div>
         <p className="mb-2 text-sm font-semibold" style={{ color: MUTED }}>Thí sinh tham dự {person.participations.length} cuộc thi. Chọn cuộc thi để xem:</p>
@@ -391,10 +402,6 @@ export default function CandidateLookupPublic() {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (portal === 'student' && !fields.email.trim() && !fields.birthDate.trim()) {
-      setError('Vui lòng nhập email đã đăng ký hoặc ngày sinh của thí sinh.');
-      return;
-    }
     setBusy(true); setError('');
     try {
       if (portal === 'student') {
@@ -476,9 +483,9 @@ export default function CandidateLookupPublic() {
             {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>
               <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
-              <Field label="Email đã đăng ký" hint="Nhập email hoặc ngày sinh (một trong hai)."><input type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
+              <Field label="Ngày sinh" required><input required inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
               <Field label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
-              <Field label="Ngày sinh" hint="Dùng khi không nhập email."><input inputMode="numeric" placeholder="dd/mm/yyyy" value={fields.birthDate} onChange={set('birthDate')} className={input} /></Field>
+              <Field label="Email đã đăng ký"><input type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
               {mode === 'score' && <Field label="Số báo danh" required hint="Số báo danh trong thư hướng dẫn dự thi."><input required value={fields.sbd} onChange={set('sbd')} className={input} /></Field>}
             </div> : <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>

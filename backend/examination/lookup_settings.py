@@ -32,8 +32,8 @@ DEFAULT_SESSIONS = {
     'igko-2026-2027': {'promo': True},
 }
 # Nội dung chung của trang tra cứu thông tin, theo mẫu mail xác nhận đăng ký.
-PAGE_TEXT_FIELDS = {'examNote': 500, 'practiceNote': 500, 'supportTitle': 200, 'supportTime': 200, 'supportNote': 300}
-PAGE_LINK_FIELDS = ('supportLink', 'zaloLink', 'facebookLink')
+PAGE_TEXT_FIELDS = {'examNote': 600, 'practiceNote': 500, 'supportTitle': 200, 'supportTime': 200, 'supportNote': 300, 'duration': 60}
+PAGE_LINK_FIELDS = ('supportLink', 'zaloLink', 'facebookLink', 'reportLink')
 MAX_DOCUMENTS = 6
 
 
@@ -52,6 +52,10 @@ def clean_page(raw):
     raw = raw if isinstance(raw, dict) else {}
     page = {key: ' '.join(str(raw.get(key) or '').split())[:limit] for key, limit in PAGE_TEXT_FIELDS.items()}
     page.update({key: clean_url(raw.get(key)) for key in PAGE_LINK_FIELDS})
+    # Lưu ý thiết bị và camera: mỗi dòng một ý (như danh sách trong mail hướng dẫn).
+    notes = raw.get('deviceNotes')
+    lines = notes if isinstance(notes, list) else str(notes or '').splitlines()
+    page['deviceNotes'] = [' '.join(str(line).split())[:400] for line in lines if str(line).strip()][:8]
     documents = []
     for item in raw.get('documents') if isinstance(raw.get('documents'), list) else []:
         if not isinstance(item, dict):

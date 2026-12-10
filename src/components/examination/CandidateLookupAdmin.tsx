@@ -8,7 +8,7 @@ import { matchesSearch } from '../../lib/searchText';
    xem ngày điểm được công bố, và cấp mã cho nhà trường (chốt 08/12/2026). */
 
 type PageDocument = { title: string; url: string };
-type PageContent = { examNote: string; practiceNote: string; supportTitle: string; supportTime: string; supportNote: string; supportLink: string; zaloLink: string; facebookLink: string; documents: PageDocument[] };
+type PageContent = { examNote: string; practiceNote: string; supportTitle: string; supportTime: string; supportNote: string; supportLink: string; zaloLink: string; facebookLink: string; documents: PageDocument[]; duration?: string; reportLink?: string; deviceNotes?: string[] };
 type SessionSettings = { info: boolean; score: boolean; promo: boolean; infoFields: string[]; scoreFields: string[]; note: string; page: PageContent };
 type RoundDay = { date: string; candidates: number; scored: number; releaseDate: string; released: boolean };
 type LookupSession = { sessionId: string; code: string; name: string; session: string; candidates: number; practiceCandidates: number; settings: SessionSettings; rounds: { roundId: string; round: string; days: RoundDay[] }[] };
@@ -48,6 +48,10 @@ function PageEditor({ page, disabled, onChange }: { page: PageContent; disabled:
     <p className="text-xs font-bold uppercase text-slate-500">Nội dung trang tra cứu thông tin (theo mẫu mail xác nhận)</p>
     <div className="mt-3 grid gap-3 md:grid-cols-2">
       <div className="md:col-span-2">{field('examNote', 'Ghi chú thông tin dự thi', 'Ví dụ: Thi trực tuyến, giám sát qua Google Meet; có mặt trước giờ thi 30 phút.', true)}</div>
+      {field('duration', 'Thời lượng bài thi', '60 phút')}
+      {field('reportLink', 'Phiếu khiếu nại/báo lỗi', 'https://forms.gle/...')}
+      <label className="block md:col-span-2"><span className="text-xs font-bold text-slate-500">Lưu ý bắt buộc về thiết bị và camera (mỗi dòng một ý)</span>
+        <textarea rows={4} value={(page.deviceNotes || []).join('\n')} disabled={disabled} onChange={event => onChange({ ...page, deviceNotes: event.target.value.split('\n') })} placeholder="Thiết bị 1 – Máy tính làm bài…" className={textInput} /></label>
       <div className="md:col-span-2">{field('practiceNote', 'Ghi chú bài thi thử', 'Ví dụ: Hai bài thi thử mở đến 12:00 ngày 13/12/2026, mỗi bài 60 phút, có giám sát camera và màn hình.', true)}</div>
       {field('supportTitle', 'Tên buổi hỗ trợ', 'Buổi hỗ trợ trực tuyến qua Google Meet')}
       {field('supportTime', 'Thời gian buổi hỗ trợ', '19:00–20:00 thứ Sáu, 11/12/2026')}

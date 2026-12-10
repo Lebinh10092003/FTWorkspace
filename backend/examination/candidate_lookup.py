@@ -263,24 +263,22 @@ def candidate_lookup(request):
     refused = _mode_refused(data, mode)
     if refused:
         return refused
-    # Chốt 10/12/2026: họ tên + (email hoặc ngày sinh), một trong hai; nhập cả hai thì phải khớp cả hai.
-    if not normalise_str(name) or not (email or birth):
-        return Response({'error': 'Vui lòng nhập họ tên thí sinh và email đã đăng ký hoặc ngày sinh.'}, status=status.HTTP_400_BAD_REQUEST)
+    # Chốt 10/12/2026: họ tên + ngày sinh bắt buộc; email không bắt buộc, chỉ để lọc thêm
+    # (và bắt buộc khi có từ hai hồ sơ trùng họ tên và ngày sinh).
+    if not normalise_str(name) or not birth:
+        return Response({'error': 'Vui lòng nhập họ tên và ngày sinh của thí sinh.'}, status=status.HTTP_400_BAD_REQUEST)
     if email and not EMAIL.fullmatch(email):
         return Response({'error': 'Email không hợp lệ.'}, status=status.HTTP_400_BAD_REQUEST)
     if mode == 'score' and not sbd:
         return Response({'error': 'Vui lòng nhập số báo danh để tra cứu điểm.'}, status=status.HTTP_400_BAD_REQUEST)
-    birth_iso = parse_dob(birth) if birth else ''
-    if birth and not birth_iso:
+    birth_iso = parse_dob(birth)
+    if not birth_iso:
         return Response({'error': 'Ngày sinh không hợp lệ (dd/mm/yyyy).'}, status=status.HTTP_400_BAD_REQUEST)
 
     matches = []
-    if email:
-        pool = Candidate.objects.filter(email__icontains=email)
-    else:
-        last = normalise_str(name).split()[-1]
-        pool = [c for c in Candidate.objects.exclude(birth_date='').exclude(birth_date__isnull=True).only('id', 'code', 'name', 'birth_date', 'email', 'phone')
-                if normalise_str(c.name).endswith(last)]
+    last = normalise_str(name).split()[-1]
+    pool = [c for c in Candidate.objects.exclude(birth_date='').exclude(birth_date__isnull=True)
+            if normalise_str(c.name).endswith(last)]
     for candidate in pool:
         if email and email not in {item.lower() for item in EMAIL.findall(candidate.email or '')}:
             continue
@@ -316,6 +314,10 @@ def candidate_lookup(request):
         })
     if not people:
         return _failed(request, NOT_FOUND)
+    if len(people) > 1 and not email:
+        # Hai hồ sơ trùng họ tên và ngày sinh: cần email đã đăng ký để chọn đúng thí sinh.
+        return Response({'error': 'Có nhiều thí sinh trùng họ tên và ngày sinh. Vui lòng nhập thêm email đã đăng ký.',
+                         'needEmail': True}, status=status.HTTP_409_CONFLICT)
     return Response({'mode': mode, 'candidates': people, 'today': today.strftime('%d/%m/%Y')})
 
 
