@@ -358,12 +358,37 @@ def shift_detail(request, pk):
                 return Response({'error': 'Phòng thi vừa thay đổi. Hãy tải lại trước khi lưu.'}, status=409)
             if employees is not None:
                 shift.invigilators.set(employees)
+            if 'roomLink' in request.data:
+                propagate_room_link(shift)
             notify_duty(shift)
             from .room_sheet import refresh_room_sheet_safely
             transaction.on_commit(lambda session_id=shift.session_id: refresh_room_sheet_safely(session_id))
     except ValueError as exc:
         return Response({'error': str(exc)}, status=400)
     return Response(serialize_shift(shift, True, include_guest=can_manage(request)))
+
+
+def propagate_room_link(shift):
+    """Link Meet sửa ở ca coi thi đi theo phòng (chốt 10/12/2026): phòng, các ca khác của phòng,
+    "Địa điểm/Phòng thi" của thí sinh trong phòng và Sheet khảo thí. Phòng có link dự thi riêng
+    (exam_link) thì giữ nguyên, vì link của ca khi đó là link dự thi chứ không phải link Meet."""
+    room = shift.exam_room
+    if not room or room.mode != ExamRoom.MODE_ONLINE or room.exam_link:
+        return 0
+    link = shift.room_link
+    if room.link != link:
+        room.link = link
+        room.save(update_fields=['link'])
+    ExamInvigilationShift.objects.filter(exam_room=room).exclude(pk=shift.pk).update(room_link=link)
+    location = f'{room.label}: {link}' if link else room.label
+    changed = list(RoundResult.objects.filter(exam_room=room).exclude(location=location)
+                   .values_list('pk', 'participation__candidate_id', 'participation__session_id'))
+    if changed:
+        from .session_sheet_queue import enqueue_session_candidate
+        RoundResult.objects.filter(pk__in=[pk for pk, _, _ in changed]).update(location=location)
+        for candidate_id, session_id in {(c, s) for _, c, s in changed}:
+            enqueue_session_candidate(candidate_id, session_id)
+    return len(changed)
 
 
 def sheet_service():

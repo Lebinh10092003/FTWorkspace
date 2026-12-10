@@ -78,3 +78,52 @@ class FieoBatchTwoRoomsTests(TestCase):
         self.session.refresh_from_db()
         self.assertEqual(len(self.session.rounds[0]['slots']), 3)
         self.assertFalse(RoundResult.objects.exclude(exam_room=None).exists())
+
+
+class RoomLinkFollowsShiftTests(TestCase):
+    """Link Meet sửa ở ca coi thi đi theo phòng, thí sinh và Sheet (chốt 10/12/2026)."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+        from authentication.models import Department, UserProfile
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        self.session = ExamSession.objects.create(id='fieo-x', code='FIEO', name='FIEO', rounds=[])
+        self.room = ExamRoom.objects.create(session=self.session, round_id='round-national', occurrence_id='d2',
+                                            round_name='Vòng loại Quốc gia', common_name='Phòng thi', room_number='Phòng thi 09',
+                                            label='Phòng thi 09', mode=ExamRoom.MODE_ONLINE, link='https://meet.google.com/old')
+        tz = ZoneInfo('Asia/Ho_Chi_Minh')
+        self.shift = ExamInvigilationShift.objects.create(
+            session=self.session, exam_room=self.room, occurrence_id='d2', round_name='Vòng loại Quốc gia', label='Ca 2',
+            room_number='Phòng thi 09', room_link='https://meet.google.com/old',
+            starts_at=datetime(2026, 12, 13, 10, 30, tzinfo=tz), ends_at=datetime(2026, 12, 13, 11, 30, tzinfo=tz))
+        ExaminationSheet.objects.create(name='FIEO', url='https://docs.google.com/spreadsheets/d/x', session_id='fieo-x',
+                                        stage='session-output', sheet_tab='FT - FIEO', created_at=timezone.now(), updated_at=timezone.now())
+        candidate = Candidate.objects.create(id='FT-9', code='FT-9', name='Thí sinh', sort_key='FT-9')
+        participation = CandidateParticipation.objects.create(candidate=candidate, session=self.session)
+        self.result = RoundResult.objects.create(participation=participation, round_id='round-national', round_name='Vòng loại Quốc gia',
+                                                 occurrence_id='d2', exam_room=self.room, room_name='Phòng thi 09',
+                                                 location='Phòng thi 09: https://meet.google.com/old')
+        SessionSheetOutbox.objects.all().delete()
+        manager = UserProfile.objects.create(email='lead@example.com', name='Lead', role='ADMIN')
+        manager.department = Department.objects.get_or_create(name='Khảo thí')[0]
+        manager.save()
+        self.client = APIClient()
+        self.client.force_authenticate(manager)
+
+    def patch(self, link):
+        return self.client.patch(f'/api/examination/invigilation/shifts/{self.shift.pk}', {'roomLink': link}, format='json')
+
+    def test_new_meet_link_reaches_room_candidates_and_sheet(self):
+        self.assertEqual(self.patch('https://meet.google.com/new-room').status_code, 200)
+        self.room.refresh_from_db()
+        self.result.refresh_from_db()
+        self.assertEqual(self.room.link, 'https://meet.google.com/new-room')
+        self.assertEqual(self.result.location, 'Phòng thi 09: https://meet.google.com/new-room')
+        self.assertTrue(SessionSheetOutbox.objects.filter(candidate_id='FT-9', session_id='fieo-x').exists())
+
+    def test_clearing_the_link_leaves_only_the_room_name(self):
+        self.assertEqual(self.patch('').status_code, 200)
+        self.room.refresh_from_db()
+        self.result.refresh_from_db()
+        self.assertEqual((self.room.link, self.result.location), ('', 'Phòng thi 09'))
