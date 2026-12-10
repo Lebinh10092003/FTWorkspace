@@ -175,7 +175,9 @@ export default function FundingProposalBuilder({
   const currencyValid = /^[A-Z]{3}$/.test(value.currency);
 
   const totals = useMemo(() => totalsOf(value), [value]);
-  const hasExtra = Boolean(totals.vat || totals.other || Number(value.vatRate));
+  const showVat = Boolean(totals.vat || Number(value.vatRate));
+  const showOther = Boolean(totals.other);
+  const hasExtra = showVat || showOther;
   const set = <K extends keyof FundingProposal>(key: K, next: FundingProposal[K]) =>
     setValue(current => ({ ...current, [key]: next }));
 
@@ -460,7 +462,7 @@ export default function FundingProposalBuilder({
                 </div>
 
                 <dl className="mt-4 space-y-1 rounded-xl border border-blue-100 bg-blue-50 p-4 text-sm">
-                  {[['Cộng', totals.subtotal], ...(hasExtra ? [['Thuế GTGT', totals.vat], ['Chi phí khác', totals.other]] : [])].map(([text, amount]) => (
+                  {[['Cộng', totals.subtotal], ...(showVat ? [['Thuế GTGT', totals.vat]] : []), ...(showOther ? [['Chi phí khác', totals.other]] : [])].map(([text, amount]) => (
                     <div key={text as string} className="flex justify-between"><dt className="text-slate-600">{text}</dt><dd className="font-semibold tabular-nums">{money(amount as number) || '0'} {currencyUnit(value.currency)}</dd></div>
                   ))}
                   {hasExtra ? <div className="flex justify-between border-t border-blue-200 pt-1.5"><dt className="font-extrabold text-blue-900">Tổng cộng</dt><dd className="font-extrabold tabular-nums text-blue-900">{money(totals.total) || '0'} {currencyUnit(value.currency)}</dd></div> : null}

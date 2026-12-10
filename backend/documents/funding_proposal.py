@@ -237,16 +237,13 @@ def _cost_table(document, data):
     total = subtotal + vat_amount + other
 
     summary = [("CỘNG", _money(subtotal) if subtotal else "")]
-    if vat_rate or vat_amount or other:
-        summary += [
-            (f"Thuế GTGT VAT ({_trim(vat_rate)}%)" if vat_rate else "Thuế GTGT VAT ( …%)",
-             _money(vat_amount) if vat_amount else ""),
-            ("CHI PHÍ KHÁC", _money(other) if other else ""),
-            ("TỔNG CỘNG", _money(total) if total else ""),
-        ]
-    else:
-        for _ in range(4 - len(summary)):
-            table._tbl.remove(table.rows[-1]._tr)
+    if vat_rate or vat_amount:
+        summary.append((f"Thuế GTGT VAT ({_trim(vat_rate)}%)" if vat_rate else "Thuế GTGT VAT",
+                        _money(vat_amount) if vat_amount else ""))
+    if other:
+        summary.append(("CHI PHÍ KHÁC", _money(other)))
+    if len(summary) > 1:
+        summary.append(("TỔNG CỘNG", _money(total) if total else ""))
     for offset, (label, value) in enumerate(summary):
         row = rows + 1 + offset
         merged = table.cell(row, 0).merge(table.cell(row, 4))
@@ -254,6 +251,8 @@ def _cost_table(document, data):
         _cell_text(merged, label, bold=strong, size=14, align=WD_ALIGN_PARAGRAPH.RIGHT)
         _cell_text(table.cell(row, 5), _dotted(value, 6), bold=strong, size=14,
                    align=WD_ALIGN_PARAGRAPH.RIGHT)
+    for _ in range(4 - len(summary)):
+        table._tbl.remove(table.rows[-1]._tr)
     return total
 
 
