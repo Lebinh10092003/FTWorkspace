@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Download, ExternalLink, FileText, MessageCircle, RotateCcw, Search, Video } from 'lucide-react';
 import { competitionIdentity } from './competitionIdentity';
-import { daysLeft, deadlineText, feeLabel, fitsGrade, pitchFor } from './registrationOffers';
+import { daysLeft, deadlineText, feeLabel, fitsGrade } from './registrationOffers';
 import type { CompetitionOption } from './registrationConfig';
 
 /* Trang công khai /khaothi/thongtinthisinh (chốt 08/12/2026).
@@ -254,28 +254,27 @@ function Deadline({ deadline }: { deadline?: string }) {
   const text = deadlineText(deadline);
   if (!text) return null;
   const days = daysLeft(deadline);
-  return <p className={`text-xs font-bold ${days !== null && days <= 14 ? 'text-rose-700' : ''}`} style={days !== null && days <= 14 ? undefined : { color: MUTED }}>{text}</p>;
+  return <span className={`block text-xs font-bold ${days !== null && days <= 14 ? 'text-rose-700' : ''}`} style={days !== null && days <= 14 ? undefined : { color: MUTED }}>{text}</span>;
 }
 
-function PromoCard({ item, showPitch = false, className = '' }: { item: CompetitionOption; showPitch?: boolean; className?: string }) {
+/** Thẻ gọn ở cột trái: logo, mã, tên, vòng · lệ phí, hạn; cả thẻ là link đăng ký. */
+function SidebarCard({ item, fit }: { item: CompetitionOption; fit?: string }) {
   const identity = competitionIdentity(item.code, item.name);
-  return <a href={registerLink(item.code)} className={`group flex flex-col rounded-xl border border-[#d7e3f5] border-t-[3px] bg-white p-4 transition hover:-translate-y-0.5 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-reduce:transition-none motion-reduce:hover:translate-y-0 ${className}`}
-    style={{ borderTopColor: identity.accent }}>
-    <span className="flex items-center gap-3">
-      <span className="grid h-11 w-11 shrink-0 place-items-center rounded-lg bg-white p-1 ring-1 ring-[#e1e9f5]">
-        <img src={identity.logo || '/competition-logos/sco.png'} alt="" width={36} height={36} className="max-h-full w-full object-contain" />
-      </span>
-      <span className="min-w-0">
-        <b className="block text-[15px] leading-tight" style={{ color: identity.accent }}>{item.displayCode || item.code}</b>
-        <span className="line-clamp-2 block text-xs font-semibold leading-4" style={{ color: NAVY }}>{identity.name}</span>
-      </span>
+  return <a href={registerLink(item.code)} className="group flex gap-3 rounded-xl border border-[#d7e3f5] border-l-[3px] bg-white p-3 transition hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 motion-reduce:transition-none"
+    style={{ borderLeftColor: identity.accent }}>
+    <span className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-white p-1 ring-1 ring-[#e1e9f5]">
+      <img src={identity.logo || '/competition-logos/sco.png'} alt="" width={32} height={32} className="max-h-full w-full object-contain" />
     </span>
-    {showPitch && pitchFor(item.code) && <span className="mt-3 line-clamp-2 block text-xs leading-5" style={{ color: MUTED }}>{pitchFor(item.code)}</span>}
-    <span className="mt-3 block space-y-1">
-      <span className="block text-xs font-semibold" style={{ color: NAVY }}>{[item.entryRound, feeLabel(item.fee)].filter(Boolean).join(' · ')}</span>
-      <Deadline deadline={item.deadline} />
+    <span className="min-w-0 flex-1">
+      <span className="flex items-center justify-between gap-2">
+        <b className="text-[15px] leading-tight" style={{ color: identity.accent }}>{item.displayCode || item.code}</b>
+        {fit && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">{fit}</span>}
+      </span>
+      <span className="block truncate text-xs font-semibold" style={{ color: NAVY }} title={identity.name}>{identity.name}</span>
+      <span className="mt-1 block text-xs" style={{ color: MUTED }}>{[item.entryRound, feeLabel(item.fee)].filter(Boolean).join(' · ')}</span>
+      <span className="mt-0.5 flex items-end justify-between gap-2"><Deadline deadline={item.deadline} />
+        <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold" style={{ color: identity.accent }}>Đăng ký<ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" /></span></span>
     </span>
-    <span className="mt-auto inline-flex min-h-9 items-center gap-1.5 pt-2 text-sm font-bold" style={{ color: identity.accent }}>Đăng ký ngay<ArrowRight className="h-4 w-4 transition group-hover:translate-x-0.5 motion-reduce:transition-none" aria-hidden="true" /></span>
   </a>;
 }
 
@@ -284,16 +283,13 @@ function PromoCard({ item, showPitch = false, className = '' }: { item: Competit
 function PromoSidebar({ items, fits, grade }: { items: CompetitionOption[]; fits: Set<string>; grade?: string }) {
   if (!items.length) return null;
   const ordered = fits.size ? [...items.filter(item => fits.has(item.code)), ...items.filter(item => !fits.has(item.code))] : items;
-  return <aside aria-labelledby="promo-title" className="order-last min-w-0 lg:order-first lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:self-start lg:overflow-y-auto lg:pr-1">
+  return <aside aria-labelledby="promo-title" className="order-last min-w-0 lg:order-first">
     <div className="mb-3 flex items-baseline justify-between gap-3">
       <h2 id="promo-title" className="text-sm font-bold" style={{ color: NAVY }}>Cuộc thi đang mở đăng ký</h2>
       <a href="/dang-ky-du-thi" className="inline-flex min-h-9 items-center gap-1 text-sm font-bold" style={{ color: BLUE }}>Xem tất cả<ArrowRight className="h-4 w-4" aria-hidden="true" /></a>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-      {ordered.map(item => <div key={item.code} className="relative">
-        {fits.has(item.code) && <span className="absolute bottom-4 right-3 z-10 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">Phù hợp{grade ? ` lớp ${grade}` : ''}</span>}
-        <PromoCard item={item} className="h-full w-full" />
-      </div>)}
+    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
+      {ordered.map(item => <SidebarCard key={item.code} item={item} fit={fits.has(item.code) ? `Phù hợp${grade ? ` lớp ${grade}` : ''}` : undefined} />)}
     </div>
   </aside>;
 }
