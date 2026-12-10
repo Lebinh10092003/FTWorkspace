@@ -5,7 +5,7 @@ import { appDialog } from '../AppDialog';
 export type SigningState = {
   draftId: string; documentNumber: string; status: string; locked: boolean; rejectReason: string;
   signatures: { step: string; email: string; name: string; signed_at: string; proxy_by?: string }[];
-  ownerName: string; managerEmail: string; driveUrl: string;
+  ownerName: string; managerEmail: string; managerName?: string; driveUrl: string;
   isOwner: boolean; canSign: boolean; canProxySign?: boolean; proxyManagerName?: string; canReject: boolean; canRevoke: boolean; canArchive: boolean;
   canEdit?: boolean;
   suggestedNumber?: number | null;
@@ -33,6 +33,8 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
   const [state, setState] = useState<SigningState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [approvers, setApprovers] = useState<{ email: string; name: string }[]>([]);
+  const [approver, setApprover] = useState('');
   const base = `/api/documents/funding-proposal/${encodeURIComponent(draftId)}`;
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${idToken}` };
 
@@ -47,6 +49,19 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [base, idToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/documents/funding-proposal/approvers', { headers: { Authorization: `Bearer ${idToken}` } })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (cancelled || !data) return;
+        setApprovers(data.approvers || []);
+        setApprover(cur => cur || data.defaultEmail || data.approvers?.[0]?.email || '');
+      })
+      .catch(() => { /* keep the default approver */ });
+    return () => { cancelled = true; };
+  }, [idToken]);
 
   const call = async (path: string, body?: unknown) => {
     setBusy(true); setError('');
@@ -75,7 +90,7 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
     if (!await appDialog.confirm('Ký xác nhận và gửi phiếu đi duyệt? Sau khi ký phiếu sẽ bị khóa, không sửa được.', {
       title: 'Ký và gửi', confirmText: 'Ký và gửi',
     })) return;
-    await call('/submit', payload);
+    await call('/submit', approver ? { ...payload, approverEmail: approver } : payload);
   };
   const sign = async () => {
     if (await appDialog.confirm('Ký phiếu này bằng chữ ký đã lưu trong hồ sơ của bạn?', { title: 'Ký phiếu', confirmText: 'Ký' })) await call('/sign');
@@ -111,6 +126,7 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
     <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Ký duyệt phiếu">
       <h2 className="text-sm font-extrabold uppercase tracking-wide text-blue-700">Ký duyệt</h2>
       <p className="mt-2 text-sm font-semibold text-slate-700">Trạng thái: {STATUS_LABEL[status] || status}</p>
+      {state?.managerName && status === 'wait_manager' && <p className="mt-1 text-sm text-slate-600">Người duyệt: <b>{state.managerName}</b></p>}
       {status === 'rejected' && state?.rejectReason && (
         <p role="alert" className="mt-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-800">Lý do từ chối: {state.rejectReason}</p>
       )}
@@ -123,6 +139,14 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
         </ul>
       )}
       {error && <p role="alert" className="mt-3 text-sm font-semibold text-rose-700">{error}</p>}
+      {canSubmit && approvers.length > 0 && (
+        <label className="mt-4 block text-sm font-semibold text-slate-700">Gửi duyệt cho (cấp trên ký)
+          <select value={approver} onChange={e => setApprover(e.target.value)} disabled={busy}
+            className="mt-1 block w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            {approvers.map(a => <option key={a.email} value={a.email}>{a.name}</option>)}
+          </select>
+        </label>
+      )}
       <div className="mt-4 flex flex-wrap gap-2">
         {canSubmit && <button type="button" disabled={busy} onClick={() => void submit()} className={`${btn} bg-blue-600 text-white hover:bg-blue-700`}>
           {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}Ký và gửi duyệt</button>}
