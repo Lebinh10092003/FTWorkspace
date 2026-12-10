@@ -41,6 +41,12 @@ def funding_proposal_detail(request, draft_id):
     return Response(fs.public_state(record, request))
 
 
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_approvers(request):
+    return Response(fs.approver_options(fs.email_of(request.user)))
+
+
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
 def funding_proposal_submit(request, draft_id):
@@ -62,6 +68,9 @@ def funding_proposal_submit(request, draft_id):
     except ValueError as exc:
         return _err(str(exc))
     payload.pop("signatures", None)
+    approver = str(payload.pop("approverEmail", "") or "").strip().lower()
+    if approver and approver not in {a["email"] for a in fs.approver_options(email)["approvers"]}:
+        return _err("Người duyệt không hợp lệ. Hãy chọn lại trong danh sách.")
     record, error = _numbered_funding_proposal(request, payload)
     if error:
         return error
@@ -72,13 +81,14 @@ def funding_proposal_submit(request, draft_id):
         record.signatures = [fs.make_signature(record, fs.STEP_OWNER, email, image)]
         record.reject_reason = ""
         record.locked = True
+        record.approver_email = approver
         manager = fs.manager_email(record)
         if manager:
             record.status = Record.STATUS_WAIT_MANAGER
         else:  # Head of a unit: signs both boxes and goes straight to accounting.
             record.signatures.append(fs.make_signature(record, fs.STEP_MANAGER, email, image))
             record.status = Record.STATUS_WAIT_ACCOUNTANT
-        record.save(update_fields=["signatures", "reject_reason", "locked", "status", "updated_at"])
+        record.save(update_fields=["signatures", "reject_reason", "locked", "status", "approver_email", "updated_at"])
     logger.info("Funding proposal %s submitted by %s -> %s", record.draft_id, email, record.status)
     name = fs.display_name(email)
     if record.status == Record.STATUS_WAIT_MANAGER:

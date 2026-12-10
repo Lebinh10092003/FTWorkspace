@@ -79,7 +79,27 @@ def owner_profile(record):
     return UserProfile.objects.filter(email__iexact=record.owner_email).select_related("manager").first()
 
 
+def approver_emails():
+    return [str(e).strip().lower() for e in getattr(settings, "FUNDING_APPROVER_EMAILS", []) if str(e).strip()]
+
+
+def own_manager_email(owner_email):
+    profile = UserProfile.objects.filter(email__iexact=owner_email).select_related("manager").first()
+    manager = profile.manager if profile else None
+    return str(manager.email).strip().lower() if manager else ""
+
+
+def approver_options(owner_email):
+    """Who the owner may pick: configured leaders plus their own manager, never themselves."""
+    owner = str(owner_email or "").strip().lower()
+    default = own_manager_email(owner)
+    emails = [e for e in dict.fromkeys([default, *approver_emails()]) if e and e != owner]
+    return {"defaultEmail": default, "approvers": [{"email": e, "name": display_name(e)} for e in emails]}
+
+
 def manager_email(record):
+    if record.approver_email:
+        return record.approver_email.strip().lower()
     profile = owner_profile(record)
     manager = profile.manager if profile else None
     return str(manager.email).strip().lower() if manager else ""
@@ -183,7 +203,7 @@ def public_state(record, request):
         "status": record.status, "locked": record.locked, "rejectReason": record.reject_reason,
         "signatures": public_signatures(record, email),
         "ownerEmail": record.owner_email, "ownerName": display_name(record.owner_email),
-        "managerEmail": manager_email(record),
+        "managerEmail": manager_email(record), "managerName": display_name(manager_email(record)) if manager_email(record) else "",
         "driveUrl": record.drive_url, "savedToDriveAt": record.saved_to_drive_at,
         "payload": record.payload, "fileTitle": record.file_title,
         "isOwner": owner,

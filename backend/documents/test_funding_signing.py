@@ -364,3 +364,25 @@ class SaveProposalPdfTests(TestCase):
         last = svc.files().create.call_args_list[-1].kwargs
         self.assertEqual(last['body']['name'], 'a.pdf')
         self.assertEqual(last['media_body'].mimetype(), 'application/pdf')
+
+
+class FundingApproverTests(FundingSigningTests):
+    # inherits the fixtures only; parent tests are skipped below
+    @override_settings(FUNDING_APPROVER_EMAILS=['boss2@example.test', 'boss@example.test'])
+    def test_owner_picks_approver(self):
+        boss2, boss2_c = self.make_user('boss2@example.test', 'Sếp Hai')
+        opts = self.staff_c.get(f'{BASE}/approvers').json()
+        self.assertEqual(opts['defaultEmail'], 'head@example.test')
+        self.assertEqual([a['email'] for a in opts['approvers']],
+                         ['head@example.test', 'boss2@example.test', 'boss@example.test'])
+        payload = {**self.payload, 'approverEmail': 'boss2@example.test'}
+        self.assertEqual(self.submit(payload=payload).status_code, 200)
+        self.assertEqual(self.record().status, 'wait_manager')
+        self.assertEqual(self.head_c.post(self.url('sign')).status_code, 403)
+        self.assertEqual(boss2_c.post(self.url('sign')).status_code, 200)
+        self.assertEqual(self.record().status, 'wait_accountant')
+
+    def test_approver_must_be_on_list(self):
+        payload = {**self.payload, 'approverEmail': 'other@example.test'}
+        self.assertEqual(self.submit(payload=payload).status_code, 400)
+        self.assertFalse(FundingProposalRecord.objects.filter(draft_id=self.draft).exists())

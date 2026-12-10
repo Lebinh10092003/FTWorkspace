@@ -38,6 +38,8 @@ class FundingProposalRecord(models.Model):
     reject_reason = models.TextField(blank=True, default="")
     # [{email, name, at, changes}] — corrections made after signing started.
     edit_log = models.JSONField(default=list, blank=True)
+    # Leader the owner picked to sign the manager box; empty = the owner's own manager.
+    approver_email = models.EmailField(blank=True, default="")
     saved_to_drive_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
