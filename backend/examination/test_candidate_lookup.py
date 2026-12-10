@@ -222,6 +222,25 @@ class CandidateLookupTests(TestCase):
         self.today.start()
         self.assertEqual(later['practice'], [])
 
+    def test_info_round_shows_the_shift_and_the_room_meet_link_like_the_exam_mail(self):
+        from .models import ExamRoom
+        self.session.rounds = [{'id': 'r1', 'name': 'Vòng loại Quốc gia', 'slots': [
+            {'id': 'd1', 'date': '2026-10-11'}, {'id': 'd2', 'date': '2026-12-13', 'label': 'Ca 1', 'time': '09:00-10:00'},
+            {'id': 'd2-ca-2', 'date': '2026-12-13', 'label': 'Ca 2', 'time': '10:30-11:30'}]}]
+        self.session.save()
+        room = ExamRoom.objects.create(session=self.session, round_id='r1', occurrence_id='d2-ca-2', round_name='Vòng loại Quốc gia',
+                                       common_name='Phòng thi', room_number='Phòng thi 04', label='Phòng thi 04',
+                                       mode=ExamRoom.MODE_ONLINE, link='https://meet.google.com/abc-defg-hij')
+        RoundResult.objects.filter(pk=self.recent.pk).update(occurrence_id='d2-ca-2', exam_room=room, room_name='Phòng thi 04',
+                                                             time_slot='10:30-11:30', exam_date='2026-12-13', link='https://app.quilgo.com/link/XyZ123abc')
+        item = self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', mode='info').data['candidates'][0]['participations'][0]
+        batch = next(r for r in item['rounds'] if r['date'] == '13/12/2026')
+        self.assertEqual((batch['shift'], batch['time'], batch['room'], batch['meet']),
+                         ('Ca 2', '10:30-11:30', 'Phòng thi 04', 'https://meet.google.com/abc-defg-hij'))
+        # Đợt đã thi: không còn link Meet.
+        past = next(r for r in item['rounds'] if r['date'] == '11/10/2026')
+        self.assertNotIn('meet', past)
+
     def test_employees_cannot_load_practice_links(self):
         self.client.force_authenticate(UserProfile.objects.create(email='nv3@example.test', name='NV', role='EMPLOYEE', access_modules=['examination']))
         response = self.client.post('/api/examination/lookup/practice-links', {'sessionId': 'fimo-l', 'rows': []}, format='json')

@@ -110,7 +110,27 @@ def batch_label(result, config):
 
 
 # Link, tài khoản, mật khẩu chỉ dùng cho đợt sắp thi; đợt đã thi không còn hiện.
-EXAM_ACCESS_FIELDS = ('link', 'account', 'password')
+EXAM_ACCESS_FIELDS = ('link', 'account', 'password', 'meet')
+MEET_LINK = re.compile(r'(?:https?://)?meet\.google\.com/[a-z0-9-]+', re.I)
+
+
+def meet_link(result):
+    """Link Google Meet giám sát của phòng thi (link phòng, hoặc link trong "Địa điểm/Phòng thi")."""
+    room = result.exam_room if result.exam_room_id else None
+    for text in ((room.link if room else ''), result.location):
+        match = MEET_LINK.search(str(text or ''))
+        if match:
+            link = match.group(0)
+            return link if link.lower().startswith('http') else f'https://{link}'
+    return ''
+
+
+def shift_label(result, config):
+    """'Ca 1' khi đợt chia nhiều ca trong ngày (FIMO, FIEO đợt 2)."""
+    for slot in (config or {}).get('slots') or []:
+        if isinstance(slot, dict) and str(slot.get('id') or '') == str(result.occurrence_id or ''):
+            return str(slot.get('label') or '').strip()
+    return ''
 
 
 def _round_payload(result, session, mode, today, *, private=True, settings=None):
@@ -135,6 +155,11 @@ def _round_payload(result, session, mode, today, *, private=True, settings=None)
         # Trường không bao giờ thấy mật khẩu làm bài của học sinh.
         row.update({field: values[field] for field in fields if field in values and (private or field != 'password')
                     and not (past and field in EXAM_ACCESS_FIELDS)})
+        # Theo mẫu mail hướng dẫn dự thi: ca thi đi cùng giờ thi, phòng đi cùng link Meet giám sát.
+        if 'time' in fields and shift_label(result, config):
+            row['shift'] = shift_label(result, config)
+        if 'room' in fields and not past and meet_link(result):
+            row['meet'] = meet_link(result)
         if 'sbd' not in fields:
             row.pop('sbd', None)
         return row

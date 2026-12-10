@@ -13,7 +13,7 @@ type Mode = 'info' | 'score';
 /** status: info → upcoming | past; score → upcoming | pending | released (theo từng đợt). */
 type LookupRound = {
   round: string; batch?: string; status?: 'upcoming' | 'past' | 'pending' | 'released'; sbd?: string; date?: string; time?: string; mode?: string; room?: string; location?: string; eligibility?: string;
-  link?: string; account?: string; password?: string;
+  link?: string; account?: string; password?: string; meet?: string; shift?: string;
   released?: boolean; releaseDate?: string; attendance?: string; score?: string; scoreRate?: string; rank?: string; result?: string;
 };
 type PageDocument = { title: string; url: string };
@@ -85,13 +85,28 @@ function RoundCard({ item, mode }: { item: LookupRound; mode: Mode }) {
       {item.rank && <p className="mt-2 text-sm" style={{ color: NAVY }}>Xếp hạng: <b>{item.rank}</b></p>}
     </div>;
   }
+  // Tra cứu thông tin theo mẫu mail hướng dẫn dự thi: ca thi, phòng, rồi hai nút Meet giám sát / bài thi.
+  const room = (item.room || item.location || '').split(/:\s*https?:\/\//)[0];
   return <div>
     <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-bold" style={{ color: BLUE }}>{roundTitle(item)}<StatusBadge item={item} /></p>
     <InfoRows rows={[
-      ['Số báo danh', item.sbd], ['Ngày thi', item.date], ['Giờ/Ca thi', item.time], ['Hình thức', item.mode],
-      ['Phòng thi', item.room || item.location], ['Tài khoản', item.account], ['Mật khẩu', item.password], ['Điều kiện tham gia', item.eligibility],
+      ['Số báo danh', item.sbd], ['Ngày thi', item.date], [item.shift ? 'Ca thi' : 'Giờ thi', [item.shift, item.time].filter(Boolean).join(' · ')],
+      ['Hình thức', item.mode], ['Phòng thi', room], ['Tài khoản', item.account], ['Mật khẩu', item.password], ['Điều kiện tham gia', item.eligibility],
     ]} />
-    {item.link && <a href={item.link} target="_blank" rel="noreferrer" className="mt-2 inline-flex min-h-11 items-center rounded-lg bg-[#0863bc] px-4 text-sm font-bold text-white hover:bg-[#0755a3]">Mở link làm bài</a>}
+    {item.status === 'upcoming' && (item.link || item.meet || room) && <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <div className="flex flex-col rounded-lg border border-[#d7e3f5] bg-white p-3">
+        {item.meet
+          ? <a href={item.meet} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[#1f8a4c] px-4 text-center text-sm font-bold text-white hover:bg-[#19713e]">Vào phòng Google Meet giám sát</a>
+          : <span className="inline-flex min-h-11 items-center justify-center rounded-lg border border-dashed border-[#cfe0f7] px-4 text-center text-sm font-semibold" style={{ color: MUTED }}>Link phòng Google Meet sẽ cập nhật trước ngày thi</span>}
+        <p className="mt-2 text-xs leading-5" style={{ color: MUTED }}><b style={{ color: NAVY }}>Thiết bị 2 (điện thoại/iPad):</b> vào phòng trước giờ thi 15 phút và giữ kết nối suốt ca thi.</p>
+      </div>
+      <div className="flex flex-col rounded-lg border border-[#d7e3f5] bg-white p-3">
+        {item.link
+          ? <a href={item.link} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center justify-center rounded-lg bg-[#0863bc] px-4 text-center text-sm font-bold text-white hover:bg-[#0755a3]">Mở bài kiểm tra</a>
+          : <span className="inline-flex min-h-11 items-center justify-center rounded-lg border border-dashed border-[#cfe0f7] px-4 text-center text-sm font-semibold" style={{ color: MUTED }}>Link bài thi sẽ cập nhật trước ngày thi</span>}
+        <p className="mt-2 text-xs leading-5" style={{ color: MUTED }}><b style={{ color: NAVY }}>Thiết bị 1 (máy tính):</b> mở bài trong đúng ca thi, nhập đúng email đã đăng ký; không dùng điện thoại hoặc iPad để làm bài.</p>
+      </div>
+    </div>}
   </div>;
 }
 
