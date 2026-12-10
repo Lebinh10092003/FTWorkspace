@@ -78,7 +78,7 @@ export default function FundingProposalList({ authHeader, currentDraftId, refres
               <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-bold ${STATUS_TONE[row.status] || ''}`}>{STATUS_LABEL[row.status] || row.status}</span>
               {row.actionable && <span className="shrink-0 rounded-full bg-rose-600 px-2 py-0.5 text-xs font-bold text-white">Cần xử lý</span>}
             </button>
-            {row.mine && (row.status === 'draft' || row.status === 'rejected') && !row.documentNumber && (
+            {row.mine && (row.status === 'draft' || row.status === 'rejected') && (
               <button type="button" aria-label="Xóa nháp" onClick={() => void remove(row)} className="min-h-[44px] rounded-lg p-2 text-slate-500 hover:bg-rose-50 hover:text-rose-700"><Trash2 className="h-4 w-4" /></button>
             )}
           </li>

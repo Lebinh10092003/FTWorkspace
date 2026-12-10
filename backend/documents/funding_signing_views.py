@@ -350,8 +350,8 @@ def funding_proposal_delete(request, draft_id):
             return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
         if record.owner_email.lower() != email:
             return _err("Chỉ người lập được xóa nháp.", http.HTTP_403_FORBIDDEN)
-        if record.status not in (Record.STATUS_DRAFT, Record.STATUS_REJECTED) or record.sequence_number:
-            return _err("Chỉ xóa được nháp chưa cấp số phiếu.", http.HTTP_409_CONFLICT)
+        if record.status not in (Record.STATUS_DRAFT, Record.STATUS_REJECTED):
+            return _err("Chỉ xóa được nháp hoặc phiếu bị từ chối. Phiếu đang chờ ký thì thu hồi chữ ký trước.", http.HTTP_409_CONFLICT)
         record.delete()
     return Response({"ok": True})
 

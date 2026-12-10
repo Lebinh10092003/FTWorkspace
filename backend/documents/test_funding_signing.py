@@ -339,6 +339,14 @@ class FundingSigningTests(TestCase):
         self.assertEqual(self.staff_c.delete(f'{BASE}/{d2}/delete').status_code, 200)
         self.assertEqual(len(self.staff_c.get(f'{BASE}/list').data['results']), 1)
 
+    def test_numbered_draft_can_be_deleted_but_submitted_cannot(self):
+        d2 = str(uuid.uuid4())
+        self.staff_c.put(f'{BASE}/{d2}/draft', self.payload, format='json')
+        FundingProposalRecord.objects.filter(draft_id=d2).update(sequence_number=77)
+        self.assertEqual(self.staff_c.delete(f'{BASE}/{d2}/delete').status_code, 200)
+        self.submit()
+        self.assertEqual(self.staff_c.delete(self.url('delete')).status_code, 409)
+
     def test_draft_save_refused_after_submit_and_old_proposal_kept(self):
         self.submit()
         self.assertEqual(self.staff_c.put(self.url('draft'), self.payload, format='json').status_code, 409)
