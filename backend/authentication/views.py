@@ -17,6 +17,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.cache import cache
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from rest_framework import status
@@ -741,9 +742,13 @@ def _category_payload(item):
 
 def _employee_filters(request):
     rows = UserProfile.objects.select_related("department", "job_title", "manager").prefetch_related("departments").all().order_by("name", "email")
+    bot_accounts = Q(role="BOT") | Q(email__istartswith="bot.")
+    if request.query_params.get("account_type") == "bot":
+        rows = rows.filter(bot_accounts)
+    else:
+        rows = rows.exclude(bot_accounts)
     search = str(request.query_params.get("search") or "").strip()
     if search:
-        from django.db.models import Q
         rows = rows.filter(Q(name__icontains=search) | Q(email__icontains=search) | Q(employee_code__icontains=search) | Q(phone__icontains=search))
     department = str(request.query_params.get("department") or "").strip()
     job_title = str(request.query_params.get("job_title") or "").strip()

@@ -430,6 +430,24 @@ class EmployeeDirectoryTests(TestCase):
         self.assertEqual(listing.json()["total"], 1)
         self.assertEqual(listing.json()["results"][0]["employmentStatus"], "PENDING")
 
+    def test_directory_separates_bots_before_pagination_and_search(self):
+        UserProfile.objects.create(email="service@example.com", name="A DirectoryFixture", role="BOT")
+        UserProfile.objects.create(email="Bot.legacy@example.com", name="B DirectoryFixture", role="EMPLOYEE")
+        UserProfile.objects.create(email="staff.bot@example.com", name="C DirectoryFixture", role="EMPLOYEE")
+
+        employees = self.request("get", "/api/auth/users?page_size=1&search=DirectoryFixture").json()
+        self.assertEqual(employees["total"], 1)
+        self.assertEqual(employees["results"][0]["email"], "staff.bot@example.com")
+
+        bots = self.request("get", "/api/auth/users?account_type=bot&page_size=1&page=2&search=DirectoryFixture").json()
+        self.assertEqual(bots["total"], 2)
+        self.assertEqual(bots["results"][0]["email"], "Bot.legacy@example.com")
+
+        found = self.request("get", "/api/auth/users?account_type=bot&search=DirectoryFixture").json()
+        self.assertEqual([row["email"] for row in found["results"]], [
+            "service@example.com", "Bot.legacy@example.com",
+        ])
+
     def test_employee_create_with_start_date_returns_success_and_default_tools(self):
         response = self.request("post", "/api/auth/users", {
             "name": "Nhân viên có ngày bắt đầu",

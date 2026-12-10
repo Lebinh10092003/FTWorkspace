@@ -56,6 +56,50 @@ function roundedRect(context: CanvasRenderingContext2D, x: number, y: number, wi
   context.beginPath(); context.moveTo(x + r, y); context.arcTo(x + width, y, x + width, y + height, r); context.arcTo(x + width, y + height, x, y + height, r); context.arcTo(x, y + height, x, y, r); context.arcTo(x, y, x + width, y, r); context.closePath();
 }
 
+function getLogoLayout(image: HTMLImageElement, qrSize: number) {
+  const scale = (qrSize * 0.16) / Math.max(image.naturalWidth, image.naturalHeight);
+  const width = image.naturalWidth * scale;
+  const height = image.naturalHeight * scale;
+  const x = (qrSize - width) / 2;
+  const y = (qrSize - height) / 2;
+  const padding = qrSize * 0.0125;
+
+  return {
+    image: { x, y, width, height },
+    backdrop: {
+      x: x - padding,
+      y: y - padding,
+      width: width + 2 * padding,
+      height: height + 2 * padding,
+    },
+    radius: padding,
+  };
+}
+
+function addLogoToSvg(svgString: string, logo: HTMLImageElement) {
+  const svgDocument = new DOMParser().parseFromString(svgString, 'image/svg+xml');
+  const svg = svgDocument.querySelector('svg');
+  if (!svg) throw new Error('Invalid QR SVG');
+
+  const layout = getLogoLayout(logo, svg.viewBox.baseVal.width);
+  const backdrop = svgDocument.createElementNS(svg.namespaceURI, 'rect');
+  const image = svgDocument.createElementNS(svg.namespaceURI, 'image');
+
+  for (const [name, value] of Object.entries(layout.backdrop)) {
+    backdrop.setAttribute(name, String(value));
+  }
+  backdrop.setAttribute('fill', '#FFFFFF');
+  backdrop.setAttribute('rx', String(layout.radius));
+  backdrop.setAttribute('shape-rendering', 'geometricPrecision');
+
+  for (const [name, value] of Object.entries(layout.image)) {
+    image.setAttribute(name, String(value));
+  }
+  image.setAttribute('href', logo.src);
+  svg.append(backdrop, image);
+  return new XMLSerializer().serializeToString(svgDocument);
+}
+
 function triggerDownload(dataUrl: string, filename: string) {
   const anchor = document.createElement('a'); anchor.href = dataUrl; anchor.download = filename; anchor.click();
 }
@@ -63,12 +107,12 @@ function triggerDownload(dataUrl: string, filename: string) {
 export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Workspace', navItems = [], onNavSelect }: QRCodeGeneratorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const logoUploadId = useRef(0);
   const [rawUrl, setRawUrl] = useState('');
   const [title, setTitle] = useState('');
   const [purpose, setPurpose] = useState('Khảo sát tập huấn');
   const [foreground, setForeground] = useState('#102A43');
-  const [logoUrl, setLogoUrl] = useState<string | null>(null);
-  const [logoName, setLogoName] = useState('');
+  const [logo, setLogo] = useState<{ image: HTMLImageElement; name: string } | null>(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [renderError, setRenderError] = useState('');
   const [notice, setNotice] = useState('');
@@ -96,6 +140,7 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
     ? assessment.warnings.filter(warning => !warning.includes('forms.gle'))
     : assessment.warnings;
   const canGenerate = Boolean(effectiveUrl && !assessment.error);
+  const canExport = canGenerate && Boolean(previewUrl);
 
   useEffect(() => {
     if (!isGoogleShortLink || !assessment.normalizedUrl || assessment.error) {
@@ -145,41 +190,25 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
     if (!canGenerate) { const context = canvas.getContext('2d'); if (context) context.clearRect(0, 0, canvas.width, canvas.height); setPreviewUrl(''); setRenderError(''); return; }
     setPreviewUrl('');
     QRCode.toCanvas(canvas, effectiveUrl, { width: 960, margin: 4, errorCorrectionLevel: 'H', color: { dark: foreground, light: '#FFFFFF' } })
-      .then(async () => {
+      .then(() => {
         if (cancelled) return;
-        if (logoUrl) {
-          try {
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-            await new Promise<void>((resolve, reject) => {
-              img.onload = () => resolve();
-              img.onerror = () => reject();
-              img.src = logoUrl;
-            });
-            if (cancelled) return;
-            const context = canvas.getContext('2d');
-            if (context) {
-              const logoSize = Math.floor(canvas.width * 0.22);
-              const logoX = (canvas.width - logoSize) / 2;
-              const logoY = (canvas.height - logoSize) / 2;
-              const pad = Math.floor(logoSize * 0.12);
-              context.fillStyle = '#FFFFFF';
-              roundedRect(context, logoX - pad, logoY - pad, logoSize + pad * 2, logoSize + pad * 2, Math.floor(logoSize * 0.2));
-              context.fill();
-              context.drawImage(img, logoX, logoY, logoSize, logoSize);
-            }
-          } catch {
-            // bỏ qua lỗi ảnh logo để vẫn giữ QR code
+        if (logo) {
+          const context = canvas.getContext('2d');
+          if (context) {
+            const { image, backdrop, radius } = getLogoLayout(logo.image, canvas.width);
+            context.fillStyle = '#FFFFFF';
+            roundedRect(context, backdrop.x, backdrop.y, backdrop.width, backdrop.height, radius);
+            context.fill();
+            context.imageSmoothingQuality = 'high';
+            context.drawImage(logo.image, image.x, image.y, image.width, image.height);
           }
         }
-        if (!cancelled) {
-          setPreviewUrl(canvas.toDataURL('image/png'));
-          setRenderError('');
-        }
+        setPreviewUrl(canvas.toDataURL('image/png'));
+        setRenderError('');
       })
       .catch(() => { if (!cancelled) { setPreviewUrl(''); setRenderError('Không thể tạo mã QR từ đường dẫn này.'); } });
     return () => { cancelled = true; };
-  }, [canGenerate, effectiveUrl, foreground, logoUrl]);
+  }, [canGenerate, effectiveUrl, foreground, logo]);
 
   useEffect(() => { if (!notice) return; const timeout = window.setTimeout(() => setNotice(''), 2600); return () => window.clearTimeout(timeout); }, [notice]);
 
@@ -188,22 +217,39 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
       setNotice('Vui lòng chọn file hình ảnh (PNG, JPG, SVG...).');
       return;
     }
+    const uploadId = ++logoUploadId.current;
     const reader = new FileReader();
-    reader.onload = (e) => {
-      setLogoUrl(e.target?.result as string);
-      setLogoName(file.name);
-      setNotice(`Đã thêm logo: ${file.name}`);
+    const showLogoError = () => {
+      if (uploadId === logoUploadId.current) setNotice('Không thể đọc ảnh logo. Vui lòng chọn ảnh khác.');
+    };
+    reader.onerror = showLogoError;
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      const image = new Image();
+      image.src = reader.result;
+      try {
+        await image.decode();
+        if (!image.naturalWidth || !image.naturalHeight) {
+          showLogoError();
+          return;
+        }
+        if (uploadId !== logoUploadId.current) return;
+        setLogo({ image, name: file.name });
+        setNotice(`Đã thêm logo: ${file.name}`);
+      } catch {
+        showLogoError();
+      }
     };
     reader.readAsDataURL(file);
   };
 
   const downloadQR = () => {
-    const canvas = canvasRef.current; if (!canvas || !canGenerate) return;
+    const canvas = canvasRef.current; if (!canvas || !canExport) return;
     triggerDownload(canvas.toDataURL('image/png'), `${safeFilename(title || effectiveHostname)}-qr.png`); setNotice('Đã tải mã QR PNG chất lượng cao.');
   };
 
   const downloadSVG = async () => {
-    if (!canGenerate) return;
+    if (!canExport) return;
     try {
       const svgString = await QRCode.toString(effectiveUrl, {
         type: 'svg',
@@ -211,7 +257,7 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
         errorCorrectionLevel: 'H',
         color: { dark: foreground, light: '#FFFFFF' },
       });
-      const blob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+      const blob = new Blob([logo ? addLogoToSvg(svgString, logo.image) : svgString], { type: 'image/svg+xml;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       triggerDownload(url, `${safeFilename(title || effectiveHostname)}-qr.svg`);
       setTimeout(() => URL.revokeObjectURL(url), 1000);
@@ -222,7 +268,7 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
   };
 
   const copyQR = async () => {
-    const canvas = canvasRef.current; if (!canvas || !canGenerate) return;
+    const canvas = canvasRef.current; if (!canvas || !canExport) return;
     if (!navigator.clipboard || typeof ClipboardItem === 'undefined') { downloadQR(); setNotice('Thiết bị không hỗ trợ sao chép ảnh; mã QR đã được tải xuống.'); return; }
     try {
       const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('Canvas export failed')), 'image/png'));
@@ -232,7 +278,7 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
 
   const downloadPoster = () => {
     const source = canvasRef.current;
-    if (!source || !canGenerate) return;
+    if (!source || !canExport) return;
     const poster = document.createElement('canvas');
     poster.width = 1600;
     poster.height = 2000;
@@ -378,10 +424,14 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
               <div className="border border-[#102A43]/10 bg-[#fbfaf7] p-4">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-bold">Logo chèn giữa mã QR (tùy chọn)</span>
-                  {logoUrl && (
+                  {logo && (
                     <button
                       type="button"
-                      onClick={() => { setLogoUrl(null); setLogoName(''); }}
+                      onClick={() => {
+                        logoUploadId.current++;
+                        setLogo(null);
+                        if (fileInputRef.current) fileInputRef.current.value = '';
+                      }}
                       className="inline-flex min-h-[44px] items-center gap-1 text-xs font-semibold text-rose-600 hover:text-rose-700"
                     >
                       <X className="h-4 w-4" />Gỡ logo
@@ -407,10 +457,10 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
                   }}
                   className="mt-3 flex flex-col items-center justify-center border-2 border-dashed border-[#102A43]/20 bg-white p-5 text-center transition hover:border-[#de6b35]"
                 >
-                  {logoUrl ? (
+                  {logo ? (
                     <div className="flex flex-col items-center gap-2">
-                      <img src={logoUrl} alt="Logo" className="h-12 w-12 object-contain" />
-                      <span className="text-xs font-medium text-slate-700">{logoName || 'Logo đã chọn'}</span>
+                      <img src={logo.image.src} alt="Logo" className="h-12 w-12 object-contain" />
+                      <span className="text-xs font-medium text-slate-700">{logo.name}</span>
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
@@ -491,7 +541,7 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
                 <button
                   type="button"
                   onClick={downloadQR}
-                  disabled={!canGenerate}
+                  disabled={!canExport}
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 bg-[#f4a261] px-4 py-3 text-xs sm:text-sm font-extrabold text-[#102A43] transition hover:bg-[#ffb37a] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Download className="h-4 w-4" />Tải PNG
@@ -499,15 +549,15 @@ export default function QRCodeGenerator({ onBackToWorkspace, backLabel = 'Worksp
                 <button
                   type="button"
                   onClick={downloadSVG}
-                  disabled={!canGenerate}
+                  disabled={!canExport}
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 border border-[#f4a261] bg-transparent px-4 py-3 text-xs sm:text-sm font-extrabold text-[#f4a261] transition hover:bg-[#f4a261]/10 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <FileCode className="h-4 w-4" />Tải SVG
                 </button>
               </div>
               <div className="mt-2 grid grid-cols-2 gap-2">
-                <button type="button" onClick={copyQR} disabled={!canGenerate} className="inline-flex min-h-[44px] items-center justify-center gap-2 border border-white/15 px-3 py-2.5 text-xs font-bold transition hover:bg-white/10 disabled:opacity-35"><Clipboard className="h-4 w-4" />Sao chép ảnh</button>
-                <button type="button" onClick={downloadPoster} disabled={!canGenerate} className="inline-flex min-h-[44px] items-center justify-center gap-2 border border-white/15 px-3 py-2.5 text-xs font-bold transition hover:bg-white/10 disabled:opacity-35"><FileImage className="h-4 w-4" />Tải poster</button>
+                <button type="button" onClick={copyQR} disabled={!canExport} className="inline-flex min-h-[44px] items-center justify-center gap-2 border border-white/15 px-3 py-2.5 text-xs font-bold transition hover:bg-white/10 disabled:opacity-35"><Clipboard className="h-4 w-4" />Sao chép ảnh</button>
+                <button type="button" onClick={downloadPoster} disabled={!canExport} className="inline-flex min-h-[44px] items-center justify-center gap-2 border border-white/15 px-3 py-2.5 text-xs font-bold transition hover:bg-white/10 disabled:opacity-35"><FileImage className="h-4 w-4" />Tải poster</button>
               </div>
               <div className="mt-5 flex items-start gap-3 text-xs leading-5 text-white/58"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" /><p>URL thường được mã hóa ngay trên thiết bị. Riêng forms.gle được gửi tới máy chủ Fermat để xác minh và giải nén trước khi tạo QR.</p></div>
             </div>

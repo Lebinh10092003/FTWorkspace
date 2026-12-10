@@ -611,17 +611,11 @@ export default function OfficeWorkspace({
     return () => clearTimeout(timeout);
   }, [loading]);
 
-  const onlineCount = useMemo(() => {
-    return roster.filter(u => u.online).length;
-  }, [roster]);
-
-  const workingCount = useMemo(() => {
-    return roster.filter(u => u.online && u.status !== 'idle').length;
-  }, [roster]);
-
-  const idleCount = useMemo(() => {
-    return roster.filter(u => u.online && u.status === 'idle').length;
-  }, [roster]);
+  const staff = useMemo(() => roster.filter(person => !person.is_bot), [roster]);
+  const bots = useMemo(() => roster.filter(person => person.is_bot), [roster]);
+  const onlineCount = staff.filter(person => person.online).length;
+  const idleCount = staff.filter(person => person.online && person.status === 'idle').length;
+  const workingCount = onlineCount - idleCount;
 
   // Trường hợp không hỗ trợ WebGL
   if (!webglSupported || webglError) {
@@ -1039,12 +1033,12 @@ export default function OfficeWorkspace({
 
       {/* Danh sách mọi người trong văn phòng (hỗ trợ Đang làm / Rảnh / Về nhà) */}
       {showList && (
-        <div className="pointer-events-auto absolute right-3 sm:right-24 top-14 z-30 w-80 max-h-[70vh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900/95 p-3.5 shadow-2xl backdrop-blur-xl">
+        <div className="pointer-events-auto absolute right-3 sm:right-24 top-14 z-30 w-80 max-w-[calc(100vw-1.5rem)] max-h-[70vh] overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900/95 p-3.5 shadow-2xl backdrop-blur-xl">
           <div className="mb-2.5 flex items-center justify-between text-xs font-bold text-slate-200">
             <div>
               <span>Nhân sự văn phòng</span>
               <span className="ml-1.5 text-[11px] font-normal text-slate-400">
-                ({onlineCount}/{roster.length} online)
+                ({onlineCount}/{staff.length} online)
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -1074,7 +1068,7 @@ export default function OfficeWorkspace({
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" /> Đang làm ({workingCount})</span>
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-400" /> Rảnh ({idleCount})</span>
           </div>
-          {[...roster]
+          {[...staff]
             .sort((a, b) => Number(b.work_status !== 'home' && b.status !== 'home') - Number(a.work_status !== 'home' && a.status !== 'home') || String(a.name || '').localeCompare(String(b.name || ''), 'vi'))
             .map((u: any) => {
               const isHome = u.work_status === 'home' || u.status === 'home';
@@ -1093,7 +1087,6 @@ export default function OfficeWorkspace({
                     <div className={`truncate font-semibold ${isHome ? 'text-slate-400' : 'text-slate-100'}`}>
                       {u.name}
                       {u.is_me ? ' (bạn)' : ''}
-                      {u.is_bot ? ' 🤖' : ''}
                     </div>
                     <div className="truncate text-[11px] text-slate-500">
                       {[ROOM_LABELS[u.room] || ROOM_LABELS[u.seat?.room] || u.department, u.role].filter(Boolean).join(' · ')}
@@ -1111,6 +1104,24 @@ export default function OfficeWorkspace({
                 </div>
               );
             })}
+          {bots.length > 0 && (
+            <details className="mt-2 rounded-lg border border-slate-700 bg-slate-800/60 px-2.5">
+              <summary className="cursor-pointer rounded-lg py-3 text-xs font-semibold text-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-300">
+                <span className="inline-flex items-center gap-2 align-middle">
+                  <Bot aria-hidden="true" className="h-4 w-4 text-violet-300" />
+                  Bot AI ({bots.length})
+                </span>
+              </summary>
+              <ul className="divide-y divide-slate-700 border-t border-slate-700">
+                {bots.map(bot => (
+                  <li key={bot.id ?? bot.name} className="break-words py-2 text-xs">
+                    <p className="font-semibold text-slate-100">{bot.name}</p>
+                    <p className="mt-0.5 text-slate-400">{ROOM_LABELS[bot.room] || ROOM_LABELS[bot.seat?.room] || bot.department}</p>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       )}
 
