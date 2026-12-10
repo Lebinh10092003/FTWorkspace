@@ -1,4 +1,4 @@
-"""Store a generated Word file directly in the funding proposal Drive folder."""
+"""Store a generated Word/PDF file directly in the funding proposal Drive folder."""
 import os
 import re
 import time
@@ -25,14 +25,39 @@ def _service():
     return build("drive", "v3", credentials=credentials, cache_discovery=False)
 
 
-def save_proposal(*, draft_id, filename, content, file_id=""):
+PDF_TYPE = "application/pdf"
+GDOC_TYPE = "application/vnd.google-apps.document"
+
+
+def docx_to_pdf(service, content):
+    """Convert Word bytes to PDF through a temporary Google Doc (deleted after)."""
+    temp = service.files().create(
+        body={"name": "tmp-funding-convert", "mimeType": GDOC_TYPE},
+        media_body=MediaIoBaseUpload(BytesIO(content), mimetype=DOCX_TYPE, resumable=False),
+        fields="id", supportsAllDrives=True,
+    ).execute()
+    try:
+        return service.files().export(fileId=temp["id"], mimeType=PDF_TYPE).execute()
+    finally:
+        try:
+            service.files().delete(fileId=temp["id"], supportsAllDrives=True).execute()
+        except Exception:
+            pass
+
+
+def save_proposal(*, draft_id, filename, content, file_id="", as_pdf=False):
     service = _service()
+    mimetype = DOCX_TYPE
+    if as_pdf:
+        content = docx_to_pdf(service, content)
+        mimetype = PDF_TYPE
+        filename = os.path.splitext(filename)[0] + ".pdf"
     folder_id = os.getenv("FUNDING_PROPOSAL_DRIVE_FOLDER_ID", FOLDER_ID).strip() or FOLDER_ID
-    media = MediaIoBaseUpload(BytesIO(content), mimetype=DOCX_TYPE, resumable=False)
+    media = MediaIoBaseUpload(BytesIO(content), mimetype=mimetype, resumable=False)
     fields = "id,webViewLink"
     if file_id:
         result = service.files().update(
-            fileId=file_id, body={"name": filename}, media_body=media,
+            fileId=file_id, body={"name": filename, "mimeType": mimetype}, media_body=media,
             fields=fields, supportsAllDrives=True,
         ).execute()
     else:
@@ -46,7 +71,7 @@ def save_proposal(*, draft_id, filename, content, file_id=""):
         existing = found[0]["id"] if found else ""
         if existing:
             result = service.files().update(
-                fileId=existing, body={"name": filename}, media_body=media,
+                fileId=existing, body={"name": filename, "mimeType": mimetype}, media_body=media,
                 fields=fields, supportsAllDrives=True,
             ).execute()
         else:
