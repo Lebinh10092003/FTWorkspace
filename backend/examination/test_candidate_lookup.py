@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from django.core.cache import cache, caches
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from authentication.models import SystemConfig, UserProfile
@@ -95,6 +96,76 @@ class CandidateLookupTests(TestCase):
         self.assertEqual(self.lookup(name='Nguyễn Tuấn Anh', birthDate='02/05/2014').status_code, 404)
         # Tra cứu điểm vẫn cần số báo danh.
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', birthDate='02/05/2014', mode='score').status_code, 400)
+
+    def test_info_lookup_can_use_sbd_but_score_still_requires_date_of_birth(self):
+        name = self.candidate.name
+        response = self.lookup(name=name, birthDate='', sbd='ft150003')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data['candidates'][0]['code'], self.candidate.code)
+        self.assertEqual(self.lookup(name=name, birthDate='', sbd='130099').status_code, 404)
+        self.assertEqual(self.lookup(name=name, birthDate='03/05/2014', sbd='FT150003').status_code, 404)
+        self.assertEqual(self.lookup(name=name, birthDate='', sbd='FT150003', mode='score').status_code, 400)
+
+    def test_public_request_waits_for_admin_review_and_applies_once(self):
+        public_url = '/api/public/examination/lookup/corrections'
+        internal_url = '/api/examination/lookup/corrections'
+        participant = self.lookup(name=self.candidate.name).data['candidates'][0]['participations'][0]
+        payload = {'token': participant['correctionToken'], 'field': 'school', 'value': 'THCS Kiểm thử'}
+        self.assertEqual(self.client.post(public_url, {**payload, 'token': 'invalid'}, format='json').status_code, 403)
+        self.assertEqual(self.client.post(public_url, payload, format='json').status_code, 201)
+        self.assertEqual(self.client.post(public_url, payload, format='json').status_code, 200)
+        self.candidate.refresh_from_db()
+        self.assertEqual(self.candidate.school, 'THCS Cầu Giấy')
+
+        staff = UserProfile.objects.create(email='staff-correction@example.test', name='Khảo thí',
+                                           role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(staff)
+        queue = self.client.get(internal_url).data
+        self.assertEqual(queue['pending'], 1)
+        self.assertFalse(queue['canReview'])
+        review_url = f"{internal_url}/{queue['requests'][0]['id']}"
+        self.assertEqual(self.client.post(review_url, {'action': 'approve'}, format='json').status_code, 403)
+        admin = UserProfile.objects.create(email='admin-correction@example.test', name='Quản trị', role='ADMIN')
+        self.client.force_authenticate(admin)
+        self.assertEqual(self.client.post(review_url, {'action': 'approve'}, format='json').status_code, 200)
+        self.assertEqual(self.client.post(review_url, {'action': 'approve'}, format='json').status_code, 409)
+        self.candidate.refresh_from_db()
+        self.assertEqual(self.candidate.school, 'THCS Kiểm thử')
+
+    def test_fieo_draft_preview_and_apply_match_sbd_and_day_and_close_at_noon(self):
+        from .models import ExaminationSheet, PracticeTestLink
+        self.session.code = 'FIEO'
+        self.session.save(update_fields=['code'])
+        ExaminationSheet.objects.create(id='fieo-draft-source', session_id=self.session.pk, name='FIEO',
+                                        stage='session-output', sheet_tab='FT - FIEO', created_at=timezone.now(),
+                                        updated_at=timezone.now(), url='https://docs.google.com/spreadsheets/d/fake_sheet_id/edit')
+        raw = [
+            ['Mã hồ sơ', 'Số báo danh (SBD)', 'Ngày thi', 'Link_thi_thu_1', 'Link_thi_thu_2'],
+            [self.candidate.code, self.recent.sbd, '06/12/2026', 'examplePracticeOne', 'examplePracticeTwo'],
+            [self.sibling.code, 'incorrect', '06/12/2026', 'examplePracticeAaa', 'examplePracticeBbb'],
+        ]
+        manager = UserProfile.objects.create(email='draft-manager@example.test', name='Khảo thí',
+                                             role='MANAGER', access_modules=['examination'])
+        self.client.force_authenticate(manager)
+        endpoint = '/api/examination/lookup/practice-links'
+        options = {'sessionId': self.session.pk, 'fromFieoDraft': True, 'examDate': '2026-12-06',
+                   'availableUntil': '2026-12-08', 'untilTime': '12:00'}
+        with patch('examination.lookup_admin.build_sheets_service') as service:
+            service.return_value.spreadsheets.return_value.values.return_value.get.return_value.execute.return_value = {'values': raw}
+            preview = self.client.post(endpoint, options, format='json')
+            self.assertEqual(preview.status_code, 200, preview.data)
+            self.assertEqual((preview.data['eligible'], preview.data['unmatched']), (1, 1))
+            self.assertFalse(PracticeTestLink.objects.exists())
+            applied = self.client.post(endpoint, {**options, 'preview': False}, format='json')
+            self.assertEqual(applied.data['newLinks'], 2)
+            retried = self.client.post(endpoint, {**options, 'preview': False}, format='json')
+            self.assertEqual(retried.data['newLinks'], 0)
+        self.client.force_authenticate(None)
+        for hour, minute, expected in [(11, 59, 2), (12, 0, 0)]:
+            now = datetime.datetime(2026, 12, 8, hour, minute)
+            with patch('examination.candidate_lookup.timezone.localtime', return_value=now):
+                result = self.lookup(name=self.candidate.name).data['candidates'][0]['participations'][0]
+            self.assertEqual(len(result['practice']), expected)
 
     def test_two_candidates_with_the_same_name_and_birth_date_need_the_email(self):
         twin = Candidate.objects.create(id='FT-L9', code='FT-L9', name='Nguyễn Minh Khôi', grade='6', birth_date='2014-05-02',

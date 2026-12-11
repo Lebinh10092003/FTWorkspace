@@ -5,7 +5,7 @@ from .registration_payment import registration_payment
 from . import invigilation, invigilation_guest, invigilation_mail, rooms_from_links
 from .fimo_batch_confirmation import fimo_batch_2_confirmation
 from .quilgo import quilgo_settings, quilgo_webhook
-from . import candidate_lookup, lookup_admin
+from . import candidate_lookup, lookup_admin, lookup_corrections
 from .school_import import school_import
 from .school_sheet_import import school_sheet_import
 from .contest_number_views import contest_numbers
@@ -23,6 +23,9 @@ urlpatterns = [
     path('public/examination/quilgo-submissions', quilgo_webhook),
     path('public/examination/lookup/competitions', candidate_lookup.lookup_competitions),
     path('public/examination/lookup/candidate', candidate_lookup.candidate_lookup),
+    path('public/examination/lookup/corrections', lookup_corrections.submit_correction),
+    path('examination/lookup/corrections', lookup_corrections.correction_queue),
+    path('examination/lookup/corrections/<uuid:pk>', lookup_corrections.review_correction),
     path('public/examination/lookup/school', candidate_lookup.school_lookup),
     path('examination/partners/<str:partner_id>/lookup-key', candidate_lookup.partner_lookup_key),
     path('examination/lookup/settings', lookup_admin.lookup_settings_view),

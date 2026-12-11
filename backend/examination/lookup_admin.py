@@ -1,18 +1,22 @@
 """Khảo thí → Tra cứu thí sinh: cài đặt trang /khaothi/thongtinthisinh và mã của nhà trường."""
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import date, time
 
+from django.db import transaction
 from django.db.models import Count
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
+from authentication.models import SystemConfig
 from authentication.permissions import IsAuthenticated, request_role
+from integrations.google_sheets import build_sheets_service, extract_spreadsheet_id
 
 from .candidate_lookup import _date, _partner, issue_lookup_key
 from .lookup_settings import INFO_FIELDS, SCORE_FIELDS, clean_session_settings, clean_url, lookup_settings, save_lookup_settings
-from .models import (CandidateParticipation, Competition, ExamSession, PracticeTestLink, RoundResult, SchoolLookupKey,
+from .models import (CandidateParticipation, Competition, ExaminationSheet, ExamSession, PracticeTestLink, RoundResult, SchoolLookupKey,
                      SchoolRegistration)
 from .round_scoring import round_config, score_release_date
 from .sync import clean_txt, parse_exam_date
@@ -150,6 +154,80 @@ def _practice_url(value):
     return clean_url(text) or None
 
 
+FIEO_DRAFT = 'Nháp FIEO chính thức'
+PRACTICE_CODE = re.compile(r'https://app\.quilgo\.com/link/[A-Za-z0-9_-]{6,64}(?:/[A-Za-z0-9_.~-]{1,120})?')
+
+
+def _import_fieo_draft(request, session, day, until, until_time, preview):
+    source = ExaminationSheet.objects.filter(session_id=session.pk, stage='session-output', sheet_tab='FT - FIEO').first()
+    if not source:
+        return Response({'error': 'Kỳ chưa liên kết tab FT - FIEO trong Sheet Khảo thí.'}, status=400)
+    try:
+        config = SystemConfig.objects.filter(key='main').first()
+        service = build_sheets_service(config.last_google_access_token if config else None, (config.data or {}) if config else {})
+        values = service.spreadsheets().values().get(
+            spreadsheetId=extract_spreadsheet_id(source.url), range=f"'{FIEO_DRAFT}'!B1:R",
+        ).execute(num_retries=2).get('values', [])
+    except Exception:
+        return Response({'error': 'Không đọc được tab Nháp FIEO chính thức từ Sheet Khảo thí.'}, status=502)
+    head = values[0] if values else []
+    required = ('Mã hồ sơ', 'Số báo danh (SBD)', 'Ngày thi', 'Link_thi_thu_1', 'Link_thi_thu_2')
+    if not all(head.count(label) == 1 for label in required):
+        return Response({'error': 'Các cột mã hồ sơ, SBD, ngày thi hoặc link thi thử không khớp mẫu.'}, status=400)
+    columns = [head.index(label) for label in required]
+    unpacked = [[clean_txt(raw[index]) if index < len(raw) else '' for index in columns] for raw in values[1:]]
+    rows = [row for row in unpacked if row[0] and parse_exam_date(row[2]) == day]
+    duplicates = Counter(row[0].upper() for row in rows)
+    matches = defaultdict(set)
+    for entry in RoundResult.objects.filter(participation__session=session).values(
+        'participation_id', 'participation__candidate__code', 'exam_date', 'sbd',
+    ):
+        if parse_exam_date(entry['exam_date']) == day and entry['sbd']:
+            matches[(entry['participation__candidate__code'].upper(), clean_txt(entry['sbd']).upper())].add(entry['participation_id'])
+    wanted, unmatched, incomplete = {}, 0, 0
+    for code, sbd, _date_value, *raw_links in rows:
+        urls = [_practice_url(raw) for raw in raw_links]
+        if not all(url and PRACTICE_CODE.fullmatch(url) for url in urls) or len(set(urls)) != 2:
+            incomplete += 1
+            continue
+        memberships = matches[(code.upper(), sbd.upper())]
+        if len(memberships) != 1 or duplicates[code.upper()] != 1:
+            unmatched += 1
+            continue
+        wanted[next(iter(memberships))] = urls
+    copied = Counter(url for urls in wanted.values() for url in urls)
+    shared = {key for key, urls in wanted.items() if any(copied[url] != 1 for url in urls)}
+    existing = {(link.participation_id, link.position): link for link in
+                PracticeTestLink.objects.filter(participation_id__in=wanted, position__in=(1, 2))}
+    conflicts, changes, updated, eligible = len(shared), [], [], 0
+    for member, urls in wanted.items():
+        if member in shared:
+            continue
+        previous = [existing.get((member, position)) for position in (1, 2)]
+        if any(link and link.url != url for link, url in zip(previous, urls)):
+            conflicts += 1
+            continue
+        eligible += 1
+        for position, (link, url) in enumerate(zip(previous, urls), start=1):
+            if not link:
+                changes.append(PracticeTestLink(participation_id=member, position=position, url=url,
+                                               available_until=until, available_until_time=until_time))
+            elif (link.available_until, link.available_until_time) != (until, until_time):
+                link.available_until, link.available_until_time = until, until_time
+                updated.append(link)
+    if not preview and (changes or updated):
+        with transaction.atomic():
+            if changes:
+                PracticeTestLink.objects.bulk_create(changes)
+            if updated:
+                PracticeTestLink.objects.bulk_update(updated, ['available_until', 'available_until_time'])
+            from .views import append_audit
+            append_audit(f'session-{session.pk}', f'Nạp từ Nháp FIEO chính thức: {len(changes)} link thi thử mới, '
+                         f'{len(updated)} link cập nhật hạn cho đợt ngày {_date(day)}.', request)
+    return Response({'eligible': eligible, 'newLinks': len(changes), 'updatedLinks': len(updated),
+                     'unmatched': unmatched, 'incomplete': incomplete, 'conflicts': conflicts, 'preview': preview})
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def practice_links_view(request):
@@ -165,7 +243,20 @@ def practice_links_view(request):
     session = ExamSession.objects.filter(id=clean_txt(data.get('sessionId'))).first()
     if not session:
         return Response({'error': 'Không tìm thấy kỳ thi.'}, status=status.HTTP_404_NOT_FOUND)
-    until = parse_exam_date(clean_txt(data.get('availableUntil'))) or None
+    raw_until = clean_txt(data.get('availableUntil'))
+    date_value = parse_exam_date(raw_until) or None
+    try:
+        until = date.fromisoformat(date_value) if date_value else None
+        until_time = time.fromisoformat(str(data['untilTime'])) if data.get('untilTime') else None
+        if (raw_until and not until) or (until_time and (not until or until_time.tzinfo is not None)):
+            raise ValueError
+    except ValueError:
+        return Response({'error': 'Ngày hoặc giờ đóng bài thi thử không hợp lệ.'}, status=400)
+    if data.get('fromFieoDraft'):
+        day = parse_exam_date(clean_txt(data.get('examDate')))
+        if session.code != 'FIEO' or not day or not until:
+            return Response({'error': 'Chọn kỳ FIEO, ngày thi và hạn làm bài thử.'}, status=400)
+        return _import_fieo_draft(request, session, day, until, until_time, data.get('preview') is not False)
     titles = [' '.join(str(item or '').split())[:255] for item in (data.get('titles') or [])][:MAX_PRACTICE_LINKS]
     rows = data.get('rows') if isinstance(data.get('rows'), list) else []
     participations = {item.candidate.code.upper(): item for item in
@@ -183,17 +274,19 @@ def practice_links_view(request):
         if any(url is None for url in urls) or not any(urls):
             invalid.append(code)
             continue
-        PracticeTestLink.objects.filter(participation=participation).delete()
-        for position, url in enumerate(urls, start=1):
-            if url:
-                PracticeTestLink.objects.create(participation=participation, position=position, url=url, available_until=until,
-                                                title=titles[position - 1] if position <= len(titles) else '')
-                links += 1
+        with transaction.atomic():
+            PracticeTestLink.objects.filter(participation=participation).delete()
+            new = [PracticeTestLink(participation=participation, position=position, url=url, available_until=until,
+                                    available_until_time=until_time,
+                                    title=titles[position - 1] if position <= len(titles) else '')
+                   for position, url in enumerate(urls, start=1) if url]
+            PracticeTestLink.objects.bulk_create(new)
+            links += len(new)
         saved += 1
     if saved:
         from .views import append_audit
         append_audit(f'session-{session.id}', f'Nạp link thi thử cho {saved} thí sinh ({links} link)'
-                     + (f', hạn {until[8:10]}/{until[5:7]}/{until[:4]}' if until else '') + '.', request)
+                     + (f', hạn {until:%d/%m/%Y}' if until else '') + '.', request)
     return Response({'saved': saved, 'links': links, 'unknown': unknown[:50], 'invalid': invalid[:50],
                      'practiceCandidates': PracticeTestLink.objects.filter(participation__session=session)
                      .values('participation').distinct().count()})
