@@ -284,6 +284,18 @@ class FundingProposalDocxTests(TestCase):
         self.assertIn("3.476.390", text)
         self.assertNotIn("3.476.390,4", text)
 
+    def test_manual_vat_override_fixes_vat_and_total(self):
+        data = self.payload()
+        data["items"] = [{"description": "VPS", "unit": "gói", "quantity": 1, "unitPrice": 3218880}]
+        data["otherCost"] = 0
+        data["vatRate"] = 8
+        _, content = build_funding_proposal({**data, "vatOverride": 257510})
+        text = self.document_text(content)
+        self.assertIn("257.510", text)
+        self.assertNotIn("257.510,4", text)
+        self.assertIn("3.476.390", text)
+        self.assertNotIn("3.476.390,4", text)
+
     def test_numeric_document_number_gets_the_fixed_suffix(self):
         payload = self.payload()
         payload["documentNumber"] = "46"

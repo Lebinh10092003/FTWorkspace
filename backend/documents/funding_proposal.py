@@ -233,6 +233,8 @@ def _cost_table(document, data):
 
     vat_rate = _number(data.get("vatRate"))
     vat_amount = subtotal * vat_rate / 100 if vat_rate else _number(data.get("vatAmount"))
+    if str(data.get("vatOverride") or "").strip():
+        vat_amount = _number(data.get("vatOverride"))
     other = _number(data.get("otherCost"))
     total = subtotal + vat_amount + other
     if str(data.get("totalOverride") or "").strip():
