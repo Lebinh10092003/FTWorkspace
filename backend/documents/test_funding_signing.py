@@ -376,7 +376,10 @@ class SaveProposalPdfTests(TestCase):
         with patch.object(fa, '_service', return_value=svc):
             fid, _ = fa.save_proposal(draft_id='d', filename='a.docx', content=b'w', as_pdf=True)
         self.assertEqual(fid, 'pdf1')
-        svc.files().delete.assert_called()
+        svc.files().delete.assert_not_called()
+        self.assertEqual(svc.files().update.call_args_list[0].kwargs['body'], {'trashed': True})
+        temp_call = svc.files().create.call_args_list[-2].kwargs
+        self.assertIn(fa.FOLDER_ID, temp_call['body']['parents'])
         last = svc.files().create.call_args_list[-1].kwargs
         self.assertEqual(last['body']['name'], 'a.pdf')
         self.assertEqual(last['media_body'].mimetype(), 'application/pdf')
