@@ -29,10 +29,11 @@ PDF_TYPE = "application/pdf"
 GDOC_TYPE = "application/vnd.google-apps.document"
 
 
-def docx_to_pdf(service, content):
+def docx_to_pdf(service, content, folder_id=""):
     """Convert Word bytes to PDF through a temporary Google Doc (deleted after)."""
     temp = service.files().create(
-        body={"name": "tmp-funding-convert", "mimeType": GDOC_TYPE},
+        body={"name": "tmp-funding-convert", "mimeType": GDOC_TYPE,
+              **({"parents": [folder_id]} if folder_id else {})},
         media_body=MediaIoBaseUpload(BytesIO(content), mimetype=DOCX_TYPE, resumable=False),
         fields="id", supportsAllDrives=True,
     ).execute()
@@ -40,7 +41,10 @@ def docx_to_pdf(service, content):
         return service.files().export(fileId=temp["id"], mimeType=PDF_TYPE).execute()
     finally:
         try:
-            service.files().delete(fileId=temp["id"], supportsAllDrives=True).execute()
+            # Service account không có quyền xóa vĩnh viễn trong BNDC, chỉ bỏ vào thùng rác.
+            service.files().update(
+                fileId=temp["id"], body={"trashed": True}, supportsAllDrives=True,
+            ).execute()
         except Exception:
             pass
 
@@ -48,11 +52,12 @@ def docx_to_pdf(service, content):
 def save_proposal(*, draft_id, filename, content, file_id="", as_pdf=False):
     service = _service()
     mimetype = DOCX_TYPE
+    folder_id = os.getenv("FUNDING_PROPOSAL_DRIVE_FOLDER_ID", FOLDER_ID).strip() or FOLDER_ID
     if as_pdf:
-        content = docx_to_pdf(service, content)
+        # File tạm phải nằm trong thư mục BNDC: service account không có dung lượng riêng.
+        content = docx_to_pdf(service, content, folder_id)
         mimetype = PDF_TYPE
         filename = os.path.splitext(filename)[0] + ".pdf"
-    folder_id = os.getenv("FUNDING_PROPOSAL_DRIVE_FOLDER_ID", FOLDER_ID).strip() or FOLDER_ID
     media = MediaIoBaseUpload(BytesIO(content), mimetype=mimetype, resumable=False)
     fields = "id,webViewLink"
     if file_id:
