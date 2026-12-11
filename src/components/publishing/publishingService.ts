@@ -329,3 +329,46 @@ export const publishingService = {
     );
   },
 };
+
+// ---- Bài viết website (tin.fermat.vn) ----
+export interface SiteArticle {
+  id: number; title: string; slug: string; h1: string; excerpt: string; bodyHtml: string;
+  coverUrl: string; coverCaption: string; category: string; tags: string[]; authorName: string;
+  status: 'draft' | 'scheduled' | 'published' | 'archived'; publishedAt: string | null; updatedAt: string;
+  seoTitle: string; seoDescription: string; isShared: boolean; syncState: 'pending' | 'synced' | 'error';
+  syncError: string; ownerName?: string | null; liveUrl: string;
+}
+
+export const siteArticleService = {
+  async list(idToken: string, params: { status?: string; q?: string; limit?: number; offset?: number } = {}) {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== '') qs.set(k, String(v)); });
+    return request<{ count: number; items: SiteArticle[] }>(`${API_BASE}/articles/?${qs.toString()}`, idToken);
+  },
+  async get(idToken: string, id: number) {
+    return request<SiteArticle>(`${API_BASE}/articles/${id}/`, idToken);
+  },
+  async create(idToken: string, payload: Partial<SiteArticle>) {
+    return request<SiteArticle>(`${API_BASE}/articles/`, idToken, { method: 'POST', body: JSON.stringify(payload) });
+  },
+  async update(idToken: string, id: number, payload: Partial<SiteArticle>) {
+    return request<SiteArticle>(`${API_BASE}/articles/${id}/`, idToken, { method: 'PATCH', body: JSON.stringify(payload) });
+  },
+  async remove(idToken: string, id: number) {
+    return request<Record<string, never>>(`${API_BASE}/articles/${id}/`, idToken, { method: 'DELETE' });
+  },
+  async publish(idToken: string, id: number, publishAt?: string) {
+    return request<SiteArticle>(`${API_BASE}/articles/${id}/publish/`, idToken, {
+      method: 'POST', body: JSON.stringify(publishAt ? { publishAt } : {}),
+    });
+  },
+  async unpublish(idToken: string, id: number) {
+    return request<SiteArticle>(`${API_BASE}/articles/${id}/unpublish/`, idToken, { method: 'POST', body: '{}' });
+  },
+  async uploadImage(idToken: string, file: File, articleId?: number) {
+    const form = new FormData();
+    form.append('file', file);
+    if (articleId) form.append('articleId', String(articleId));
+    return request<{ url: string; path: string }>(`${API_BASE}/articles/upload-image/`, idToken, { method: 'POST', body: form });
+  },
+};

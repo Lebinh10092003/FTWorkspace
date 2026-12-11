@@ -1,0 +1,356 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Plus, RotateCw, Search, ExternalLink, Save, Send, EyeOff, Trash2, ArrowLeft, Image as ImageIcon,
+  Bold, Italic, Underline, List, ListOrdered, Heading2, Heading3, Quote, Link2, CheckCircle2, AlertCircle, Clock,
+} from 'lucide-react';
+import { siteArticleService, type SiteArticle } from './publishingService';
+import { appDialog } from '../AppDialog';
+
+interface Props { idToken: string; userRole?: string; }
+
+const STATUS_MAP: Record<string, { label: string; cls: string }> = {
+  draft: { label: 'Bản nháp', cls: 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200' },
+  scheduled: { label: 'Hẹn giờ đăng', cls: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300' },
+  published: { label: 'Đã xuất bản', cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' },
+  archived: { label: 'Đã lưu trữ', cls: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300' },
+};
+
+const CATEGORIES: Array<[string, string]> = [
+  ['tin-ft', 'Tin Fermat'], ['su-kien', 'Sự kiện'], ['san-pham', 'Sản phẩm - Dịch vụ'],
+  ['tuyen-sinh', 'Tuyển sinh - Đào tạo'], ['bao-chi', 'Báo chí'], ['khac', 'Khác'],
+];
+
+const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('vi-VN') : '—');
+
+interface FormState {
+  title: string; slug: string; excerpt: string; category: string; tags: string; authorName: string;
+  seoTitle: string; seoDescription: string; coverCaption: string; isShared: boolean;
+}
+const EMPTY: FormState = {
+  title: '', slug: '', excerpt: '', category: 'tin-ft', tags: '', authorName: '',
+  seoTitle: '', seoDescription: '', coverCaption: '', isShared: false,
+};
+
+const inputCls = 'w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-800 dark:text-slate-100 outline-none focus:border-[#0B72CE]';
+const labelCls = 'block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1';
+
+export function SiteArticleStudio({ idToken }: Props) {
+  const [items, setItems] = useState<SiteArticle[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [q, setQ] = useState('');
+  const [editing, setEditing] = useState<SiteArticle | 'new' | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true); setError('');
+    try {
+      const data = await siteArticleService.list(idToken, {
+        status: statusFilter === 'all' ? '' : statusFilter, q: q.trim(), limit: 100,
+      });
+      setItems(data.items || []); setTotal(data.count || 0);
+    } catch (e: any) {
+      setError(e?.message || 'Không tải được danh sách bài viết.');
+    } finally { setLoading(false); }
+  }, [idToken, statusFilter, q]);
+
+  useEffect(() => { if (editing === null) load(); }, [load, editing]);
+
+  if (editing !== null) {
+    return <ArticleEditor idToken={idToken} article={editing === 'new' ? null : editing} onBack={() => setEditing(null)} />;
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">Bài viết website (tin.fermat.vn)</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Xuất bản xong, trang tin.fermat.vn tự cập nhật trong khoảng 5 phút.</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={load} className="p-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200 cursor-pointer" title="Tải lại">
+            <RotateCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button type="button" onClick={() => setEditing('new')} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B72CE] text-white text-xs font-bold cursor-pointer">
+            <Plus className="w-4 h-4" /> Viết bài mới
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[180px]">
+          <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Tìm theo tiêu đề, slug..." className={`${inputCls} pl-9`} />
+        </div>
+        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} className={`${inputCls} !w-auto`}>
+          <option value="all">Mọi trạng thái</option>
+          {Object.entries(STATUS_MAP).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+        </select>
+      </div>
+
+      {error && <div className="flex items-center gap-2 rounded-xl bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 text-xs font-semibold p-3"><AlertCircle className="w-4 h-4" />{error}</div>}
+
+      {loading ? (
+        <div className="grid h-40 place-items-center text-xs font-semibold text-slate-500">Đang tải...</div>
+      ) : items.length === 0 ? (
+        <div className="grid h-40 place-items-center text-xs font-semibold text-slate-500">Chưa có bài viết nào.</div>
+      ) : (
+        <div className="space-y-2">
+          <div className="text-[11px] text-slate-500">{total} bài</div>
+          {items.map(a => {
+            const st = STATUS_MAP[a.status] || STATUS_MAP.draft;
+            return (
+              <button key={a.id} type="button" onClick={() => setEditing(a)}
+                className="w-full text-left flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/60 p-3 hover:border-[#0B72CE] transition cursor-pointer">
+                {a.coverUrl ? <img src={a.coverUrl} alt="" className="w-16 h-12 rounded-lg object-cover shrink-0" /> :
+                  <div className="w-16 h-12 rounded-lg bg-slate-100 dark:bg-slate-700 grid place-items-center shrink-0"><ImageIcon className="w-5 h-5 text-slate-400" /></div>}
+                <div className="min-w-0 flex-1">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{a.title}</div>
+                  <div className="text-[11px] text-slate-500 truncate">/bai/{a.slug}/ · {a.ownerName || ''} · sửa {fmt(a.updatedAt)}</div>
+                </div>
+                <div className="flex flex-col items-end gap-1 shrink-0">
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.cls}`}>{st.label}</span>
+                  {a.status === 'published' && (
+                    <span className="text-[10px] text-slate-500 flex items-center gap-1">
+                      {a.syncState === 'error' ? <AlertCircle className="w-3 h-3 text-rose-500" /> : a.syncState === 'synced' ? <CheckCircle2 className="w-3 h-3 text-emerald-500" /> : <Clock className="w-3 h-3" />}
+                      {a.syncState === 'synced' ? 'Đã lên web' : a.syncState === 'error' ? 'Lỗi đồng bộ' : 'Chờ lên web'}
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ArticleEditor({ idToken, article, onBack }: { idToken: string; article: SiteArticle | null; onBack: () => void }) {
+  const [current, setCurrent] = useState<SiteArticle | null>(article);
+  const [form, setForm] = useState<FormState>(() => article ? {
+    title: article.title, slug: article.slug, excerpt: article.excerpt || '', category: article.category || 'tin-ft',
+    tags: (article.tags || []).join(', '), authorName: article.authorName || '', seoTitle: article.seoTitle || '',
+    seoDescription: article.seoDescription || '', coverCaption: article.coverCaption || '', isShared: !!article.isShared,
+  } : EMPTY);
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [publishAt, setPublishAt] = useState('');
+  const editorRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const bodyInit = useRef(false);
+
+  useEffect(() => {
+    if (editorRef.current && !bodyInit.current) {
+      editorRef.current.innerHTML = article?.bodyHtml || '';
+      bodyInit.current = true;
+    }
+  }, [article]);
+
+  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm(p => ({ ...p, [k]: v }));
+  const cmd = (name: string, value?: string) => { editorRef.current?.focus(); document.execCommand(name, false, value); };
+
+  const payload = useMemo(() => () => ({
+    title: form.title.trim(), slug: form.slug.trim() || undefined, excerpt: form.excerpt, category: form.category,
+    tags: form.tags.split(',').map(t => t.trim()).filter(Boolean), authorName: form.authorName,
+    seoTitle: form.seoTitle, seoDescription: form.seoDescription, coverCaption: form.coverCaption,
+    bodyHtml: editorRef.current?.innerHTML || '',
+  }), [form]);
+
+  const save = async (silent = false): Promise<SiteArticle | null> => {
+    if (!form.title.trim()) { setError('Cần nhập tiêu đề.'); return null; }
+    setBusy('save'); setError(''); setNotice('');
+    try {
+      const p: any = { ...payload(), isShared: form.isShared };
+      const saved = current ? await siteArticleService.update(idToken, current.id, p) : await siteArticleService.create(idToken, p);
+      setCurrent(saved);
+      setForm(f => ({ ...f, slug: saved.slug }));
+      if (!silent) setNotice('Đã lưu.');
+      return saved;
+    } catch (e: any) {
+      setError(e?.message || 'Không lưu được bài.'); return null;
+    } finally { setBusy(''); }
+  };
+
+  const publish = async () => {
+    const saved = await save(true);
+    if (!saved) return;
+    setBusy('publish');
+    try {
+      const when = publishAt ? new Date(publishAt).toISOString() : undefined;
+      const res = await siteArticleService.publish(idToken, saved.id, when);
+      setCurrent(res);
+      setNotice(res.status === 'scheduled' ? `Đã hẹn giờ đăng lúc ${fmt(res.publishedAt)}.` : 'Đã xuất bản. Trang tin.fermat.vn sẽ cập nhật trong khoảng 5 phút.');
+    } catch (e: any) { setError(e?.message || 'Không xuất bản được.'); }
+    finally { setBusy(''); }
+  };
+
+  const unpublish = async () => {
+    if (!current) return;
+    const ok = await appDialog.confirm('Gỡ bài khỏi tin.fermat.vn? Bài chuyển về bản nháp, trang bài sẽ biến mất sau khoảng 5 phút.', { tone: 'danger', confirmText: 'Gỡ bài' });
+    if (!ok) return;
+    setBusy('unpublish');
+    try { setCurrent(await siteArticleService.unpublish(idToken, current.id)); setNotice('Đã gỡ bài.'); }
+    catch (e: any) { setError(e?.message || 'Không gỡ được bài.'); }
+    finally { setBusy(''); }
+  };
+
+  const remove = async () => {
+    if (!current) return;
+    const ok = await appDialog.confirm(current.status === 'published' ? 'Bài đang xuất bản sẽ được lưu trữ và gỡ khỏi website. Tiếp tục?' : 'Xoá bản nháp này?', { tone: 'danger', confirmText: 'Xoá' });
+    if (!ok) return;
+    try { await siteArticleService.remove(idToken, current.id); onBack(); }
+    catch (e: any) { setError(e?.message || 'Không xoá được bài.'); }
+  };
+
+  const uploadImage = async (file: File, asCover: boolean) => {
+    setBusy('upload'); setError('');
+    try {
+      let target = current;
+      if (asCover && !target) target = await save(true);
+      if (asCover && !target) return;
+      const res = await siteArticleService.uploadImage(idToken, file, asCover ? target!.id : undefined);
+      if (asCover) {
+        setCurrent(await siteArticleService.get(idToken, target!.id));
+        setNotice('Đã đặt ảnh bìa.');
+      } else {
+        cmd('insertImage', res.url);
+      }
+    } catch (e: any) { setError(e?.message || 'Không tải được ảnh.'); }
+    finally { setBusy(''); }
+  };
+
+  const addLink = () => {
+    const url = window.prompt('Nhập địa chỉ liên kết (https://...)');
+    if (url && /^(https?:|mailto:|tel:)/i.test(url.trim())) cmd('createLink', url.trim());
+  };
+
+  const st = STATUS_MAP[current?.status || 'draft'];
+  const tb = 'p-1.5 rounded-lg text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer';
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button type="button" onClick={onBack} className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
+          <ArrowLeft className="w-4 h-4" /> Danh sách bài
+        </button>
+        <div className="flex items-center gap-2">
+          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.cls}`}>{st.label}</span>
+          {current?.status === 'published' && (
+            <a href={`https://tin.fermat.vn/bai/${current.slug}/`} target="_blank" rel="noreferrer" className="flex items-center gap-1 text-xs font-bold text-[#0B72CE]">
+              Xem trên web <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {error && <div className="flex items-center gap-2 rounded-xl bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 text-xs font-semibold p-3"><AlertCircle className="w-4 h-4" />{error}</div>}
+      {notice && <div className="flex items-center gap-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold p-3"><CheckCircle2 className="w-4 h-4" />{notice}</div>}
+      {current?.syncState === 'error' && current.syncError && <div className="rounded-xl bg-amber-50 dark:bg-amber-900/20 text-amber-700 text-xs font-semibold p-3">Lỗi đồng bộ: {current.syncError}</div>}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-3">
+          <div>
+            <label className={labelCls}>Tiêu đề *</label>
+            <input value={form.title} onChange={e => set('title', e.target.value)} className={inputCls} placeholder="Tiêu đề bài viết" />
+          </div>
+          <div>
+            <label className={labelCls}>Mô tả ngắn</label>
+            <textarea value={form.excerpt} onChange={e => set('excerpt', e.target.value)} rows={2} className={inputCls} />
+          </div>
+          <div>
+            <label className={labelCls}>Nội dung</label>
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+              <div className="flex flex-wrap items-center gap-0.5 p-1.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+                <button type="button" className={tb} onClick={() => cmd('formatBlock', 'h2')} title="Tiêu đề lớn"><Heading2 className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('formatBlock', 'h3')} title="Tiêu đề nhỏ"><Heading3 className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('bold')} title="Đậm"><Bold className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('italic')} title="Nghiêng"><Italic className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('underline')} title="Gạch chân"><Underline className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('insertUnorderedList')} title="Danh sách"><List className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('insertOrderedList')} title="Danh sách số"><ListOrdered className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => cmd('formatBlock', 'blockquote')} title="Trích dẫn"><Quote className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={addLink} title="Chèn liên kết"><Link2 className="w-4 h-4" /></button>
+                <button type="button" className={tb} onClick={() => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/jpeg,image/png,image/webp'; i.onchange = () => i.files?.[0] && uploadImage(i.files[0], false); i.click(); }} title="Chèn ảnh"><ImageIcon className="w-4 h-4" /></button>
+              </div>
+              <div ref={editorRef} contentEditable suppressContentEditableWarning
+                className="min-h-[320px] max-h-[60vh] overflow-y-auto p-4 text-sm leading-relaxed text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 outline-none [&_h2]:text-lg [&_h2]:font-bold [&_h3]:font-bold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_a]:text-[#0B72CE] [&_a]:underline [&_blockquote]:border-l-4 [&_blockquote]:pl-3 [&_blockquote]:text-slate-500 [&_img]:max-w-full [&_img]:rounded-lg" />
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">Nội dung được lọc an toàn phía máy chủ khi lưu (bỏ script, iframe...).</p>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-3">
+            <div>
+              <label className={labelCls}>Ảnh bìa</label>
+              {current?.coverUrl && <img src={current.coverUrl} alt="" className="w-full rounded-xl mb-2 object-cover max-h-40" />}
+              <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f, true); e.target.value = ''; }} />
+              <button type="button" onClick={() => fileRef.current?.click()} disabled={busy === 'upload'} className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-100 cursor-pointer disabled:opacity-60">
+                {busy === 'upload' ? 'Đang tải ảnh...' : current?.coverUrl ? 'Đổi ảnh bìa' : 'Chọn ảnh bìa'}
+              </button>
+              <input value={form.coverCaption} onChange={e => set('coverCaption', e.target.value)} placeholder="Chú thích ảnh" className={`${inputCls} mt-2`} />
+            </div>
+            <div>
+              <label className={labelCls}>Chuyên mục</label>
+              <select value={form.category} onChange={e => set('category', e.target.value)} className={inputCls}>
+                {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls}>Thẻ (cách nhau bằng dấu phẩy)</label>
+              <input value={form.tags} onChange={e => set('tags', e.target.value)} className={inputCls} />
+            </div>
+            <div>
+              <label className={labelCls}>Tác giả</label>
+              <input value={form.authorName} onChange={e => set('authorName', e.target.value)} placeholder="Ban biên tập FermatTech" className={inputCls} />
+            </div>
+            <div>
+              <label className={labelCls}>Đường dẫn (slug)</label>
+              <input value={form.slug} onChange={e => set('slug', e.target.value)} placeholder="tự tạo từ tiêu đề" className={inputCls} disabled={current?.status === 'published'} />
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" checked={form.isShared} onChange={e => set('isShared', e.target.checked)} /> Cho đồng nghiệp xem bài này
+            </label>
+          </div>
+
+          <details className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3">
+            <summary className="text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">SEO</summary>
+            <div className="space-y-2 mt-2">
+              <input value={form.seoTitle} onChange={e => set('seoTitle', e.target.value)} placeholder="Tiêu đề SEO" className={inputCls} />
+              <textarea value={form.seoDescription} onChange={e => set('seoDescription', e.target.value)} rows={2} placeholder="Mô tả SEO (≤ 320 ký tự)" className={inputCls} />
+            </div>
+          </details>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
+            <label className={labelCls}>Hẹn giờ đăng (để trống = đăng ngay)</label>
+            <input type="datetime-local" value={publishAt} onChange={e => setPublishAt(e.target.value)} className={inputCls} />
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button type="button" onClick={() => save()} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-100 cursor-pointer disabled:opacity-60">
+                <Save className="w-4 h-4" /> {busy === 'save' ? 'Đang lưu...' : 'Lưu nháp'}
+              </button>
+              <button type="button" onClick={publish} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B72CE] text-white text-xs font-bold cursor-pointer disabled:opacity-60">
+                <Send className="w-4 h-4" /> {busy === 'publish' ? 'Đang xuất bản...' : current?.status === 'published' ? 'Cập nhật bài đã đăng' : 'Xuất bản'}
+              </button>
+              {current && (current.status === 'published' || current.status === 'scheduled') && (
+                <button type="button" onClick={unpublish} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-100 text-amber-800 text-xs font-bold cursor-pointer disabled:opacity-60">
+                  <EyeOff className="w-4 h-4" /> Gỡ bài
+                </button>
+              )}
+              {current && (
+                <button type="button" onClick={remove} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer disabled:opacity-60">
+                  <Trash2 className="w-4 h-4" /> Xoá
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default SiteArticleStudio;
