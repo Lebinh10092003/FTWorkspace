@@ -9,7 +9,7 @@ import {
 export default function FundingProposalPreview({ value, signed = [] }: { value: FundingProposal; signed?: { step: string; name: string; signed_at: string }[] }) {
   const stamp = (step: string) => { const s = signed.find(x => x.step === step); return s ? <><br /><i>Đã ký: {s.name}<br />{s.signed_at}</i></> : null; };
   const totals = totalsOf(value);
-  const hasExtra = Boolean(totals.vat || totals.other || toNumber(value.vatRate));
+  const hasExtra = Boolean(totals.vat || totals.other || toNumber(value.vatRate) || totals.overridden);
   const unit = currencyUnit(value.currency);
   const box = (checked: boolean, label: string) => (
     <span className="fp-box">{checked ? '☒' : '☐'} {label}</span>
