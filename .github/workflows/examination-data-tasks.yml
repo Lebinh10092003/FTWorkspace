@@ -1,184 +1,37 @@
-name: Examination data tasks
-
-# One-off, operator-driven jobs against the production examination data. Every
-# job lists what it would change and writes nothing unless "apply" is ticked.
+name: Back up Workspace database
 on:
   workflow_dispatch:
     inputs:
       task:
-        description: 'Việc cần chạy'
         type: choice
-        options:
-          - sync-work-schedule
-          - audit-exam-calendar
-          - reconcile-calendar-2027
-          - rename-sco-competitions
-          - set-round-date
-          - set-registration-fees
-          - audit-registrations
-          - repair-session-sheets
-          - restore-session-sheet-history
-          - audit-candidate-queue
-          - audit-training-calendars
-          - restore-detached-work-items
-          - clear-schedule-cell-format
-          - recover-schedule-edits
+        options: [backup-workspace-db]
         required: true
-        default: sync-work-schedule
-      only:
-        description: 'rename-sco: chỉ đổi các mã này, cách nhau bằng dấu phẩy. Bỏ trống là tất cả. clear-schedule-cell-format: email nhân viên.'
-        required: false
-        default: ''
-      backup:
-        description: 'restore-detached-work-items: pre-cleanup backup filename'
-        required: false
-        default: ''
-      session:
-        description: 'set-round-date: mã kỳ tổ chức, ví dụ fieo-2026-2027'
-        required: false
-        default: ''
-      round:
-        description: 'set-round-date: mã vòng, ví dụ round-national'
-        required: false
-        default: ''
-      batch:
-        description: 'set-round-date: đợt thứ mấy (mặc định 1)'
-        required: false
-        default: '1'
-      date:
-        description: 'set-round-date: ngày mới, YYYY-MM-DD. clear-schedule-cell-format: ngày của dòng Lịch công tác.'
-        required: false
-        default: ''
-      apply:
-        description: 'Ghi thay đổi. Bỏ trống để chỉ liệt kê.'
-        type: boolean
-        required: false
-        default: false
 
 permissions:
   contents: read
 
 jobs:
-  run:
+  backup:
     runs-on: ubuntu-latest
     environment: production
     concurrency:
       group: workspace-production-deploy
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - name: Configure VPS SSH access
-        env:
-          VPS_HOST: ${{ secrets.DEPLOY_HOST }}
-          VPS_PORT: ${{ secrets.DEPLOY_PORT }}
-          VPS_USERNAME: ${{ secrets.DEPLOY_USER }}
-        run: |
-          set -Eeuo pipefail
-          : "${VPS_HOST:?Missing repository secret DEPLOY_HOST}"
-          : "${VPS_PORT:?Missing repository secret DEPLOY_PORT}"
-          : "${VPS_USERNAME:?Missing repository secret DEPLOY_USER}"
-          sudo rm -f /etc/apt/sources.list.d/google-chrome.list
-          sudo apt-get update -qq -o Acquire::Retries=3
-          sudo apt-get install -y -qq sshpass
-          install -d -m 700 ~/.ssh
-          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Build the command
-        id: build
-        env:
-          TASK: ${{ inputs.task }}
-          ONLY: ${{ inputs.only }}
-          BACKUP: ${{ inputs.backup }}
-          SESSION: ${{ inputs.session }}
-          ROUND: ${{ inputs.round }}
-          BATCH: ${{ inputs.batch }}
-          DATE: ${{ inputs.date }}
-          APPLY: ${{ inputs.apply }}
-        run: |
-          set -Eeuo pipefail
-          FLAG=""
-          if [ "$APPLY" = "true" ]; then FLAG="--apply"; fi
-          case "$TASK" in
-            audit-exam-calendar)
-              CMD="shell" ;;
-            reconcile-calendar-2027)
-              CMD="reconcile_calendar_2027 $FLAG"
-              if [ "$APPLY" = "true" ]; then CMD="$CMD --export"; fi ;;
-            restore-detached-work-items)
-              [[ "$BACKUP" =~ ^workspace-[0-9]{8}-[0-9]{6}\.sqlite3$ ]]
-              [[ "$ONLY" =~ ^[0-9]+(,[0-9]+)*$ ]]
-              CMD="restore_detached_work_items --backup /home/workspace/ft-workspace-data/backups/$BACKUP --ids $ONLY $FLAG" ;;
-            audit-candidate-queue)
-              CMD="sync_examination_candidate_queue --audit-only --verify-roster" ;;
-            audit-training-calendars)
-              CMD="detach_training_calendars" ;;
-            audit-registrations)
-              CMD="audit_examination_registrations"
-              if [ -n "$ONLY" ]; then CMD="$CMD --only '$ONLY'"; fi ;;
-            repair-session-sheets)
-              [[ "$ONLY" =~ ^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$ ]]
-              CMD="repair_session_sheets --sessions '$ONLY' $FLAG"
-              if [ "$APPLY" = "true" ]; then CMD="$CMD --restore-automation"; fi ;;
-            restore-session-sheet-history)
-              [[ "$ONLY" =~ ^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$ ]]
-              CMD="restore_session_sheet_history --sessions '$ONLY' $FLAG" ;;
-            clear-schedule-cell-format)
-              [[ "$ONLY" =~ ^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$ ]]
-              [[ "$DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
-              CMD="clear_schedule_cell_format --email '$ONLY' --date '$DATE' $FLAG" ;;
-            recover-schedule-edits)
-              CMD="recover_lost_schedule_edits $FLAG" ;;
-            sync-work-schedule)
-              CMD="sync_examination_work_schedule $FLAG" ;;
-            rename-sco-competitions)
-              CMD="rename_sco_competitions $FLAG"
-              if [ -n "$ONLY" ]; then CMD="$CMD --only '$ONLY'"; fi ;;
-            set-registration-fees)
-              CMD="set_registration_fees $FLAG" ;;
-            set-round-date)
-              : "${SESSION:?Cần nhập session}"; : "${ROUND:?Cần nhập round}"; : "${DATE:?Cần nhập date}"
-              CMD="set_exam_round_date --session '$SESSION' --round '$ROUND' --batch '${BATCH:-1}' --date '$DATE' $FLAG" ;;
-            *) echo "Không biết việc $TASK" >&2; exit 1 ;;
-          esac
-          echo "cmd=$CMD" >> "$GITHUB_OUTPUT"
-          echo "Sẽ chạy: manage.py $CMD"
-
-      - name: Run on the VPS
+      - name: Save the SQLite backup on the VPS
         env:
           VPS_HOST: ${{ secrets.DEPLOY_HOST }}
           VPS_PORT: ${{ secrets.DEPLOY_PORT }}
           VPS_USERNAME: ${{ secrets.DEPLOY_USER }}
           SSHPASS: ${{ secrets.DEPLOY_PASSWORD }}
-          CMD: ${{ steps.build.outputs.cmd }}
-          TASK: ${{ inputs.task }}
         run: |
           set -Eeuo pipefail
-          : "${SSHPASS:?Missing repository secret DEPLOY_PASSWORD}"
-          INNER="cd /var/www/ft-workspace/backend && DJANGO_DB_PATH=/home/workspace/ft-workspace-data/workspace.sqlite3 PYTHONIOENCODING=utf-8 ../.venv/bin/python manage.py $CMD"
-          if [ "$TASK" = "audit-exam-calendar" ] || [ "$TASK" = "reconcile-calendar-2027" ]; then
-            INPUT=/dev/null
-            if [ "$TASK" = "audit-exam-calendar" ]; then INPUT=backend/scripts/audit_exam_calendar.py; fi
-            sshpass -e ssh -p "$VPS_PORT" -o BatchMode=no -o StrictHostKeyChecking=yes \
-              "$VPS_USERNAME@$VPS_HOST" \
-              "if [ \"\$(id -u)\" -eq 0 ]; then exec sudo -u workspace -H bash -lc '$INNER'; else bash -lc '$INNER'; fi" \
-              < "$INPUT" > calendar-audit.raw 2> calendar-audit.error
-            python - <<'PY'
-          import json
-          from pathlib import Path
-          lines = Path('calendar-audit.raw').read_text().splitlines()
-          report = json.loads(next(line for line in reversed(lines) if line.startswith('{')))
-          assert all(isinstance(value, (int, bool)) for value in report.values())
-          Path('calendar-summary.json').write_text(json.dumps(report))
-          PY
-            exit
-          fi
-          sshpass -e ssh -p "$VPS_PORT" -o BatchMode=no -o StrictHostKeyChecking=yes \
-            "$VPS_USERNAME@$VPS_HOST" \
-            "if [ \"\$(id -u)\" -eq 0 ]; then exec sudo -u workspace -H bash -lc '$INNER'; else bash -lc '$INNER'; fi"
-      - uses: actions/upload-artifact@v4
-        if: inputs.task == 'audit-exam-calendar' || inputs.task == 'reconcile-calendar-2027'
-        with:
-          name: calendar-summary
-          path: calendar-summary.json
-          retention-days: 1
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq sshpass
+          install -d -m 700 ~/.ssh
+          ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          INNER='cd /var/www/ft-workspace/backend && test -s /home/workspace/ft-workspace-data/workspace.sqlite3 && DJANGO_DB_PATH=/home/workspace/ft-workspace-data/workspace.sqlite3 ../.venv/bin/python manage.py backup_workspace_db --destination /home/workspace/ft-workspace-data/backups --keep 60 >/dev/null'
+          sshpass -e ssh -p "$VPS_PORT" -o StrictHostKeyChecking=yes "$VPS_USERNAME@$VPS_HOST" \
+            "if [ \"\$(id -u)\" -eq 0 ]; then exec sudo -u workspace -H bash -lc '$INNER'; else exec bash -lc '$INNER'; fi"
+          echo 'Backup completed on the VPS.'
