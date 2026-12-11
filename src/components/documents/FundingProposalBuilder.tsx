@@ -466,6 +466,9 @@ export default function FundingProposalBuilder({
                   <label className="block"><span className={LABEL}>Thuế GTGT (%)</span>
                     <input value={value.vatRate} onChange={e => set('vatRate', e.target.value)} placeholder="10" inputMode="decimal" className={FIELD} />
                   </label>
+                  <label className="block sm:col-span-2"><span className={LABEL}>Tiền thuế GTGT (tự tính; nhập số khác để sửa tay, xóa để tự tính lại)</span>
+                    <input value={value.vatOverride} onChange={e => set('vatOverride', e.target.value)} placeholder={money(totals.subtotal * (Number(value.vatRate) || 0) / 100) || 'Để trống = tự tính'} inputMode="decimal" className={FIELD} />
+                  </label>
                   <label className="block"><span className={LABEL}>Chi phí khác</span>
                     <input value={value.otherCost} onChange={e => set('otherCost', e.target.value)} inputMode="decimal" className={FIELD} />
                   </label>
