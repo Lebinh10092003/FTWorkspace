@@ -41,7 +41,10 @@ def docx_to_pdf(service, content, folder_id=""):
         return service.files().export(fileId=temp["id"], mimeType=PDF_TYPE).execute()
     finally:
         try:
-            service.files().delete(fileId=temp["id"], supportsAllDrives=True).execute()
+            # Service account không có quyền xóa vĩnh viễn trong BNDC, chỉ bỏ vào thùng rác.
+            service.files().update(
+                fileId=temp["id"], body={"trashed": True}, supportsAllDrives=True,
+            ).execute()
         except Exception:
             pass
 
