@@ -27,6 +27,8 @@ urlpatterns = [
     path("api/chatbot/", include("chatbot.urls")),
     path("api/news-posts/", include("news_posts.urls")),
     path("api/publishing/", include("publishing.urls")),
+    path("api/publishing/", include("site_articles.urls")),
+    path("api/public/", include("site_articles.urls_public")),
     path("api/gmail/", include("gmail_assistant.urls")),
     path("api/zalo-bot/", include("zalo_bot.urls")),
     path("api/office/", include("office.urls")),
