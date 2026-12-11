@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     "authentication", "social", "examination", "email_builder", "digital_training", "attendance", "work_schedule",
     "documents", "company_accounts", "mcp_oauth", "chatbot", "news_posts",
     "publishing",
+    "site_articles",
     "gmail_assistant", "zalo_bot",
     "office",
 ]
