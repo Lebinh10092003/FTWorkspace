@@ -88,6 +88,42 @@ class RegistrationBatchTests(TestCase):
                                    occurrence_id='b1', exam_date=(self.today - timedelta(days=3)).isoformat(), score='120')
         return participation
 
+    def test_remove_batch_preserves_membership_and_other_results(self):
+        from authentication.models import UserProfile
+        from rest_framework.test import APIClient
+
+        from .models import LogNote
+
+        participation = self.sat_batch_one()
+        entry = self.session.rounds[0]
+        second_day = self.today + timedelta(days=20)
+        third_day = self.today + timedelta(days=60)
+        second = add_batch(participation, entry, second_day)
+        third = add_batch(participation, entry, third_day, slot_id='')
+        client = APIClient()
+        client.force_authenticate(UserProfile.objects.create(
+            email='remove-batch@example.test', name='Exam Admin', role='ADMIN',
+        ))
+        second_path = f'/api/examination/round-results/{second.pk}'
+
+        # A client with the old first-round action must be unable to remove the whole session.
+        self.assertEqual(client.delete(f'{second_path}?removeFromSession=1').status_code, 409)
+        # A selection made before moving a result to another date cannot delete the new batch.
+        self.assertEqual(client.delete(f'{second_path}?examDate={third_day}').status_code, 409)
+        self.assertEqual(participation.round_results.count(), 3)
+
+        self.assertEqual(client.delete(f'{second_path}?examDate={second_day}').status_code, 200)
+        self.assertTrue(participation.round_results.filter(pk=third.pk).exists())
+        self.assertEqual(
+            client.delete(f'/api/examination/round-results/{third.pk}?examDate={third_day}').status_code,
+            200,
+        )
+        self.assertTrue(CandidateParticipation.objects.filter(pk=participation.pk).exists())
+        self.assertEqual(list(participation.round_results.values_list('occurrence_id', 'score')), [('b1', '120')])
+        notes = LogNote.objects.filter(entity_key=f'candidate-{participation.candidate.code}').values_list('content', flat=True)
+        self.assertTrue(any('Đợt 2' in note for note in notes))
+        self.assertTrue(any('Đợt 3' in note for note in notes))
+
     def test_public_reregistration_adds_open_batch_free(self):
         from .models import ExaminationBillingRecord
         participation = self.sat_batch_one()

@@ -15,6 +15,7 @@ type Props = {
   onAdd: (candidate: Candidate) => void;
   onMove: (candidate: Candidate, from: CandidateExamHistory) => void;
   onTransfer?: (candidate: Candidate) => void;
+  onRemoveBatch: (candidate: Candidate, result: CandidateExamHistory) => void;
   /** Gỡ thí sinh khỏi kỳ (hồ sơ vẫn giữ). */
   onRemove?: (candidate: Candidate) => void;
 };
@@ -24,7 +25,7 @@ const control = 'min-h-11 rounded-lg border border-slate-300 bg-white px-3 py-2 
 const action = 'min-h-11 rounded-lg px-2 text-sm font-bold text-sky-800 hover:bg-sky-50 focus-visible:outline-2 focus-visible:outline-blue-700 disabled:text-slate-500';
 const dangerAction = action.replace('text-sky-800', 'text-rose-700').replace('hover:bg-sky-50', 'hover:bg-rose-50');
 
-export default function SessionBatchRoster({ session, candidates, idToken, onUpdated, onAdd, onMove, onTransfer, onRemove }: Props) {
+export default function SessionBatchRoster({ session, candidates, idToken, onUpdated, onAdd, onMove, onTransfer, onRemoveBatch, onRemove }: Props) {
   const panelId = useId();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState('all');
@@ -122,13 +123,14 @@ export default function SessionBatchRoster({ session, candidates, idToken, onUpd
           {!batches.length && <li className="py-2 text-sm text-slate-600">Chưa xếp đợt</li>}
           {batches.map(({ date, result }) => <li key={result.id || date} className="flex min-h-11 min-w-0 flex-wrap items-center rounded-lg bg-slate-100 px-2 text-xs font-semibold text-slate-700">
             <span>{batchLabel(date)}</span>
+            {dates.length > 1 && result.id && <button type="button" className={dangerAction} aria-label={`Gỡ ${batchLabel(date)} của ${candidate.name}`} onClick={() => onRemoveBatch(candidate, result)}>Gỡ đợt</button>}
             {canMoveBatch(result) && <button type="button" className={action} aria-label={`Chuyển ${batchLabel(date)} của ${candidate.name}`} onClick={() => onMove(candidate, result)}>Chuyển đợt</button>}
           </li>)}
         </ul>
         <div className="ml-5 flex flex-wrap md:ml-0">
           <button type="button" className={action} aria-label={`Thêm đợt cho ${candidate.name}`} onClick={() => onAdd(candidate)}>Thêm đợt</button>
           {onTransfer && <button type="button" className={action} aria-label={`Đổi cuộc thi của ${candidate.name}`} onClick={() => onTransfer(candidate)}>Đổi cuộc thi</button>}
-          {onRemove && <button type="button" className={dangerAction} aria-label={`Gỡ ${candidate.name} khỏi kỳ thi`} onClick={() => onRemove(candidate)}>Gỡ khỏi kỳ thi</button>}
+          {onRemove && !dates.includes(filter) && <button type="button" className={dangerAction} aria-label={`Gỡ ${candidate.name} khỏi kỳ thi`} onClick={() => onRemove(candidate)}>Gỡ khỏi kỳ thi</button>}
         </div>
       </li>)}</ul>
       <TablePagination total={visible.length} page={activePage} onPageChange={setPage} label="thí sinh" />
