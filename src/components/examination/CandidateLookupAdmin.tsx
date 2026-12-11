@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Copy, Download, ExternalLink, KeyRound, Plus, Save, Search, Trash2, Upload } from 'lucide-react';
+import LookupCorrectionQueue from './LookupCorrectionQueue';
 import ConfirmModal from '../ConfirmModal';
 import { matchesSearch } from '../../lib/searchText';
 
@@ -12,6 +13,7 @@ type PageContent = { examNote: string; practiceNote: string; supportTitle: strin
 type SessionSettings = { info: boolean; score: boolean; promo: boolean; infoFields: string[]; scoreFields: string[]; note: string; page: PageContent };
 type RoundDay = { date: string; candidates: number; scored: number; releaseDate: string; released: boolean };
 type LookupSession = { sessionId: string; code: string; name: string; session: string; candidates: number; practiceCandidates: number; settings: SessionSettings; rounds: { roundId: string; round: string; days: RoundDay[] }[] };
+type DraftPracticeResult = { eligible: number; newLinks: number; updatedLinks: number; unmatched: number; incomplete: number; conflicts: number; preview: boolean };
 type PracticeResult = { saved: number; links: number; unknown: string[]; invalid: string[]; practiceCandidates: number };
 type SettingsPayload = { publicUrl: string; canManage: boolean; sessions: LookupSession[]; fields: { info: Record<string, string>; score: Record<string, string> } };
 type SchoolRow = { partnerId: string; school: string; known: boolean; sessions: string[]; students: number; registrations: number; hasKey: boolean; hint: string; updatedAt: string };
@@ -73,30 +75,60 @@ function PageEditor({ page, disabled, onChange }: { page: PageContent; disabled:
 }
 
 /** Dán từ Sheet "Mã hồ sơ, link/mã thi thử 1, link/mã thi thử 2" để mỗi em thấy link riêng trên trang tra cứu. */
-function PracticeImporter({ sessionId, count, idToken, onDone }: { sessionId: string; count: number; idToken: string; onDone: (count: number) => void }) {
+function PracticeImporter({ sessionId, fieo, count, idToken, onDone, onReload }: {
+  sessionId: string; fieo: boolean; count: number; idToken: string; onDone: (count: number) => void; onReload: () => void;
+}) {
   const [text, setText] = useState('');
   const [until, setUntil] = useState('');
+  const [untilTime, setUntilTime] = useState('');
+  const [examDate, setExamDate] = useState('');
+  const [draftResult, setDraftResult] = useState<DraftPracticeResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<PracticeResult | null>(null);
   const [problem, setProblem] = useState('');
-  const rows = text.split(/\r?\n/).map(line => line.split(/\t|\s*[|;,]\s*/).map(cell => cell.trim()).filter(Boolean)).filter(cells => /^FT-\d+$/i.test(cells[0] || ''));
+  const rows = text.split(/\r?\n/).map(line => line.split(/\t|\s*[|;,]\s*/).map(cell => cell.trim())).filter(cells => /^FT-\d+$/i.test(cells[0] || ''));
   const submit = async () => {
     setBusy(true); setProblem(''); setResult(null);
     try {
       const data = await api<PracticeResult>('/api/examination/lookup/practice-links', idToken, { method: 'POST', body: JSON.stringify({
-        sessionId, availableUntil: until, titles: ['Bài thi thử số 1', 'Bài thi thử số 2', 'Bài thi thử số 3', 'Bài thi thử số 4'],
+        sessionId, availableUntil: until, untilTime, titles: ['Bài thi thử số 1', 'Bài thi thử số 2', 'Bài thi thử số 3', 'Bài thi thử số 4'],
         rows: rows.map(cells => ({ code: cells[0], links: cells.slice(1) })) }) });
       setResult(data); onDone(data.practiceCandidates); setText('');
     } catch (error) { setProblem(error instanceof Error ? error.message : 'Không nạp được.'); } finally { setBusy(false); }
+  };
+  const fromDraft = async (preview: boolean) => {
+    setBusy(true); setProblem(''); setDraftResult(null);
+    try {
+      const data = await api<DraftPracticeResult>('/api/examination/lookup/practice-links', idToken, {
+        method: 'POST', body: JSON.stringify({ sessionId, fromFieoDraft: true, examDate, availableUntil: until, untilTime, preview }),
+      });
+      setDraftResult(data);
+      if (!preview) onReload();
+    } catch (error) { setProblem(error instanceof Error ? error.message : 'Không đọc được tab nháp.'); }
+    finally { setBusy(false); }
   };
   return <div className="rounded-xl border border-slate-200 bg-white p-4 lg:col-span-2">
     <p className="text-xs font-bold uppercase text-slate-500">Link thi thử riêng của thí sinh · đang có {count} thí sinh</p>
     <p className="mt-1 text-xs text-slate-500">Dán các cột Mã hồ sơ, Link_thi_thu_1, Link_thi_thu_2 từ tab Nháp (chỉ mã Quilgo hoặc cả đường link đều được). Mỗi em được thay toàn bộ link cũ của kỳ này.</p>
     <textarea rows={4} value={text} onChange={event => setText(event.target.value)} placeholder={'FT-00801\tjGosprsf3LybM0yh\tTgflWGccyNdFyghv'} className={`${textInput} font-mono`} />
     <div className="mt-2 flex flex-wrap items-end gap-3">
-      <label className="block"><span className="text-xs font-bold text-slate-500">Hiện đến hết ngày</span><input type="date" value={until} onChange={event => setUntil(event.target.value)} className={textInput} /></label>
+      <label className="block"><span className="text-xs font-bold text-slate-500">Hiện đến ngày</span><input type="date" value={until} onChange={event => { setUntil(event.target.value); setDraftResult(null); }} className={textInput} /></label>
+      <label className="block"><span className="text-xs font-bold text-slate-500">Giờ đóng (không bắt buộc)</span><input type="time" value={untilTime} onChange={event => { setUntilTime(event.target.value); setDraftResult(null); }} className={textInput} /></label>
       <button type="button" disabled={busy || !rows.length} onClick={() => void submit()} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-[#0863bc] px-4 text-sm font-bold text-white disabled:opacity-50"><Upload className="h-4 w-4" aria-hidden="true" />{busy ? 'Đang nạp…' : `Nạp link cho ${rows.length} thí sinh`}</button>
     </div>
+    {fieo && <div className="mt-4 border-t border-slate-200 pt-3">
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="block"><span className="text-xs font-bold text-slate-500">Ngày thi của đợt trên tab Nháp FIEO chính thức</span>
+          <input type="date" value={examDate} onChange={event => { setExamDate(event.target.value); setDraftResult(null); }} className={textInput} /></label>
+        <button type="button" disabled={busy || !examDate || !until} onClick={() => void fromDraft(true)} className="min-h-11 rounded-lg border border-[#0863bc] px-4 text-sm font-bold text-[#0863bc] disabled:opacity-50">Kiểm tra từ Sheet</button>
+        {draftResult?.preview && draftResult.newLinks + draftResult.updatedLinks > 0 &&
+          <button type="button" disabled={busy} onClick={() => void fromDraft(false)} className="min-h-11 rounded-lg bg-[#0863bc] px-4 text-sm font-bold text-white">Nạp link từ Sheet</button>}
+      </div>
+      {draftResult && <p role="status" className="mt-2 text-sm text-slate-700">
+        {draftResult.preview ? 'Kiểm tra xong.' : 'Đã nạp từ Sheet.'} {draftResult.eligible} thí sinh khớp. {draftResult.newLinks} link mới, {draftResult.updatedLinks} link cập nhật hạn.
+        {' '}{draftResult.unmatched} dòng chưa khớp, {draftResult.incomplete} dòng thiếu link hoặc link sai, {draftResult.conflicts} dòng có link trùng hoặc khác dữ liệu đã lưu.
+      </p>}
+    </div>}
     {problem && <p role="alert" className="mt-2 text-sm font-semibold text-rose-700">{problem}</p>}
     {result && <p role="status" className="mt-2 text-sm text-emerald-800">Đã nạp {result.links} link cho {result.saved} thí sinh.{result.unknown.length ? ` Không thuộc kỳ: ${result.unknown.join(', ')}.` : ''}{result.invalid.length ? ` Link không hợp lệ: ${result.invalid.join(', ')}.` : ''}</p>}
   </div>;
@@ -186,6 +218,8 @@ export default function CandidateLookupAdmin({ idToken }: { idToken: string }) {
       </div>
     </section>
 
+    <LookupCorrectionQueue token={idToken} />
+
     {(error || notice) && <p role={error ? 'alert' : 'status'} className={`rounded-lg border px-4 py-3 text-sm font-semibold ${error ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>{error || notice}</p>}
 
     <section className={card}>
@@ -225,7 +259,9 @@ export default function CandidateLookupAdmin({ idToken }: { idToken: string }) {
               <label className="block lg:col-span-2"><span className="text-xs font-bold uppercase text-slate-500">Ghi chú hiện dưới ô Cuộc thi (không bắt buộc)</span>
                 <input value={value.note} disabled={!canManage} maxLength={500} onChange={event => update(item.sessionId, { note: event.target.value })} placeholder="Ví dụ: Điểm FIMO đợt 2 công bố ngày 09/12/2026." className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" /></label>
               {value.info && <PageEditor page={value.page} disabled={!canManage} onChange={page => update(item.sessionId, { page })} />}
-              {value.info && canManage && <PracticeImporter sessionId={item.sessionId} count={item.practiceCandidates} idToken={idToken}
+              {value.info && canManage && <PracticeImporter sessionId={item.sessionId} fieo={item.code === 'FIEO'} count={item.practiceCandidates} idToken={idToken} onReload={() => {
+                  void api<SettingsPayload>('/api/examination/lookup/settings', idToken).then(next => setData(next)).catch(() => undefined);
+                }}
                 onDone={count => setData(current => current && { ...current, sessions: current.sessions.map(row => row.sessionId === item.sessionId ? { ...row, practiceCandidates: count } : row) })} />}
               {item.rounds.length > 0 && <div className="overflow-x-auto lg:col-span-2"><table className="min-w-full text-left text-sm">
                 <thead className="text-xs uppercase text-slate-500"><tr><th className="py-2 pr-4">Vòng</th><th className="py-2 pr-4">Ngày thi</th><th className="py-2 pr-4">Thí sinh</th><th className="py-2 pr-4">Đã có điểm</th><th className="py-2">Điểm hiện từ</th></tr></thead>

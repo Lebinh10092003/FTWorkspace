@@ -904,6 +904,7 @@ class PracticeTestLink(models.Model):
     title = models.CharField(max_length=255, blank=True, default='')
     url = models.URLField(max_length=1000)
     available_until = models.DateField(null=True, blank=True)
+    available_until_time = models.TimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -913,3 +914,25 @@ class PracticeTestLink(models.Model):
 
     def __str__(self):
         return f'{self.participation} / thi thử {self.position}'
+
+
+class CandidateLookupCorrection(models.Model):
+    class State(models.TextChoices):
+        PENDING = 'pending', 'Chờ duyệt'
+        APPROVED = 'approved', 'Đã duyệt'
+        REJECTED = 'rejected', 'Từ chối'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    participation = models.ForeignKey(CandidateParticipation, on_delete=models.CASCADE, related_name='lookup_corrections')
+    field = models.CharField(max_length=24)
+    previous_value = models.CharField(max_length=255, blank=True)
+    proposed_value = models.TextField()
+    state = models.CharField(max_length=12, choices=State.choices, default=State.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    reviewed_at = models.DateTimeField(blank=True, null=True)
+    reviewed_by = models.EmailField(blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [models.UniqueConstraint(fields=['participation', 'field'],
+                                               condition=models.Q(state='pending'), name='one_pending_lookup_correction')]

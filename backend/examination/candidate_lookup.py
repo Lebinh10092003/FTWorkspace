@@ -2,8 +2,7 @@
 
 Hai cổng, mỗi cổng hai nút "Tra cứu thông tin dự thi" và "Tra cứu điểm":
 
-* Học sinh/Phụ huynh: bắt buộc Họ tên + Email; SĐT và ngày sinh nếu nhập
-  thì cũng phải khớp; tra cứu điểm thêm số báo danh.
+* Học sinh/Phụ huynh: họ tên và ngày sinh hoặc SBD; tra cứu điểm cần cả hai định danh.
 * Nhà trường: mã khóa của trường, xem học sinh thuộc nhóm trường đã đăng ký
   (``CandidateParticipation.school_registration.partner_id``), xuất Excel ở
   giao diện.
@@ -29,7 +28,7 @@ from authentication.permissions import IsAuthenticated, request_role
 
 from .contest_number import not_taking_part
 from .models import Candidate, CandidateParticipation, Competition, RoundResult, SchoolLookupKey
-from .lookup_settings import DEFAULT_INFO_FIELDS, DEFAULT_SCORE_FIELDS, lookup_settings, session_settings
+from .lookup_settings import DEFAULT_INFO_FIELDS, DEFAULT_SCORE_FIELDS, clean_url, lookup_settings, session_settings
 from .registration_batch import batch_days, result_batch_day
 from .round_scoring import round_config, score_release_date
 from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob, parse_exam_date
@@ -143,9 +142,12 @@ def _round_payload(result, session, mode, today, *, private=True, settings=None)
     config = round_config(session, result.round_id)
     day = _exam_day(result)
     room = result.room_name or (result.exam_room.label if result.exam_room_id and result.exam_room else '') or result.location
+    link = clean_url(result.link)
+    if not link and result.exam_room_id:
+        link = clean_url(result.exam_room.exam_link)
     values = {
         'sbd': result.sbd, 'date': _date(result.exam_date), 'time': result.time_slot, 'mode': result.mode, 'room': room,
-        'link': result.link, 'account': result.account, 'password': result.password, 'eligibility': result.eligibility,
+        'link': link, 'account': result.account, 'password': result.password, 'eligibility': result.eligibility,
     }
     row = {'round': result.round_name, 'batch': batch_label(result, config), 'sbd': result.sbd, 'date': values['date']}
     if mode == 'info':
@@ -199,12 +201,20 @@ def _participation_payload(participation, competitions, mode, today, *, private=
         'registrationUnit': participation.registration_unit, 'rounds': rounds,
     }
     if mode == 'info' and private:
+        from .lookup_corrections import correction_token
+
+        payload['correctionToken'] = correction_token(participation)
+        local_time = timezone.localtime().time()
         # Trang tra cứu thông tin theo mẫu mail xác nhận: nội dung chung của kỳ và link thi thử riêng còn hạn.
         payload['page'] = settings.get('page') or {}
         payload['practice'] = [
             {'title': link.title or f'Bài thi thử số {link.position}', 'url': link.url,
-             'until': link.available_until.strftime('%d/%m/%Y') if link.available_until else ''}
-            for link in participation.practice_links.all() if not link.available_until or link.available_until >= today]
+             'until': link.available_until.strftime('%d/%m/%Y') if link.available_until else '',
+             'untilTime': link.available_until_time.strftime('%H:%M') if link.available_until_time else ''}
+            for link in participation.practice_links.all()
+            if not link.available_until or link.available_until > today or (
+                link.available_until == today and (not link.available_until_time or local_time < link.available_until_time)
+            )]
     return payload
 
 
@@ -263,23 +273,27 @@ def candidate_lookup(request):
     refused = _mode_refused(data, mode)
     if refused:
         return refused
-    # Chốt 10/12/2026: họ tên + ngày sinh bắt buộc; email không bắt buộc, chỉ để lọc thêm
-    # (và bắt buộc khi có từ hai hồ sơ trùng họ tên và ngày sinh).
-    if not normalise_str(name) or not birth:
-        return Response({'error': 'Vui lòng nhập họ tên và ngày sinh của thí sinh.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not normalise_str(name) or (not birth and (not sbd or mode == 'score')):
+        message = ('Vui lòng nhập họ tên và ngày sinh để tra cứu điểm.' if mode == 'score'
+                   else 'Vui lòng nhập họ tên và ngày sinh hoặc số báo danh của thí sinh.')
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
     if email and not EMAIL.fullmatch(email):
         return Response({'error': 'Email không hợp lệ.'}, status=status.HTTP_400_BAD_REQUEST)
     if mode == 'score' and not sbd:
         return Response({'error': 'Vui lòng nhập số báo danh để tra cứu điểm.'}, status=status.HTTP_400_BAD_REQUEST)
-    birth_iso = parse_dob(birth)
-    if not birth_iso:
+    birth_iso = parse_dob(birth) if birth else None
+    if birth and (not birth_iso or len(birth_iso) != 10):
         return Response({'error': 'Ngày sinh không hợp lệ (dd/mm/yyyy).'}, status=status.HTTP_400_BAD_REQUEST)
 
     matches = []
     last = normalise_str(name).split()[-1]
-    pool = [c for c in Candidate.objects.exclude(birth_date='').exclude(birth_date__isnull=True)
-            if normalise_str(c.name).endswith(last)]
+    pool = Candidate.objects.all()
+    if sbd:
+        pool = pool.filter(participations__round_results__sbd__iexact=sbd,
+                           participations__session_id=_session_filter(data)).distinct()
     for candidate in pool:
+        if not normalise_str(candidate.name).endswith(last):
+            continue
         if email and email not in {item.lower() for item in EMAIL.findall(candidate.email or '')}:
             continue
         if normalise_str(candidate.name) != normalise_str(name):
@@ -302,10 +316,9 @@ def candidate_lookup(request):
         participations = list(participations)
         if not participations and _session_filter(data):
             continue
-        if mode == 'score':
-            wanted = sbd.casefold()
-            if not any(clean_txt(r.sbd).casefold() == wanted for p in participations for r in p.round_results.all()):
-                continue
+        if sbd and not any(clean_txt(r.sbd).casefold() == sbd.casefold() and not not_taking_part(r)
+                           for p in participations for r in p.round_results.all()):
+            continue
         people.append({
             'code': candidate.code, 'name': candidate.name, 'birthDate': _date(candidate.birth_date),
             'grade': candidate.grade or '', 'className': candidate.class_name or '', 'school': candidate.school or '',
@@ -314,9 +327,8 @@ def candidate_lookup(request):
         })
     if not people:
         return _failed(request, NOT_FOUND)
-    if len(people) > 1 and not email:
-        # Hai hồ sơ trùng họ tên và ngày sinh: cần email đã đăng ký để chọn đúng thí sinh.
-        return Response({'error': 'Có nhiều thí sinh trùng họ tên và ngày sinh. Vui lòng nhập thêm email đã đăng ký.',
+    if len(people) > 1:
+        return Response({'error': 'Có nhiều hồ sơ khớp. Vui lòng nhập thêm email, ngày sinh hoặc SBD đã đăng ký.',
                          'needEmail': True}, status=status.HTTP_409_CONFLICT)
     return Response({'mode': mode, 'candidates': people, 'today': today.strftime('%d/%m/%Y')})
 
