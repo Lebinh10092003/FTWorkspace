@@ -4,11 +4,11 @@ import { batchDates, resultBatchDate } from './rounds';
 import { formatBirthDate } from './ui';
 import type { Candidate, CandidateExamHistory, ExaminationSession, SessionRound } from './types';
 
-export type BulkMode = 'move' | 'transfer' | 'remove';
+export type BulkMode = 'move' | 'transfer' | 'remove' | 'remove-batch';
 export type BulkEntry = { candidate: Candidate; result?: CandidateExamHistory };
 
-const TITLES: Record<BulkMode, string> = { move: 'Chuyển đợt cho nhiều thí sinh', transfer: 'Đổi cuộc thi cho nhiều thí sinh', remove: 'Gỡ nhiều thí sinh khỏi kỳ thi' };
-const ACTIONS: Record<BulkMode, string> = { move: 'Chuyển đợt', transfer: 'Đổi cuộc thi', remove: 'Gỡ khỏi kỳ thi' };
+const TITLES: Record<BulkMode, string> = { move: 'Chuyển đợt cho nhiều thí sinh', transfer: 'Đổi cuộc thi cho nhiều thí sinh', remove: 'Gỡ nhiều thí sinh khỏi kỳ thi', 'remove-batch': 'Gỡ đợt thi của nhiều thí sinh' };
+const ACTIONS: Record<BulkMode, string> = { move: 'Chuyển đợt', transfer: 'Đổi cuộc thi', remove: 'Gỡ khỏi kỳ thi', 'remove-batch': 'Gỡ đợt đã chọn' };
 
 /** Một thao tác cho nhiều thí sinh đã chọn: chạy lần lượt từng em, em lỗi không chặn các em khác. */
 export default function BulkRosterDialog({ mode, entries, session, sessions, round, idToken, onClose, onDone }: {
@@ -61,6 +61,10 @@ export default function BulkRosterDialog({ mode, entries, session, sessions, rou
           }) });
         } else if (mode === 'transfer') {
           await request(`${base}/transfer`, { method: 'POST', body: JSON.stringify({ targetSessionId: targetId, examDate: '', examRoom: null }) });
+        } else if (mode === 'remove-batch') {
+          const day = round && result ? resultBatchDate(round, result) : '';
+          if (!result?.id || !dates.includes(day)) throw new Error('Hãy chọn đúng đợt thi cần gỡ.');
+          await request(`/round-results/${encodeURIComponent(result.id)}?examDate=${encodeURIComponent(day)}`, { method: 'DELETE' });
         } else {
           await request(base, { method: 'DELETE' });
         }
@@ -84,7 +88,7 @@ export default function BulkRosterDialog({ mode, entries, session, sessions, rou
       <ul className="max-h-40 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm">
         {entries.map(({ candidate, result }) => <li key={`${candidate.code}-${result?.id || ''}`} className="py-0.5">
           <b>{candidate.name}</b> <span className="font-mono text-xs text-slate-500">{candidate.code}</span>
-          {round && result && mode === 'move' ? <span className="text-slate-500"> · đang ở {formatBirthDate(resultBatchDate(round, result))}</span> : null}
+          {round && result && (mode === 'move' || mode === 'remove-batch') ? <span className="text-slate-500"> · đang ở {formatBirthDate(resultBatchDate(round, result))}</span> : null}
         </li>)}
       </ul>
       {mode === 'move' && <fieldset className="grid gap-2">
@@ -104,6 +108,7 @@ export default function BulkRosterDialog({ mode, entries, session, sessions, rou
         </label>
         <p className="rounded-xl border border-sky-100 bg-sky-50 p-3 text-sm text-slate-700">Giữ hồ sơ, đơn vị đăng ký và lệ phí. Bỏ SBD, phòng và kết quả ở {session.code}. Em đã đăng ký cuộc thi mới sẽ báo lỗi riêng.</p>
       </>}
+      {mode === 'remove-batch' && <p className="rounded-xl border border-rose-100 bg-rose-50 p-3 text-sm text-rose-900">Mỗi em chỉ được gỡ khỏi đợt ghi cạnh tên. Lượt đăng ký và kết quả các đợt khác vẫn được giữ.</p>}
       {mode === 'remove' && <p className="rounded-xl border border-rose-100 bg-rose-50 p-3 text-sm text-rose-900">Gỡ các em khỏi {session.code}: bỏ lượt đăng ký và kết quả các vòng của kỳ này, dòng trên tab Sheet {session.code} được xóa. Hồ sơ chung của thí sinh vẫn giữ trên hệ thống.</p>}
       {mode !== 'move' && <label className="flex min-h-11 items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
         <input className="mt-0.5 h-4 w-4 shrink-0" type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />

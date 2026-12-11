@@ -2107,41 +2107,69 @@ def candidate_detail(request, pk):
 @api_view(['PUT', 'DELETE'])
 @permission_classes([IsManagerOrAdmin])
 def round_result_detail(request, pk):
+    from .registration_batch import batch_days, result_batch_day
+    from .registration_window import parse_date
+
     try:
         item = RoundResult.objects.select_related('participation__candidate', 'participation__session', 'exam_room').get(id=pk)
     except RoundResult.DoesNotExist:
         return Response({'error': 'Không tìm thấy dữ liệu vòng thi.'}, status=status.HTTP_404_NOT_FOUND)
 
     if request.method == 'DELETE':
-        candidate = item.participation.candidate
-        round_name = item.round_name
-        session_id_for_log = item.participation.session_id
-        if request.query_params.get('removeFromSession') == '1':
-            session_id = item.participation.session_id
-            all_sessions = list(ExamSession.objects.all())
-            existing_ids = list(candidate.session_ids or [])
-            remaining_ids = [value for value in existing_ids if value != session_id]
-            if not existing_ids:
-                existing_codes = get_contest_codes(candidate.contests)
-                remaining_ids = [session.id for session in all_sessions if session.id != session_id and session.code.upper() in existing_codes]
-            candidate.session_ids = remaining_ids
-            removed_session = next((session for session in all_sessions if session.id == session_id), None)
-            remaining_codes = {session.code.upper() for session in all_sessions if session.id in remaining_ids}
-            if removed_session and removed_session.code.upper() not in remaining_codes:
-                candidate.contests = ', '.join(code for code in get_contest_codes(candidate.contests) if code.upper() != removed_session.code.upper())
-            CandidateParticipation.objects.filter(candidate=candidate, session_id=session_id).delete()
-        else:
-            item.delete()
-        candidate.updated = timezone.localtime().strftime('%d/%m/%Y %H:%M')
-        candidate.save()
-        action = f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi toàn bộ kỳ tổ chức.' if request.query_params.get('removeFromSession') == '1' else f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi {round_name}.'
-        append_audit(f'candidate-{candidate.code}', action, request)
-        append_audit(f'session-{session_id_for_log}', action, request)
-        append_competition_scope_audit(session_id_for_log, action, request)
-        sync_session_candidate_totals()
+        with transaction.atomic():
+            try:
+                item = RoundResult.objects.select_for_update().select_related(
+                    'participation__candidate', 'participation__session',
+                ).get(pk=pk)
+            except RoundResult.DoesNotExist:
+                return Response({'error': 'Không tìm thấy dữ liệu vòng thi.'}, status=404)
+            session = item.participation.session
+            config = _session_round_config(session, item.round_id)
+            if not item.round_id and config is None:
+                config = next((entry for entry in (session.rounds or []) if isinstance(entry, dict)
+                               and entry.get('name') == item.round_name), None)
+            days = batch_days(config)
+            day = result_batch_day(item, config) if config else None
+            is_batch = len(days) > 1 and day in days
+            expected_date = request.query_params.get('examDate')
+            if expected_date is not None and (not is_batch or day != parse_date(expected_date)):
+                return Response({'error': 'Đợt thi đã thay đổi. Hãy tải lại danh sách trước khi gỡ.'}, status=409)
+            remove_from_session = request.query_params.get('removeFromSession') == '1'
+            if remove_from_session and is_batch:
+                return Response({'error': 'Hãy tải lại danh sách và chọn “Gỡ đợt thi”. Để gỡ khỏi toàn bộ kỳ, dùng Danh sách thí sinh của kỳ.'}, status=409)
+            candidate = item.participation.candidate
+            session_id_for_log = item.participation.session_id
+            if remove_from_session:
+                session_id = item.participation.session_id
+                all_sessions = list(ExamSession.objects.all())
+                existing_ids = list(candidate.session_ids or [])
+                remaining_ids = [value for value in existing_ids if value != session_id]
+                if not existing_ids:
+                    existing_codes = get_contest_codes(candidate.contests)
+                    remaining_ids = [session.id for session in all_sessions if session.id != session_id and session.code.upper() in existing_codes]
+                candidate.session_ids = remaining_ids
+                removed_session = next((session for session in all_sessions if session.id == session_id), None)
+                remaining_codes = {session.code.upper() for session in all_sessions if session.id in remaining_ids}
+                if removed_session and removed_session.code.upper() not in remaining_codes:
+                    candidate.contests = ', '.join(code for code in get_contest_codes(candidate.contests) if code.upper() != removed_session.code.upper())
+                CandidateParticipation.objects.filter(candidate=candidate, session_id=session_id).delete()
+            else:
+                room_id = item.exam_room_id
+                item.delete()
+                if room_id:
+                    from .room_sheet import mark_room_sheet_dirty
+                    mark_room_sheet_dirty(session_id_for_log)
+            candidate.updated = timezone.localtime().strftime('%d/%m/%Y %H:%M')
+            candidate.save()
+            target = 'toàn bộ kỳ tổ chức' if remove_from_session else item.round_name
+            if is_batch:
+                target = f'Đợt {days.index(day) + 1} ngày {day:%d/%m/%Y} ({item.round_name})'
+            action = f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi {target}.'
+            append_audit(f'candidate-{candidate.code}', action, request)
+            append_audit(f'session-{session_id_for_log}', action, request)
+            append_competition_scope_audit(session_id_for_log, action, request)
+            sync_session_candidate_totals()
         return Response({'candidate': serialize_candidate(candidate)})
-    from .registration_batch import batch_days, result_batch_day
-    from .registration_window import parse_date
 
     data = request.data or {}
     requested_round_id = str(data.get('roundId') or item.round_id or '').strip()
