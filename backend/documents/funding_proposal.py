@@ -235,9 +235,11 @@ def _cost_table(document, data):
     vat_amount = subtotal * vat_rate / 100 if vat_rate else _number(data.get("vatAmount"))
     other = _number(data.get("otherCost"))
     total = subtotal + vat_amount + other
+    if str(data.get("totalOverride") or "").strip():
+        total = _number(data.get("totalOverride"))
 
     summary = [("CỘNG", _money(subtotal) if subtotal else "")]
-    if vat_rate or vat_amount or other:
+    if vat_rate or vat_amount or other or total != subtotal:
         summary += [
             (f"Thuế GTGT VAT ({_trim(vat_rate)}%)" if vat_rate else "Thuế GTGT VAT ( …%)",
              _money(vat_amount) if vat_amount else ""),

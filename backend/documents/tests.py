@@ -272,6 +272,18 @@ class FundingProposalDocxTests(TestCase):
         with zipfile.ZipFile(BytesIO(content)) as archive:
             self.assertIn("word/document.xml", archive.namelist())
 
+    def test_manual_total_override_replaces_computed_total(self):
+        data = self.payload()
+        data["items"] = [{"description": "VPS", "unit": "gói", "quantity": 1, "unitPrice": 3218880}]
+        data["otherCost"] = 0
+        data["vatRate"] = 8
+        _, content = build_funding_proposal(data)
+        self.assertIn("3.476.390,4", self.document_text(content))
+        _, content = build_funding_proposal({**data, "totalOverride": 3476390})
+        text = self.document_text(content)
+        self.assertIn("3.476.390", text)
+        self.assertNotIn("3.476.390,4", text)
+
     def test_numeric_document_number_gets_the_fixed_suffix(self):
         payload = self.payload()
         payload["documentNumber"] = "46"

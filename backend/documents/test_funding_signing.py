@@ -272,6 +272,14 @@ class FundingSigningTests(TestCase):
         self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
         self.assertEqual(self.record().status, 'done')
 
+    def test_accountant_can_override_total(self):
+        self.submit()
+        self.head_c.post(self.url('sign'))
+        body = self.edited(totalOverride='3476390')
+        self.assertEqual(self.acc_c.post(self.url('edit'), body, format='json').status_code, 200)
+        self.assertEqual(self.record().payload['totalOverride'], '3476390')
+        self.assertEqual(self.acc_c.post(self.url('sign')).status_code, 200)
+
     @patch('documents.funding_archive.next_drive_number', return_value=25)
     def test_accountant_sign_follows_bndc_number(self, _mock):
         self.submit()

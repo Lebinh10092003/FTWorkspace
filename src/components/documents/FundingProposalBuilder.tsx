@@ -180,7 +180,7 @@ export default function FundingProposalBuilder({
   const currencyValid = /^[A-Z]{3}$/.test(value.currency);
 
   const totals = useMemo(() => totalsOf(value), [value]);
-  const hasExtra = Boolean(totals.vat || totals.other || Number(value.vatRate));
+  const hasExtra = Boolean(totals.vat || totals.other || Number(value.vatRate) || totals.overridden);
   const set = <K extends keyof FundingProposal>(key: K, next: FundingProposal[K]) =>
     setValue(current => ({ ...current, [key]: next }));
 
@@ -468,6 +468,9 @@ export default function FundingProposalBuilder({
                   </label>
                   <label className="block"><span className={LABEL}>Chi phí khác</span>
                     <input value={value.otherCost} onChange={e => set('otherCost', e.target.value)} inputMode="decimal" className={FIELD} />
+                  </label>
+                  <label className="block sm:col-span-2"><span className={LABEL}>Tổng cộng (tự tính {money(totals.subtotal + totals.vat + totals.other) || '0'}; nhập số khác để sửa tay, xóa để tự tính lại)</span>
+                    <input value={value.totalOverride} onChange={e => set('totalOverride', e.target.value)} placeholder="Để trống = tự tính" inputMode="decimal" className={FIELD} />
                   </label>
                 </div>
 

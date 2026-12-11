@@ -32,6 +32,7 @@ export type FundingProposal = {
   items: ProposalItem[];
   vatRate: string;
   otherCost: string;
+  totalOverride: string;
   supplier: string;
   paymentMethod: 'transfer' | 'cash';
   advanceAmount: string;
@@ -86,7 +87,7 @@ export const blankProposal = (): FundingProposal => ({
   currency: 'VND',
   documentNumber: '', issuedOn: todayIso(), kind: 'new', submissionRound: '',
   proposer: '', department: '', project: '', departmentHead: '', purpose: '',
-  approvalDeadline: '', items: [newItem(), newItem()], vatRate: '', otherCost: '',
+  approvalDeadline: '', items: [newItem(), newItem()], vatRate: '', otherCost: '', totalOverride: '',
   supplier: '', paymentMethod: 'transfer', advanceAmount: '', advanceDocument: '',
   advanceDate: '', previousApproval: '', comparison: { quantity: emptyRow(), total: emptyRow() },
   changeReason: '', adjustedTotal: '', committedAmount: '', remainingAmount: '',
@@ -161,7 +162,9 @@ export const totalsOf = (proposal: FundingProposal) => {
   const subtotal = proposal.items.reduce((sum, item) => sum + lineAmount(item, proposal.currency), 0);
   const vat = subtotal * toNumber(proposal.vatRate) / 100;
   const other = toNumber(proposal.otherCost, proposal.currency);
-  return { subtotal, vat, other, total: subtotal + vat + other };
+  const typed = String(proposal.totalOverride ?? '').trim();
+  const total = typed ? toNumber(typed, proposal.currency) : subtotal + vat + other;
+  return { subtotal, vat, other, total, overridden: Boolean(typed) };
 };
 
 /** Dotted leader used wherever the printed form leaves a blank to write on. */
@@ -198,6 +201,7 @@ export const toPayload = (proposal: FundingProposal) => ({
   documentNumber: formatProposalNumber(proposal.documentNumber),
   vatRate: toNumber(proposal.vatRate) || '',
   otherCost: toNumber(proposal.otherCost, proposal.currency) || '',
+  totalOverride: toNumber(proposal.totalOverride, proposal.currency) || '',
   advanceAmount: toNumber(proposal.advanceAmount, proposal.currency) || '',
   adjustedTotal: toNumber(proposal.adjustedTotal, proposal.currency) || '',
   committedAmount: toNumber(proposal.committedAmount, proposal.currency) || '',
@@ -223,7 +227,7 @@ export const fromPayload = (payload: Record<string, any> | null | undefined, dra
   const text = (v: unknown) => (v === undefined || v === null ? '' : String(v));
   const row = (r: any): ComparisonRow => ({ previous: text(r?.previous), current: text(r?.current), delta: text(r?.delta) });
   const merged: FundingProposal = { ...base, ...p, draftId } as FundingProposal;
-  for (const key of ['vatRate', 'otherCost', 'advanceAmount', 'adjustedTotal', 'committedAmount', 'remainingAmount', 'increaseAmount', 'approvedTotal'] as const) {
+  for (const key of ['vatRate', 'otherCost', 'totalOverride', 'advanceAmount', 'adjustedTotal', 'committedAmount', 'remainingAmount', 'increaseAmount', 'approvedTotal'] as const) {
     merged[key] = text(p[key]);
   }
   merged.driveUrl = '';
