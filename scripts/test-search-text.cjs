@@ -33,3 +33,22 @@ test('words may come in any order and across fields', () => {
   assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'an thanh cong'), true);
   assert.equal(matchesSearch(row('FT-01030', 'Đào Tự An', 'THCS Thành Công', 'FIMO'), 'fimo dao'), true);
 });
+
+test('a query typed with marks only matches the same marks', () => {
+  const { sameFullName } = loadTsModule('src/lib/searchText.ts');
+  const khanh = row('FT-00720', 'Nguyễn Minh Khanh', 'Trường THCS Trưng Vương', 'FIMO');
+  const khanhAcute = row('FT-00999', 'Nguyễn Minh Khánh', 'THCS Cầu Giấy', 'FIMO');
+  assert.equal(matchesSearch(khanh, 'Nguyễn Minh Khanh'), true);
+  assert.equal(matchesSearch(khanhAcute, 'Nguyễn Minh Khanh'), false);
+  assert.equal(matchesSearch(khanhAcute, 'Nguyễn Minh Khánh'), true);
+  // Không dấu vẫn tìm rộng như cũ.
+  assert.equal(matchesSearch(khanhAcute, 'nguyen minh khanh'), true);
+  // Dấu đặt ở chữ khác ("Thuỵ" / "Thụy") vẫn là một.
+  assert.equal(matchesSearch('Huỳnh Thuỵ Dạ Thảo', 'Huỳnh Thụy'), true);
+  // Đang gõ dở chữ cuối có dấu.
+  assert.equal(matchesSearch('Nguyễn Thị Hằng', 'Nguyễn Thị Hằ'), true);
+  assert.equal(matchesSearch('Nguyễn Thị Hằng', 'Nguyễn Thị H'), true);
+  assert.equal(sameFullName('Nguyễn Minh Khanh', 'nguyễn  minh khanh'), true);
+  assert.equal(sameFullName('Trần Nguyễn Minh Khanh', 'Nguyễn Minh Khanh'), false);
+  assert.equal(sameFullName('Nguyễn Minh Khánh', 'Nguyen Minh Khanh'), true);
+});
