@@ -187,6 +187,25 @@ class RegistrationBatchTests(TestCase):
         }, format='json').status_code, 409)
         self.assertEqual(set(first.round_results.values_list('occurrence_id', flat=True)), {'b1', 'b3'})
 
+    def test_removing_one_batch_keeps_the_other_batches(self):
+        """11/12/2026: gỡ đợt 2 của thí sinh đã thi đợt 1 từng xóa cả kết quả đợt 1."""
+        from rest_framework.test import APIClient
+        from authentication.models import UserProfile
+
+        sat = self.sat_batch_one()
+        day = self.today + timedelta(days=20)
+        add_batch(sat, self.session.rounds[0], day)
+        client = APIClient()
+        client.force_authenticate(UserProfile.objects.create(email='remove-batch@example.test', name='Admin', role='ADMIN'))
+        second = sat.round_results.get(occurrence_id='b2')
+        response = client.delete(f'/api/examination/round-results/{second.pk}?removeFromSession=1')
+        self.assertEqual(response.status_code, 200, response.data)
+        kept = RoundResult.objects.get(participation=sat)
+        self.assertEqual((kept.occurrence_id, kept.score), ('b1', '120'))
+        # The last batch left: removing it removes the registration, as before.
+        self.assertEqual(client.delete(f'/api/examination/round-results/{kept.pk}?removeFromSession=1').status_code, 200)
+        self.assertFalse(CandidateParticipation.objects.filter(pk=sat.pk).exists())
+
     def test_manual_enrollment_can_choose_batch_without_assigning_room(self):
         from rest_framework.test import APIClient
         from authentication.models import UserProfile

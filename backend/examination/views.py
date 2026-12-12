@@ -2116,8 +2116,15 @@ def round_result_detail(request, pk):
         candidate = item.participation.candidate
         round_name = item.round_name
         session_id_for_log = item.participation.session_id
-        if request.query_params.get('removeFromSession') == '1':
+        # A round held in several batches: removing one batch keeps the pupil's
+        # other batches (a result of batch 1 was lost on 11/12/2026).
+        other_batch = bool(item.round_id) and bool(item.exam_date) and RoundResult.objects.filter(
+            participation=item.participation, round_id=item.round_id,
+        ).exclude(pk=item.pk).exclude(exam_date='').exists()
+        remove_from_session = request.query_params.get('removeFromSession') == '1' and not other_batch
+        if remove_from_session:
             session_id = item.participation.session_id
+            school_group = item.participation.school_registration
             all_sessions = list(ExamSession.objects.all())
             existing_ids = list(candidate.session_ids or [])
             remaining_ids = [value for value in existing_ids if value != session_id]
@@ -2130,11 +2137,17 @@ def round_result_detail(request, pk):
             if removed_session and removed_session.code.upper() not in remaining_codes:
                 candidate.contests = ', '.join(code for code in get_contest_codes(candidate.contests) if code.upper() != removed_session.code.upper())
             CandidateParticipation.objects.filter(candidate=candidate, session_id=session_id).delete()
+            from .transfer import refresh_school_group
+            refresh_school_group(school_group)
         else:
+            if other_batch:
+                from .registration_window import parse_date
+                day = parse_date(str(item.exam_date)[:10])
+                round_name = f'đợt thi {day:%d/%m/%Y} ({item.round_name})' if day else item.round_name
             item.delete()
         candidate.updated = timezone.localtime().strftime('%d/%m/%Y %H:%M')
         candidate.save()
-        action = f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi toàn bộ kỳ tổ chức.' if request.query_params.get('removeFromSession') == '1' else f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi {round_name}.'
+        action = f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi toàn bộ kỳ tổ chức.' if remove_from_session else f'Gỡ thí sinh {candidate.code} ({candidate.name}) khỏi {round_name}.'
         append_audit(f'candidate-{candidate.code}', action, request)
         append_audit(f'session-{session_id_for_log}', action, request)
         append_competition_scope_audit(session_id_for_log, action, request)
