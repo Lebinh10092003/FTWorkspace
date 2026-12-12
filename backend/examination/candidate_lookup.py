@@ -38,7 +38,10 @@ KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 RATE_WINDOW = 600
 MAX_REQUESTS = 60
 MAX_FAILURES = 15
-NOT_FOUND = 'Không tìm thấy thí sinh khớp với thông tin đã nhập. Vui lòng kiểm tra lại họ tên, email (và số báo danh khi tra cứu điểm).'
+NOT_FOUND = ('Không tìm thấy thí sinh khớp với họ tên và ngày sinh (hoặc số báo danh) đã nhập trong cuộc thi này. '
+             'Vui lòng kiểm tra lại các thông tin này.')
+NOT_REGISTERED = 'Không tìm thấy thí sinh này trong danh sách của cuộc thi đã chọn. Vui lòng kiểm tra lại ô Cuộc thi.'
+FIELD_LABELS = {'name': 'Họ và tên', 'birthDate': 'Ngày sinh', 'sbd': 'Số báo danh', 'phone': 'Số điện thoại', 'email': 'Email'}
 
 
 def _throttle():
@@ -68,18 +71,70 @@ def _limited(request):
     return None
 
 
-def _failed(request, message, code=status.HTTP_404_NOT_FOUND):
+def _failed(request, message, code=status.HTTP_404_NOT_FOUND, **extra):
     _bump(_client_key(request, 'fail'))
-    return Response({'error': message}, status=code)
+    return Response({'error': message, **extra}, status=code)
 
 
 def _digits(value):
+    """Số điện thoại về dạng 0xxxxxxxxx: nhận +84, 0084, +84 (0), thiếu số 0 đầu, dấu chấm/cách/gạch."""
     digits = re.sub(r'\D', '', str(value or ''))
-    return '0' + digits[2:] if digits.startswith('84') and len(digits) == 11 else digits
+    digits = re.sub(r'^00(?=84)', '', digits)
+    if digits.startswith('84') and len(digits) in (11, 12):
+        digits = digits[2:]
+    return '0' + digits if len(digits) == 9 and not digits.startswith('0') else digits
 
 
 def _phones(value):
-    return {_digits(part) for part in re.split(r'[,;/\n]|\s{2,}', str(value or '')) if len(_digits(part)) >= 9}
+    return {_digits(part) for part in re.split(r'[,;/\n]|\s{2,}|\s[-–]\s', str(value or '')) if len(_digits(part)) >= 9}
+
+
+def _mailbox(value):
+    """Địa chỉ để so sánh: Gmail bỏ qua dấu chấm và phần sau dấu "+" (ten.ho@ = tenho@)."""
+    local, _, domain = str(value or '').strip().lower().partition('@')
+    if domain in ('gmail.com', 'googlemail.com'):
+        local, domain = local.split('+')[0].replace('.', ''), 'gmail.com'
+    return f'{local}@{domain}'
+
+
+def _sbd_key(value):
+    """"ft 150609", "FT-150609" và "150609" là cùng một số báo danh."""
+    return re.sub(r'[^a-z0-9]', '', str(value or '').casefold()).removeprefix('ft')
+
+
+def _compare(candidate, entered, sbds, mode):
+    """(ô đúng, ô sai, ô mà hồ sơ chưa có dữ liệu để so) của một hồ sơ với thông tin đã nhập."""
+    right, wrong, unknown = [], [], []
+    emails = {_mailbox(item) for item in EMAIL.findall(candidate.email or '')}
+    known = {'name': {normalise_str(candidate.name)}, 'birthDate': {parse_dob(candidate.birth_date)} - {None, ''},
+             'sbd': sbds, 'phone': _phones(candidate.phone), 'email': emails}
+    for field, value in entered.items():
+        if not value:
+            continue
+        # Tra cứu điểm phải khớp cả ngày sinh và SBD, hồ sơ thiếu thì không coi là khớp.
+        if not known[field] and not (mode == 'score' and field in ('birthDate', 'sbd')):
+            unknown.append(field)
+        else:
+            (right if value in known[field] else wrong).append(field)
+    return right, wrong, unknown
+
+
+def _identified(right):
+    """Đúng hai trong ba: họ tên, ngày sinh, SBD — đủ để chỉ ra ô còn lại bị sai."""
+    return len({'name', 'birthDate', 'sbd'} & set(right)) >= 2
+
+
+def _field_errors(wrong):
+    return {field: f'{FIELD_LABELS[field]} không khớp với hồ sơ đăng ký.' for field in wrong}
+
+
+def _mismatch_message(right, wrong, mode):
+    identity = ' và '.join({**FIELD_LABELS, 'name': 'Họ tên'}[field].lower() for field in ('name', 'birthDate', 'sbd') if field in right)
+    labels = ', '.join(FIELD_LABELS[field] for field in wrong)
+    required = {'name', 'birthDate', 'sbd'} if mode == 'score' else {'name'}
+    advice = 'Vui lòng kiểm tra lại.' if required & set(wrong) else 'Vui lòng sửa lại hoặc để trống ô này.' if len(wrong) == 1 \
+        else 'Vui lòng sửa lại hoặc để trống các ô này.'
+    return f'{identity[:1].upper()}{identity[1:]} đã đúng, nhưng {labels} chưa khớp với hồ sơ đăng ký. {advice}'
 
 
 def _date(value):
@@ -278,55 +333,52 @@ def candidate_lookup(request):
                    else 'Vui lòng nhập họ tên và ngày sinh hoặc số báo danh của thí sinh.')
         return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
     if email and not EMAIL.fullmatch(email):
-        return Response({'error': 'Email không hợp lệ.'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'error': 'Email chưa đúng mẫu (ví dụ ten@gmail.com).', 'fieldErrors': {'email': 'Email chưa đúng mẫu.'}},
+                        status=status.HTTP_400_BAD_REQUEST)
     if mode == 'score' and not sbd:
         return Response({'error': 'Vui lòng nhập số báo danh để tra cứu điểm.'}, status=status.HTTP_400_BAD_REQUEST)
     birth_iso = parse_dob(birth) if birth else None
     if birth and (not birth_iso or len(birth_iso) != 10):
-        return Response({'error': 'Ngày sinh không hợp lệ (dd/mm/yyyy).'}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'error': 'Ngày sinh không hợp lệ (dd/mm/yyyy).', 'fieldErrors': {'birthDate': 'Ngày sinh không hợp lệ.'}},
+                        status=status.HTTP_400_BAD_REQUEST)
 
-    matches = []
-    last = normalise_str(name).split()[-1]
-    pool = Candidate.objects.all()
+    session_id = _session_filter(data)
+    entered = {'name': normalise_str(name), 'birthDate': birth_iso, 'sbd': _sbd_key(sbd), 'phone': phone,
+               'email': _mailbox(email) if email else ''}
+    sbds = {}
     if sbd:
-        pool = pool.filter(participations__round_results__sbd__iexact=sbd,
-                           participations__session_id=_session_filter(data)).distinct()
-    for candidate in pool:
-        if not normalise_str(candidate.name).endswith(last):
-            continue
-        if email and email not in {item.lower() for item in EMAIL.findall(candidate.email or '')}:
-            continue
-        if normalise_str(candidate.name) != normalise_str(name):
-            continue
-        if phone and phone not in _phones(candidate.phone):
-            continue
-        if birth_iso and parse_dob(candidate.birth_date) != birth_iso:
-            continue
-        matches.append(candidate)
+        for candidate_id, number, eligibility in RoundResult.objects.filter(participation__session_id=session_id).exclude(
+                sbd='').values_list('participation__candidate_id', 'sbd', 'eligibility'):
+            if _sbd_key(number) and not not_taking_part(RoundResult(eligibility=eligibility)):
+                sbds.setdefault(candidate_id, set()).add(_sbd_key(number))
+    compared = [(candidate, *_compare(candidate, entered, sbds.get(candidate.pk, set()), mode))
+                for candidate in Candidate.objects.filter(participations__session_id=session_id).distinct()]
+    identified = [item for item in compared if _identified(item[1])]
+    # Khớp hoàn toàn trước; không có thì nhận hồ sơ chưa ghi SĐT/email (không có gì để so).
+    matches = ([item[0] for item in identified if not item[2] and not item[3]]
+               or [item[0] for item in identified if not item[2]])
+    if not matches and identified:
+        _, right, wrong, _ = min(identified, key=lambda item: len(item[2]))
+        return _failed(request, _mismatch_message(right, wrong, mode), fieldErrors=_field_errors(wrong))
     if not matches:
+        elsewhere = birth_iso and any(
+            normalise_str(candidate.name) == entered['name'] and parse_dob(candidate.birth_date) == birth_iso
+            for candidate in Candidate.objects.only('id', 'name', 'birth_date'))
+        if elsewhere:
+            return _failed(request, NOT_REGISTERED, fieldErrors={'sessionId': 'Thí sinh không có trong danh sách của cuộc thi này.'})
         return _failed(request, NOT_FOUND)
 
     today = timezone.localdate()
     competitions = _competitions()
     people = []
     for candidate in matches:
-        participations = _participations().filter(candidate=candidate).order_by('session__sort_key')
-        if _session_filter(data):
-            participations = participations.filter(session_id=_session_filter(data))
-        participations = list(participations)
-        if not participations and _session_filter(data):
-            continue
-        if sbd and not any(clean_txt(r.sbd).casefold() == sbd.casefold() and not not_taking_part(r)
-                           for p in participations for r in p.round_results.all()):
-            continue
+        participations = list(_participations().filter(candidate=candidate, session_id=session_id).order_by('session__sort_key'))
         people.append({
             'code': candidate.code, 'name': candidate.name, 'birthDate': _date(candidate.birth_date),
             'grade': candidate.grade or '', 'className': candidate.class_name or '', 'school': candidate.school or '',
             'phone': candidate.phone or '', 'email': candidate.email or '',
             'participations': [_participation_payload(p, competitions, mode, today) for p in participations],
         })
-    if not people:
-        return _failed(request, NOT_FOUND)
     if len(people) > 1:
         return Response({'error': 'Có nhiều hồ sơ khớp. Vui lòng nhập thêm email, ngày sinh hoặc SBD đã đăng ký.',
                          'needEmail': True}, status=status.HTTP_409_CONFLICT)

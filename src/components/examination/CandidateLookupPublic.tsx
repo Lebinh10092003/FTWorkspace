@@ -4,6 +4,7 @@ import LookupCorrectionDialog from './LookupCorrectionDialog';
 import { competitionIdentity } from './competitionIdentity';
 import { daysLeft, deadlineText, fitsGrade } from './registrationOffers';
 import type { CompetitionOption } from './registrationConfig';
+import { formatPersonName } from './ui';
 
 /* Trang công khai /khaothi/thongtinthisinh (chốt 08/12/2026).
    Hai cổng ở menu trên cùng (Học sinh/Phụ huynh mặc định, Nhà trường), mỗi cổng hai nút:
@@ -30,21 +31,40 @@ const NAVY = '#17385e';
 const BLUE = '#0863bc';
 const MUTED = '#647a99';
 const input = 'mt-1.5 min-h-12 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base text-slate-900 outline-none transition focus:border-[#0863bc] focus:ring-4 focus:ring-blue-100 sm:text-sm';
+const inputWrong = 'border-rose-500! bg-rose-50! focus:ring-rose-100!';
 const MODE_LABEL: Record<Mode, string> = { info: 'Tra cứu thông tin dự thi', score: 'Tra cứu điểm' };
+
+// Máy chủ chỉ ra ô nào chưa khớp hồ sơ (fieldErrors); cảnh báo hiện ngay trên ô đó.
+type FieldErrors = Record<string, string>;
+class LookupError extends Error {
+  readonly fields: FieldErrors;
+  constructor(message: string, fields: FieldErrors) { super(message); this.fields = fields; }
+}
 
 async function postLookup<T>(path: string, body: Record<string, string>): Promise<T> {
   const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Không tra cứu được. Vui lòng thử lại.');
+  if (!response.ok) throw new LookupError(data.error || 'Không tra cứu được. Vui lòng thử lại.', data.fieldErrors || {});
   return data as T;
 }
 
-function Field({ label, required, hint, children }: { label: string; required?: boolean; hint?: string; children: React.ReactNode }) {
+function Field({ label, required, hint, error, children }: { label: string; required?: boolean; hint?: string; error?: string; children: React.ReactNode }) {
   return <label className="block text-sm font-bold" style={{ color: NAVY }}>
     {label}{required && <span className="text-rose-600"> *</span>}
+    {error && <span className="mt-1 block text-xs font-semibold text-rose-600">{error}</span>}
     {children}
     {hint && <span className="mt-1 block text-xs font-normal" style={{ color: MUTED }}>{hint}</span>}
   </label>;
+}
+
+/** "31072015", "31-7-2015", "2015-07-31" → "31/07/2015"; đang gõ dở thì chia theo số đã có. */
+function birthDateText(value: string) {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const delimited = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(value);
+  const digits = value.replace(/\D/g, '').slice(0, 8);
+  return (iso ? [iso[3], iso[2], iso[1]]
+    : delimited ? [delimited[1].padStart(2, '0'), delimited[2].padStart(2, '0'), delimited[3]]
+      : [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean)).join('/');
 }
 
 function InfoRows({ rows, profile = false }: { rows: Array<[string, string | undefined]>; profile?: boolean }) {
@@ -431,6 +451,8 @@ export default function CandidateLookupPublic() {
   const [error, setError] = useState('');
   // Kỳ chưa mở tra cứu điểm (tạm tắt 10/12/2026): báo "Thông tin đang cập nhật" thay vì lỗi.
   const [notice, setNotice] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const formRef = useRef<HTMLFormElement>(null);
   const [people, setPeople] = useState<LookupCandidate[] | null>(null);
   const [school, setSchool] = useState<{ school: string; students: SchoolStudent[] } | null>(null);
   const [shownMode, setShownMode] = useState<Mode>('info');
@@ -453,22 +475,32 @@ export default function CandidateLookupPublic() {
     return () => controller.abort();
   }, []);
 
-  const set = (key: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setFields(current => ({ ...current, [key]: event.target.value }));
+  const clearWrong = (key: string) => setFieldErrors(current => current[key] ? { ...current, [key]: '' } : current);
+  const check = (key: keyof typeof fields) => ({ name: key, 'aria-invalid': fieldErrors[key] ? true : undefined, className: fieldErrors[key] ? `${input} ${inputWrong}` : input });
+  const set = (key: keyof typeof fields) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => { setFields(current => ({ ...current, [key]: event.target.value })); clearWrong(key); };
+  // Bộ gõ tiếng Việt (Telex của Windows) giữ lại các số vừa gõ; web ghi đè nội dung ô lúc đó làm số bị lặp.
+  // Khi bộ gõ đã tham gia thì giữ nguyên chữ người dùng gõ, chỉ định dạng dd/mm/yyyy lúc rời ô hoặc tra cứu.
+  const imeTyping = useRef(false);
+  const finishBirthDate = () => {
+    imeTyping.current = false;
+    setFields(current => ({ ...current, birthDate: birthDateText(current.birthDate) }));
+  };
   const setBirthDate = (event: React.ChangeEvent<HTMLInputElement>) => {
     const field = event.currentTarget;
     const value = field.value;
+    if (imeTyping.current || (event.nativeEvent as InputEvent).isComposing) {
+      setFields(current => ({ ...current, birthDate: value }));
+      clearWrong('birthDate');
+      return;
+    }
     const caret = field.selectionStart ?? value.length;
     const editingMiddle = caret < value.length;
     const deleting = (event.nativeEvent as InputEvent).inputType?.startsWith('delete');
-    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-    const delimited = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/.exec(value);
     const digits = value.replace(/\D/g, '').slice(0, 8);
-    const parts = iso ? [iso[3], iso[2], iso[1]]
-      : delimited ? [delimited[1].padStart(2, '0'), delimited[2].padStart(2, '0'), delimited[3]]
-        : [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean);
     const addSeparator = !editingMiddle && !deleting && (digits.length === 2 || digits.length === 4);
-    const birthDate = parts.join('/') + (addSeparator ? '/' : '');
+    const birthDate = birthDateText(value) + (addSeparator ? '/' : '');
     setFields(current => ({ ...current, birthDate }));
+    clearWrong('birthDate');
 
     if (editingMiddle) {
       const digitCount = value.slice(0, caret).replace(/\D/g, '').length;
@@ -478,11 +510,11 @@ export default function CandidateLookupPublic() {
       });
     }
   };
-  const reset = () => { setPeople(null); setSchool(null); setError(''); setNotice(''); setSchoolFilter(''); };
+  const reset = () => { setPeople(null); setSchool(null); setError(''); setNotice(''); setFieldErrors({}); setSchoolFilter(''); };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    setError(''); setNotice('');
+    setError(''); setNotice(''); setFieldErrors({});
     if (mode === 'score' && chosen && !chosen.modes.includes('score')) {
       setPeople(null); setSchool(null);
       setNotice('Kết quả thi: Thông tin đang cập nhật.');
@@ -493,9 +525,13 @@ export default function CandidateLookupPublic() {
       return;
     }
     setBusy(true);
+    // Bấm Enter thì ô đang gõ chưa mất focus: chuẩn hóa họ tên và ngày sinh ngay tại đây.
+    const name = formatPersonName(fields.name);
+    const birthDate = birthDateText(fields.birthDate);
+    setFields(current => ({ ...current, name, birthDate }));
     try {
       if (portal === 'student') {
-        const data = await postLookup<{ candidates: LookupCandidate[] }>('/api/public/examination/lookup/candidate', { mode, name: fields.name, email: fields.email, phone: fields.phone, birthDate: fields.birthDate, sbd: fields.sbd, sessionId: fields.sessionId });
+        const data = await postLookup<{ candidates: LookupCandidate[] }>('/api/public/examination/lookup/candidate', { mode, name, email: fields.email, phone: fields.phone, birthDate, sbd: fields.sbd, sessionId: fields.sessionId });
         setPeople(data.candidates); setSchool(null);
       } else {
         const data = await postLookup<{ school: string; students: SchoolStudent[] }>('/api/public/examination/lookup/school', { mode, key: fields.key, sessionId: fields.sessionId });
@@ -505,6 +541,10 @@ export default function CandidateLookupPublic() {
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'Không tra cứu được.');
       setPeople(null); setSchool(null);
+      const fieldsToFix = problem instanceof LookupError ? problem.fields : {};
+      setFieldErrors(fieldsToFix);
+      const first = Object.keys(fieldsToFix)[0];
+      if (first) (formRef.current?.elements.namedItem(first) as HTMLElement | null)?.focus();
     } finally { setBusy(false); }
   };
 
@@ -513,6 +553,7 @@ export default function CandidateLookupPublic() {
   const pickCompetition = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const next = competitions.find(item => item.sessionId === event.target.value);
     setFields(current => ({ ...current, sessionId: event.target.value }));
+    clearWrong('sessionId');
     if (next && mode === 'info' && !next.modes.includes('info') && next.modes.length) { setMode(next.modes[0]); reset(); }
   };
   const schoolCodes = useMemo(() => [...new Set((school?.students || []).map(item => item.competitionCode))], [school]);
@@ -530,8 +571,8 @@ export default function CandidateLookupPublic() {
     return new Set(byDeadline.filter(item => !joined.has(item.code.toUpperCase()) && fitsGrade(item, person.grade)).map(item => item.code));
   }, [people, byDeadline]);
   const chosenLabel = chosen ? `${chosen.code} · ${chosen.session}` : '';
-  const competitionField = <Field label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : undefined)}>
-    <select required value={fields.sessionId} onChange={pickCompetition} className={input}>
+  const competitionField = <Field error={fieldErrors.sessionId} label="Cuộc thi" required hint={chosen?.note || (chosen ? `Đang mở: ${chosen.modes.map(item => MODE_LABEL[item].toLowerCase()).join(', ')}.` : undefined)}>
+    <select required value={fields.sessionId} onChange={pickCompetition} {...check('sessionId')}>
       <option value="">--</option>
       {competitions.map(item => <option key={item.sessionId} value={item.sessionId}>{item.code} · {item.name} ({item.session})</option>)}
     </select>
@@ -562,7 +603,7 @@ export default function CandidateLookupPublic() {
             <p className="text-[11px] tracking-wide" style={{ color: '#2875bf' }}>FERMATTECH · KHẢO THÍ · {portal === 'school' ? 'NHÀ TRƯỜNG' : 'HỌC SINH / PHỤ HUYNH'}</p>
             <h1 className="mt-2 text-2xl font-bold sm:text-3xl" style={{ color: BLUE }}>Tra cứu thông tin thí sinh</h1>
           </div>
-          <form onSubmit={submit} className="space-y-5 px-5 py-6 sm:px-8">
+          <form ref={formRef} onSubmit={submit} className="space-y-5 px-5 py-6 sm:px-8">
             <div className="grid grid-cols-2 gap-2 sm:max-w-md">
               {(['info', 'score'] as Mode[]).map(value => <button key={value} type="button" aria-pressed={mode === value} disabled={!modeOpen(value)}
                 title={modeOpen(value) ? undefined : 'Cuộc thi đã chọn chưa mở mục này'} onClick={() => { setMode(value); reset(); }}
@@ -574,13 +615,13 @@ export default function CandidateLookupPublic() {
             </p>}
             {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>
-              <Field label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} className={input} /></Field>
-              <Field label="Ngày sinh" required={mode === 'score'} hint="Nhập 8 chữ số theo thứ tự ngày, tháng, năm.">
-                <input required={mode === 'score'} inputMode="numeric" autoComplete="bday" placeholder="dd/mm/yyyy" pattern="[0-9]{2}/[0-9]{2}/[0-9]{4}" value={fields.birthDate} onChange={setBirthDate} className={input} />
+              <Field error={fieldErrors.name} label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} onBlur={() => setFields(current => ({ ...current, name: formatPersonName(current.name) }))} {...check('name')} /></Field>
+              <Field error={fieldErrors.birthDate} label="Ngày sinh" required={mode === 'score'} hint="Nhập 8 chữ số theo thứ tự ngày, tháng, năm.">
+                <input required={mode === 'score'} inputMode="numeric" autoComplete="bday" placeholder="dd/mm/yyyy" pattern="[0-9]{1,2}[.\/\-]?[0-9]{1,2}[.\/\-]?[0-9]{4}" value={fields.birthDate} onChange={setBirthDate} onCompositionStart={() => { imeTyping.current = true; }} onBlur={finishBirthDate} {...check('birthDate')} />
               </Field>
-              <Field label="Số báo danh (SBD)" required={mode === 'score'}><input required={mode === 'score'} autoCapitalize="characters" spellCheck={false} value={fields.sbd} onChange={set('sbd')} className={input} /></Field>
-              <Field label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} className={input} /></Field>
-              <Field label="Email đã đăng ký"><input type="email" autoComplete="email" value={fields.email} onChange={set('email')} className={input} /></Field>
+              <Field error={fieldErrors.sbd} label="Số báo danh (SBD)" required={mode === 'score'}><input required={mode === 'score'} autoCapitalize="characters" spellCheck={false} value={fields.sbd} onChange={set('sbd')} {...check('sbd')} /></Field>
+              <Field error={fieldErrors.phone} label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} {...check('phone')} /></Field>
+              <Field error={fieldErrors.email} label="Email đã đăng ký"><input type="email" autoComplete="email" value={fields.email} onChange={set('email')} {...check('email')} /></Field>
             </div> : <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>
               <Field label="Mã khóa của trường" required hint="Mã do Ban Tổ chức cấp cho nhà trường, dạng XXXX-XXXX-XXXX."><input required autoComplete="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX" value={fields.key} onChange={set('key')} className={`${input} uppercase tracking-widest`} /></Field>

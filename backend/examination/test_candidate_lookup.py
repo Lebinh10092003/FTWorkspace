@@ -202,6 +202,47 @@ class CandidateLookupTests(TestCase):
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', phone='0999999999').status_code, 404)
         self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', email='me@example.test', birthDate='03/05/2014').status_code, 404)
 
+    def test_other_ways_of_writing_the_same_phone_email_and_sbd_match(self):
+        self.candidate.email = 'nguyenhien93xm@gmail.com'
+        self.candidate.save()
+        for phone in ('0912.345.678', '+0912345678', '+84 (0) 912 345 678', '0084912345678', '912345678', '84912345678'):
+            self.assertEqual(self.lookup(name='nguyễn minh khôi', sbd='FT150003', birthDate='', phone=phone).status_code, 200, phone)
+        for email in ('nguyenhien93.xm@gmail.com', 'Nguyen.Hien93xm+thi@googlemail.com'):
+            self.assertEqual(self.lookup(name='nguyễn minh khôi', sbd='FT150003', birthDate='', email=email).status_code, 200, email)
+        for sbd in ('ft 150003', 'FT-150003', '150003', ' FT150003 '):
+            self.assertEqual(self.lookup(name='nguyễn minh khôi', sbd=sbd, birthDate='').status_code, 200, sbd)
+
+    def test_a_wrong_field_is_named_when_the_candidate_is_identified(self):
+        right = {'name': 'Nguyễn Minh Khôi', 'sbd': 'FT150003', 'birthDate': '02/05/2014'}
+        cases = [({'email': 'nham@example.test'}, ['email']), ({'phone': '0999999999'}, ['phone']),
+                 ({'birthDate': '03/05/2014'}, ['birthDate']), ({'sbd': 'FT159999'}, ['sbd']), ({'name': 'Nguyễn Minh Khoa'}, ['name']),
+                 ({'phone': '0999999999', 'email': 'nham@example.test'}, ['phone', 'email'])]
+        for mode in ('info', 'score'):
+            for change, wrong in cases:
+                caches['lookup_throttle'].clear()
+                response = self.lookup(mode=mode, **{**right, **change})
+                self.assertEqual((response.status_code, list(response.data.get('fieldErrors') or [])), (404, wrong), (mode, change))
+        response = self.lookup(**{**right, 'email': 'nham@example.test'})
+        self.assertIn('Email chưa khớp', response.data['error'])
+        self.assertIn('để trống', response.data['error'])
+        self.assertEqual(response.data['fieldErrors'], {'email': 'Email không khớp với hồ sơ đăng ký.'})
+        # Không lộ giá trị đúng của hồ sơ.
+        self.assertNotIn('me@example.test', str(response.data))
+        # Chỉ đúng họ tên thì không chỉ ra ô sai.
+        self.assertNotIn('fieldErrors', self.lookup(name='Nguyễn Minh Khôi', birthDate='03/05/2014').data)
+
+    def test_contact_missing_from_the_profile_does_not_block_the_lookup(self):
+        response = self.lookup(name='Nguyễn Tuấn Anh', birthDate='01/03/2016', phone='0912345678')
+        self.assertEqual(response.status_code, 200, response.data)
+        self.candidate.birth_date = ''
+        self.candidate.save()
+        self.assertEqual(self.lookup(name='Nguyễn Minh Khôi', sbd='FT150003', birthDate='02/05/2014', mode='score').status_code, 404)
+
+    def test_candidate_of_another_competition_is_told_to_check_the_competition(self):
+        self.add_second_competition()
+        response = self.lookup(name='Nguyễn Tuấn Anh', birthDate='01/03/2016', sessionId='fieo-l')
+        self.assertEqual((response.status_code, list(response.data['fieldErrors'])), (404, ['sessionId']))
+
     def test_score_lookup_needs_the_candidate_sbd_and_hides_unreleased_scores(self):
         self.assertEqual(self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test').status_code, 400)
         self.assertEqual(self.lookup(mode='score', name='Nguyễn Minh Khôi', email='me@example.test', sbd='130099').status_code, 404)
