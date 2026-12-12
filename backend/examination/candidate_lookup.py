@@ -31,7 +31,7 @@ from .models import Candidate, CandidateParticipation, Competition, RoundResult,
 from .lookup_settings import DEFAULT_INFO_FIELDS, DEFAULT_SCORE_FIELDS, clean_url, lookup_settings, session_settings
 from .registration_batch import batch_days, result_batch_day
 from .round_scoring import round_config, score_release_date
-from .sync import clean_txt, format_sheet_date, normalise_str, parse_dob, parse_exam_date
+from .sync import clean_txt, format_sheet_date, mailbox_key, normalise_str, parse_dob, parse_exam_date
 
 EMAIL = re.compile(r'[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+')
 KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
@@ -89,14 +89,6 @@ def _phones(value):
     return {_digits(part) for part in re.split(r'[,;/\n]|\s{2,}|\s[-–]\s', str(value or '')) if len(_digits(part)) >= 9}
 
 
-def _mailbox(value):
-    """Địa chỉ để so sánh: Gmail bỏ qua dấu chấm và phần sau dấu "+" (ten.ho@ = tenho@)."""
-    local, _, domain = str(value or '').strip().lower().partition('@')
-    if domain in ('gmail.com', 'googlemail.com'):
-        local, domain = local.split('+')[0].replace('.', ''), 'gmail.com'
-    return f'{local}@{domain}'
-
-
 def _sbd_key(value):
     """"ft 150609", "FT-150609" và "150609" là cùng một số báo danh."""
     return re.sub(r'[^a-z0-9]', '', str(value or '').casefold()).removeprefix('ft')
@@ -105,7 +97,7 @@ def _sbd_key(value):
 def _compare(candidate, entered, sbds, mode):
     """(ô đúng, ô sai, ô mà hồ sơ chưa có dữ liệu để so) của một hồ sơ với thông tin đã nhập."""
     right, wrong, unknown = [], [], []
-    emails = {_mailbox(item) for item in EMAIL.findall(candidate.email or '')}
+    emails = {mailbox_key(item) for item in EMAIL.findall(candidate.email or '')}
     known = {'name': {normalise_str(candidate.name)}, 'birthDate': {parse_dob(candidate.birth_date)} - {None, ''},
              'sbd': sbds, 'phone': _phones(candidate.phone), 'email': emails}
     for field, value in entered.items():
@@ -344,7 +336,7 @@ def candidate_lookup(request):
 
     session_id = _session_filter(data)
     entered = {'name': normalise_str(name), 'birthDate': birth_iso, 'sbd': _sbd_key(sbd), 'phone': phone,
-               'email': _mailbox(email) if email else ''}
+               'email': mailbox_key(email) if email else ''}
     sbds = {}
     if sbd:
         for candidate_id, number, eligibility in RoundResult.objects.filter(participation__session_id=session_id).exclude(

@@ -36,6 +36,14 @@ def valid_candidate_name(value):
     text = clean_txt(value)
     return any(char.isalpha() for char in text) and text.casefold() not in {'n/a', 'na', 'null', 'none'}
 
+def mailbox_key(value):
+    """Địa chỉ để so sánh: Gmail bỏ qua dấu chấm và phần sau dấu "+" (ten.ho@ = tenho@)."""
+    local, _, domain = str(value or '').strip().lower().partition('@')
+    if domain in ('gmail.com', 'googlemail.com'):
+        local, domain = local.split('+')[0].replace('.', ''), 'gmail.com'
+    return f'{local}@{domain}'
+
+
 def normalise_str(value):
     text = clean_txt(value).casefold().replace(chr(273), 'd')
     text = unicodedata.normalize('NFD', text)

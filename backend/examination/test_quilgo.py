@@ -77,6 +77,14 @@ class QuilgoWebhookTests(TestCase):
             self.assertTrue(entry['submittedAt'] and entry['submissionUncertain'])
             self.assertEqual(entry['score'], '')  # an uncertain submission never writes a score
 
+    def test_gmail_address_with_other_dots_is_the_same_candidate(self):
+        candidate = self.results['FT-Q1'].participation.candidate
+        candidate.email = 'nguyenhien93.xm@gmail.com'
+        candidate.save()
+        self.post({'email': 'nguyenhien93xm@gmail.com', 'name': 'x', 'test': 'FIMO'})
+        item = QuilgoSubmission.objects.get()
+        self.assertEqual((item.status, item.result_id), (QuilgoSubmission.STATUS_MATCHED, self.results['FT-Q1'].pk))
+
     def test_unknown_email_is_kept_for_the_manager(self):
         self.assertEqual(self.post({'email': 'la@example.test'}).data['status'], QuilgoSubmission.STATUS_UNMATCHED)
 

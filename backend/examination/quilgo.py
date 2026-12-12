@@ -28,6 +28,7 @@ from authentication.models import SystemConfig
 from authentication.permissions import IsWorkspaceAuthenticated
 
 from .models import QuilgoSubmission, RoundResult
+from .sync import mailbox_key
 
 CONFIG_KEY = 'quilgo-webhook'
 EMAIL = re.compile(r'[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+')
@@ -107,6 +108,11 @@ def match_submission(submission):
         # A profile may hold two addresses ("a@x.com, b@y.com"); match any one of them exactly.
         results = [r for r in scope.filter(participation__candidate__email__icontains=submission.email)
                    if submission.email.lower() in {e.lower() for e in EMAIL.findall(r.participation.candidate.email or '')}]
+        if not results and mailbox_key(submission.email).endswith('@gmail.com'):
+            # Same Gmail inbox written another way (dots): the link keeps the address it was created with.
+            key = mailbox_key(submission.email)
+            results = [r for r in scope.filter(participation__candidate__email__icontains='gmail')
+                       if key in {mailbox_key(e) for e in EMAIL.findall(r.participation.candidate.email or '')}]
     elif submission.name:
         # Links created by name only (pupils without an e-mail of their own).
         results = [r for r in scope if _norm(r.participation.candidate.name) == _norm(submission.name)]
