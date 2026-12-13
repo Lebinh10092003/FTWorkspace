@@ -4,7 +4,7 @@ import ConfirmModal from '../ConfirmModal';
 
 type Correction = {
   id: string; code: string; name: string; competition: string; session: string;
-  label: string; manual: boolean; previousValue: string; proposedValue: string; createdAt: string;
+  label: string; manual: boolean; previousValue: string; currentValue: string; proposedValue: string; createdAt: string;
 };
 type Queue = { canReview: boolean; pending: number; requests: Correction[] };
 
@@ -55,7 +55,8 @@ export default function LookupCorrectionQueue({ token }: { token: string }) {
         <p className="text-sm text-slate-600">{item.competition} · {item.session} · {item.createdAt}</p>
         <p className="font-semibold">{item.label}</p>
         <dl className="grid gap-2 text-sm sm:grid-cols-2">
-          {!item.manual && <div><dt className="text-slate-600">Trước khi yêu cầu</dt><dd className="mt-1 break-words">{item.previousValue || '—'}</dd></div>}
+          {!item.manual && <div><dt className="text-slate-600">Hồ sơ hiện tại</dt><dd className="mt-1 break-words">{item.currentValue || '—'}</dd>
+            {item.currentValue !== item.previousValue && <dd className="mt-1 break-words text-slate-600">Lúc gửi yêu cầu: {item.previousValue || '—'}</dd>}</div>}
           <div><dt className="text-slate-600">Đề nghị</dt><dd className="mt-1 whitespace-pre-wrap break-words font-semibold">{item.proposedValue}</dd></div>
         </dl>
         {item.manual && <p className="text-sm text-slate-600">Nếu chấp thuận, hãy cập nhật ca, phòng hoặc thông tin liên quan tại hồ sơ.</p>}

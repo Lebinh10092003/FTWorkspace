@@ -132,6 +132,29 @@ class CandidateLookupTests(TestCase):
         self.candidate.refresh_from_db()
         self.assertEqual(self.candidate.school, 'THCS Kiểm thử')
 
+    def test_request_after_the_profile_changed_is_closed_or_still_applied(self):
+        from .models import CandidateLookupCorrection, LogNote
+        internal_url = '/api/examination/lookup/corrections'
+        participation = CandidateParticipation.objects.get(candidate=self.candidate, session=self.session)
+        birth = CandidateLookupCorrection.objects.create(participation=participation, field='birth_date',
+                                                         previous_value='2014-05-02', proposed_value='2014-06-02')
+        school = CandidateLookupCorrection.objects.create(participation=participation, field='school',
+                                                          previous_value='THCS Cầu Giấy', proposed_value='THCS Kiểm thử')
+        # Khảo thí sửa ngày sinh đúng như đề nghị (khác cách viết), còn trường thì sửa thành giá trị khác.
+        Candidate.objects.filter(pk=self.candidate.pk).update(birth_date='02/06/2014', school='THCS Khác')
+        admin = UserProfile.objects.create(email='admin-changed@example.test', name='Quản trị', role='ADMIN')
+        self.client.force_authenticate(admin)
+        queue = self.client.get(internal_url).data
+        self.assertEqual(self.client.get(internal_url).data['pending'], 1)
+        self.assertEqual([row['id'] for row in queue['requests']], [str(school.pk)])
+        self.assertEqual(queue['requests'][0]['currentValue'], 'THCS Khác')
+        birth.refresh_from_db()
+        self.assertEqual((birth.state, birth.reviewed_by), ('approved', ''))
+        self.assertEqual(LogNote.objects.filter(content__startswith='Tự đóng yêu cầu chỉnh sửa Ngày sinh').count(), 1)
+        self.assertEqual(self.client.post(f'{internal_url}/{school.pk}', {'action': 'approve'}, format='json').status_code, 200)
+        self.candidate.refresh_from_db()
+        self.assertEqual((self.candidate.school, self.candidate.birth_date), ('THCS Kiểm thử', '02/06/2014'))
+
     def test_fieo_draft_preview_and_apply_match_sbd_and_day_and_close_at_noon(self):
         from .models import ExaminationSheet, PracticeTestLink
         self.session.code = 'FIEO'

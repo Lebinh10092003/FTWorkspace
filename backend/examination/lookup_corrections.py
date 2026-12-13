@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from authentication.notifications import notify_workspace
 from authentication.permissions import IsAdmin, IsAuthenticated, request_role
 
-from .candidate_lookup import _date, _limited
+from .candidate_lookup import _date, _digits, _limited
 from .lookup_settings import mode_enabled
 from .models import Candidate, CandidateLookupCorrection, CandidateParticipation
 from .school_import import standard_value
@@ -50,6 +50,39 @@ def _proposed_value(field, raw):
     return value if standard_value(field, value) else ''
 
 
+def _matches(field, current, proposed):
+    """Hồ sơ đã mang đúng thông tin đề nghị, bất kể cách viết ngày, SĐT hay email."""
+    current, proposed = clean_txt(current), clean_txt(proposed)
+    if field == 'birth_date':
+        current, proposed = parse_dob(current) or current, parse_dob(proposed) or proposed
+    elif field == 'phone':
+        current, proposed = _digits(current), _digits(proposed)
+    elif field == 'email':
+        current, proposed = current.lower(), proposed.lower()
+    return current == proposed
+
+
+def _shown(field, value):
+    return _date(value) if field == 'birth_date' else str(value or '')
+
+
+def _close_fulfilled():
+    """Yêu cầu chờ duyệt mà hồ sơ đã được sửa đúng như đề nghị thì tự đóng (chốt 13/12/2026)."""
+    from .views import append_audit
+    states = CandidateLookupCorrection.State
+    pending = CandidateLookupCorrection.objects.filter(state=states.PENDING).exclude(field='other')
+    for item in pending.select_related('participation__candidate'):
+        candidate = item.participation.candidate
+        if not _matches(item.field, getattr(candidate, item.field), item.proposed_value):
+            continue
+        # Lọc lại theo trạng thái để hai người mở trang cùng lúc không ghi nhật ký hai lần.
+        with transaction.atomic():
+            if CandidateLookupCorrection.objects.filter(pk=item.pk, state=states.PENDING).update(
+                    state=states.APPROVED, reviewed_at=timezone.now()):
+                append_audit(f'candidate-{candidate.code}',
+                             f'Tự đóng yêu cầu chỉnh sửa {FIELDS[item.field]}: hồ sơ đã đúng như đề nghị.', system=True)
+
+
 @api_view(['POST'])
 @authentication_classes([])
 @permission_classes([AllowAny])
@@ -71,7 +104,7 @@ def submit_correction(request):
     if not value:
         return Response({'error': 'Vui lòng nhập thông tin đề nghị phù hợp với mục đã chọn.'}, status=400)
     current = str(getattr(participation.candidate, field, '') or '')
-    if current == value or (field == 'birth_date' and parse_dob(current) == value):
+    if field != 'other' and _matches(field, current, value):
         return Response({'error': 'Thông tin đề nghị trùng với hồ sơ hiện tại.'}, status=400)
     item, created = CandidateLookupCorrection.objects.get_or_create(
         participation=participation, field=field, state=CandidateLookupCorrection.State.PENDING,
@@ -92,14 +125,16 @@ def submit_correction(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def correction_queue(request):
+    _close_fulfilled()
     pending = CandidateLookupCorrection.objects.filter(state=CandidateLookupCorrection.State.PENDING)
     rows = pending.select_related('participation__candidate', 'participation__session')[:100]
     return Response({'canReview': request_role(request) == 'ADMIN', 'pending': pending.count(), 'requests': [
         {'id': str(row.pk), 'code': row.participation.candidate.code, 'name': row.participation.candidate.name,
          'competition': row.participation.session.code, 'session': row.participation.session.name,
          'label': FIELDS[row.field], 'manual': row.field == 'other',
-         'previousValue': _date(row.previous_value) if row.field == 'birth_date' else row.previous_value,
-         'proposedValue': _date(row.proposed_value) if row.field == 'birth_date' else row.proposed_value,
+         'previousValue': _shown(row.field, row.previous_value),
+         'currentValue': '' if row.field == 'other' else _shown(row.field, getattr(row.participation.candidate, row.field)),
+         'proposedValue': _shown(row.field, row.proposed_value),
          'createdAt': timezone.localtime(row.created_at).strftime('%d/%m/%Y %H:%M')}
         for row in rows
     ]})
@@ -120,10 +155,8 @@ def review_correction(request, pk):
             return Response({'error': 'Yêu cầu đã được xử lý. Vui lòng tải lại danh sách.'}, status=409)
         candidate = Candidate.objects.select_for_update().get(pk=item.participation.candidate_id)
         approve = action == 'approve'
-        if approve and item.field != 'other':
-            current = str(getattr(candidate, item.field) or '')
-            if current != item.previous_value:
-                return Response({'error': 'Hồ sơ đã thay đổi sau khi nhận yêu cầu. Vui lòng kiểm tra hồ sơ trước khi xử lý.'}, status=409)
+        # Hồ sơ đã đổi sau khi nhận yêu cầu vẫn duyệt được: đúng đề nghị thì chỉ đóng, khác thì ghi theo đề nghị.
+        if approve and item.field != 'other' and not _matches(item.field, getattr(candidate, item.field), item.proposed_value):
             setattr(candidate, item.field, item.proposed_value)
             candidate.updated = timezone.localtime().strftime('%d/%m/%Y %H:%M')
             candidate.save(update_fields=[item.field, 'grade', 'updated', 'updated_at'])
