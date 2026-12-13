@@ -12,7 +12,7 @@ import ExamRoomAllocationDialog, { type SavedRoom } from './ExamRoomAllocationDi
 import ExamScheduleApplyDialog from './ExamScheduleApplyDialog';
 import ContestNumberPanel from './ContestNumberPanel';
 import BulkRosterDialog, { type BulkEntry, type BulkMode } from './BulkRosterDialog';
-import { matchesSearch } from '../../lib/searchText';
+import { candidateSearchText, matchesSearch } from '../../lib/searchText';
 import { normalizeSearchText } from '../../lib/searchText';
 
 type RosterTab = 'info' | 'all' | number;
@@ -80,7 +80,7 @@ export default function SessionRoster({ session, candidates, toolbar, onOpenCand
     }).catch(() => { /* The allocation dialog still reports a load failure on demand. */ });
     return () => { cancelled = true; };
   }, [canEdit, idToken, session.id, session.rounds, session.national, session.nationalDate, session.international, session.internationalDate]);  const rows = useMemo(() => candidates.filter(candidate => candidateBelongsToSession(candidate, session.id, session.code)).sort(compareSessionCandidates), [candidates, session]);
-  const filtered = rows.filter(candidate => { const participation = candidate.participations?.find(item => item.sessionId === session.id); return matchesSearch([candidate.code, candidate.name, candidate.birthDate, candidate.className, candidate.school, candidate.city, ...Object.values(participation?.registration || {}), ...(participation?.rounds || []).flatMap(round => Object.values(round))].join(' '), query); });
+  const filtered = rows.filter(candidate => { const participation = candidate.participations?.find(item => item.sessionId === session.id); return matchesSearch(candidateSearchText(candidate.code, candidate.name, candidate.birthDate, candidate.className, candidate.school, candidate.city, candidate.phone, candidate.email, candidate.parent, candidate.identity, ...Object.values(participation?.registration || {}).map(value => typeof value === 'string' ? value : ''), ...(participation?.rounds || []).flatMap(round => Object.values(round).map(value => typeof value === 'string' ? value : ''))), query); });
   const entryForRound = (candidate: Candidate, index: number, occurrenceId = '') => {
     const participation = candidate.participations?.find(item => item.sessionId === session.id);
     const round = rounds[index];

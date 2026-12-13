@@ -28,7 +28,7 @@ import SheetNameChangeAlerts from "./examination/SheetNameChangeAlerts";
 import { EXAMINATION_NAV, EXAMINATION_PAGE_TO_NAV, filterModuleNav } from "../config/workspaceNavigation";
 import SearchableSelect from "./SearchableSelect";
 import UnmatchedTransfers from "./finance/UnmatchedTransfers";
-import { matchesSearch, sameFullName } from "../lib/searchText";
+import { candidateSearchText, matchesSearch, sameFullName } from "../lib/searchText";
 import { DateBadge, DeadlineLegend as Legend, Metric, SessionsTable, TimeField, dateValue, emptyDate, todayIso, sessionDisplayName, sessionTimelineLabel, sessionRecencyKey, formatGrade, BirthDateControl, LIST_PAGE_SIZE, TablePagination } from "./examination/ui";
 import { DailyRegistrationCard, useDailyRegistrations } from "./examination/DailyRegistrations";
 import { roundDates, sessionRounds } from "./examination/rounds";
@@ -582,7 +582,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
   const people = useMemo(
     () =>
       candidates
-        .filter((c) => matchesSearch(c.code + c.name + c.school + c.contests, query) && (!candidateContestFilter.length || candidateContestFilter.some((item) => (c.contests || "").includes(item))) && (!candidateGradeFilter.length || candidateGradeFilter.includes(gradeOf(c))) && (!candidateSchoolFilter.length || candidateSchoolFilter.includes(c.school)))
+        .filter((c) => matchesSearch(candidateSearchText(c.code, c.name, c.birthDate, c.className, c.school, c.contests, c.phone, c.email, c.parent, c.identity, (c.participations || []).flatMap((p) => (p.rounds || []).map((r) => r.sbd))), query) && (!candidateContestFilter.length || candidateContestFilter.some((item) => (c.contests || "").includes(item))) && (!candidateGradeFilter.length || candidateGradeFilter.includes(gradeOf(c))) && (!candidateSchoolFilter.length || candidateSchoolFilter.includes(c.school)))
         // Gõ trọn họ tên (từ 2 chữ) mà có người trùng đúng họ tên thì chỉ hiện những người đó (12/12/2026).
         .filter((c, _index, matched) => query.trim().split(/\s+/).length < 2 || !matched.some((other) => sameFullName(other.name, query)) || sameFullName(c.name, query))
         .sort(

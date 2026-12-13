@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react';
 import { CalendarDays, ChevronDown, Search } from 'lucide-react';
-import { matchesSearch } from '../../lib/searchText';
+import { candidateSearchText, matchesSearch } from '../../lib/searchText';
 import { candidateRoundResults, canMoveBatch } from './AddBatchDialog';
 import ExamDialog from './ExamDialog';
 import { batchDates, resultBatchDate, sessionRounds } from './rounds';
@@ -48,7 +48,7 @@ export default function SessionBatchRoster({ session, candidates, idToken, onUpd
 
   const visible = entries.filter(({ candidate, batches }) => (
     (filter === 'all' || (filter === 'unassigned' ? !batches.length : batches.some(item => item.date === filter)))
-    && matchesSearch(`${candidate.code} ${candidate.name} ${candidate.school} ${candidate.className}`, query)
+    && matchesSearch(candidateSearchText(candidate.code, candidate.name, candidate.birthDate, candidate.school, candidate.className, candidate.phone, candidate.email, candidate.parent, batches.map(item => item.result.sbd)), query)
   ));
   const activePage = Math.min(page, Math.max(1, Math.ceil(visible.length / LIST_PAGE_SIZE)));
   const pageRows = visible.slice((activePage - 1) * LIST_PAGE_SIZE, activePage * LIST_PAGE_SIZE);

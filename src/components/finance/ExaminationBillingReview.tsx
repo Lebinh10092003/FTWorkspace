@@ -13,6 +13,7 @@ import examinationBillingService, {
 } from './examinationBillingService';
 import Stat from '../ui/StatCard';
 import { formatVND } from '../../lib/format';
+import { candidateSearchText, matchesSearch } from '../../lib/searchText';
 
 const money = (value: number | null) => formatVND(value, 'Chưa nhập');
 
@@ -123,11 +124,8 @@ export default function ExaminationBillingReview({ idToken, actorName, canEdit, 
   };
 
   const visibleRecords = useMemo(() => {
-    const needle = keyword.trim().toLowerCase();
     return records.filter(item => {
-      const matchesKeyword = !needle
-        || [item.candidateName, item.candidateCode, item.school, item.competitionCode, item.transferReference, item.invoiceNumber]
-          .join(' ').toLowerCase().includes(needle);
+      const matchesKeyword = matchesSearch(candidateSearchText(item.candidateName, item.candidateCode, item.school, item.competitionCode, item.transferReference, item.invoiceNumber), keyword.trim());
       const matchesTransfer = transferFilter === 'all' || item.transferStatus === transferFilter;
       const matchesInvoice = invoiceFilter === 'all' || item.invoiceStatus === invoiceFilter;
       return matchesKeyword && matchesTransfer && matchesInvoice;

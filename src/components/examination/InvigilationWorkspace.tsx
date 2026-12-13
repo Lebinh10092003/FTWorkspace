@@ -3,6 +3,7 @@ import { ArrowLeft, BellRing, CheckCircle2, Copy, DoorOpen, ExternalLink, Link2,
 import type { Duty } from './InvigilationReminders';
 import { dutyDate, dutyTime, roomTitle } from './invigilationTiming';
 import { NotifyDialog, RoomSheetBar } from './InvigilationTools';
+import { candidateSearchText, matchesSearch, sameFullName } from '../../lib/searchText';
 
 export type Entry = { code: string; sbd?: string; name: string; school: string; grade: string; className?: string; birthDate?: string; email?: string; phone?: string; parent?: string; attendance: string; score: string; note: string; revision: string; updatedBy?: string; updatedAt?: string; autoAbsent?: boolean; examLink?: string; submittedAt?: string; submissionUncertain?: boolean };
 export type Shift = Duty & { roster: Entry[]; pendingSheetCount: number; sheetError: boolean; revision: string; occurrenceId: string; sheetTab?: string; examRoomId?: string; guestUrl?: string; guestName?: string; guestEmail?: string; guestOpenedAt?: string; guestSeenAt?: string };
@@ -27,6 +28,9 @@ const localInput = (iso: string) => {
   return `${p('year')}-${p('month')}-${p('day')}T${p('hour')}:${p('minute')}`;
 };
 const birth = (value?: string) => { const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? `${m[3]}/${m[2]}/${m[1]}` : value || '—'; };
+/** Mọi ô tìm thí sinh của Coi thi dùng chung một cách so khớp với các danh sách khác (13/12/2026). */
+export const entryMatches = (entry: Entry, query: string) => matchesSearch(candidateSearchText(entry.sbd, entry.code, entry.name, entry.birthDate, entry.className, entry.grade ? `Khối ${entry.grade}` : '', entry.school, entry.phone, entry.email, entry.parent), query);
+export type ElsewhereHit = { key: string; name: string; sbd?: string; place: string; open: () => void };
 const openedTime = (iso: string) => new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }).format(new Date(iso));
 const present = (e: Entry) => e.attendance === 'Có mặt' || e.attendance === 'Đến muộn';
 
@@ -144,17 +148,21 @@ function RosterRow({ index, entry, api, onBegin, onEnd, onSaved }: { index: numb
 
 /** The room's candidates with counters, search and "everyone not yet marked is present".
  *  Used by staff in Workspace and by guest invigilators on their link. */
-export function RosterBoard({ shift, api, onEntrySaved, onBegin, onEnd, onBulkEnd, initialSearch = '' }: { shift: Shift; api: RosterApi; onEntrySaved: (entry: Entry) => void; onBegin: () => void; onEnd: () => void; onBulkEnd?: () => void; initialSearch?: string }) {
+export function RosterBoard({ shift, api, onEntrySaved, onBegin, onEnd, onBulkEnd, initialSearch = '', findElsewhere }: { shift: Shift; api: RosterApi; onEntrySaved: (entry: Entry) => void; onBegin: () => void; onEnd: () => void; onBulkEnd?: () => void; initialSearch?: string; findElsewhere?: (query: string) => ElsewhereHit[] }) {
   const [search, setSearch] = useState(initialSearch), [filter, setFilter] = useState('all');
   const [bulkArmed, setBulkArmed] = useState(false), [bulk, setBulk] = useState<{ done: number; total: number; failed: number } | null>(null);
   const roster = shift.roster || [];
-  const counts = { total: roster.length, present: roster.filter(e => e.attendance === 'Có mặt').length, late: roster.filter(e => e.attendance === 'Đến muộn').length, absent: roster.filter(e => e.attendance === 'Vắng').length };
+  const query = search.trim();
+  // Các ô đếm đếm trong kết quả đang tìm; gõ trọn họ tên mà có người trùng đúng thì chỉ hiện những người đó.
+  const found = roster.filter(e => !query || entryMatches(e, query));
+  const searched = query.split(/\s+/).length >= 2 && found.some(e => sameFullName(e.name, query)) ? found.filter(e => sameFullName(e.name, query)) : found;
+  const counts = { total: searched.length, present: searched.filter(e => e.attendance === 'Có mặt').length, late: searched.filter(e => e.attendance === 'Đến muộn').length, absent: searched.filter(e => e.attendance === 'Vắng').length };
   const waiting = counts.total - counts.present - counts.late - counts.absent;
-  const submitted = roster.filter(e => e.submittedAt && !e.submissionUncertain).length;
+  const roomWaiting = roster.filter(e => !['Có mặt', 'Đến muộn', 'Vắng'].includes(e.attendance)).length;
+  const submitted = searched.filter(e => e.submittedAt && !e.submissionUncertain).length;
   const hasLinks = roster.some(e => e.examLink);
-  const query = search.trim().toLocaleLowerCase('vi-VN');
-  const filtered = roster.filter(e => (!query || [e.sbd, e.code, e.name, e.school, e.className, e.phone, e.email].join(' ').toLocaleLowerCase('vi-VN').includes(query))
-    && (filter === 'all' || (filter === 'waiting' ? !['Có mặt', 'Đến muộn', 'Vắng'].includes(e.attendance)
+  const elsewhere = query.length >= 2 && !searched.length && findElsewhere ? findElsewhere(query) : [];
+  const filtered = searched.filter(e => (filter === 'all' || (filter === 'waiting' ? !['Có mặt', 'Đến muộn', 'Vắng'].includes(e.attendance)
       : filter === 'submitted' ? Boolean(e.submittedAt) : filter === 'notSubmitted' ? !e.submittedAt && e.attendance !== 'Vắng' : e.attendance === filter)));
   const markRestPresent = async () => {
     if (!bulkArmed) { setBulkArmed(true); window.setTimeout(() => setBulkArmed(false), 4000); return; }
@@ -188,14 +196,18 @@ export function RosterBoard({ shift, api, onEntrySaved, onBegin, onEnd, onBulkEn
       {chip('Vắng', 'Vắng', counts.absent, 'bg-[var(--ft-status-error-bg)] text-[var(--ft-status-error-text)]')}
       {chip('waiting', 'Chưa điểm danh', waiting, 'bg-[var(--ft-status-todo-bg)] text-[var(--ft-status-todo-text)]')}
       {hasLinks && chip('submitted', 'Đã nộp', submitted, 'bg-[var(--ft-status-done-bg)] text-[var(--ft-status-done-text)]')}
-      {hasLinks && chip('notSubmitted', 'Chưa nộp', roster.filter(e => !e.submittedAt && e.attendance !== 'Vắng').length, 'bg-[var(--ft-status-todo-bg)] text-[var(--ft-status-todo-text)]')}
-      {waiting > 0 && <button type="button" disabled={Boolean(bulk)} onClick={() => void markRestPresent()} className={`rounded-lg border px-3 py-1.5 text-sm font-bold transition ${bulkArmed ? 'border-[var(--ft-blue)] bg-[var(--ft-blue)] text-white' : 'border-[var(--ft-card-border)] bg-white text-[var(--ft-blue)] hover:bg-[var(--ft-status-doing-bg)]'}`}>{bulkArmed ? `Bấm lần nữa để đánh Có mặt ${waiting} em` : `Có mặt tất cả ${waiting} em chưa điểm danh`}</button>}
+      {hasLinks && chip('notSubmitted', 'Chưa nộp', searched.filter(e => !e.submittedAt && e.attendance !== 'Vắng').length, 'bg-[var(--ft-status-todo-bg)] text-[var(--ft-status-todo-text)]')}
+      {!query && roomWaiting > 0 && <button type="button" disabled={Boolean(bulk)} onClick={() => void markRestPresent()} className={`rounded-lg border px-3 py-1.5 text-sm font-bold transition ${bulkArmed ? 'border-[var(--ft-blue)] bg-[var(--ft-blue)] text-white' : 'border-[var(--ft-card-border)] bg-white text-[var(--ft-blue)] hover:bg-[var(--ft-status-doing-bg)]'}`}>{bulkArmed ? `Bấm lần nữa để đánh Có mặt ${roomWaiting} em` : `Có mặt tất cả ${roomWaiting} em chưa điểm danh`}</button>}
       {bulk && <span role="status" className="text-sm font-semibold text-slate-600">{bulk.done < bulk.total ? 'Đang lưu' : 'Đã lưu'} {bulk.done - bulk.failed}/{bulk.total}{bulk.failed ? ` · ${bulk.failed} em chưa lưu được, hãy bấm lại ở từng dòng` : ''}</span>}
     </div>
     <div className="p-3 sm:p-4">
       <div className="mb-1.5 hidden grid-cols-[1.5rem_minmax(0,1.3fr)_minmax(0,0.85fr)_auto_minmax(23rem,1.7fr)] gap-3 px-3 text-xs font-bold uppercase text-slate-500 lg:grid"><span>#</span><span>SBD · Thí sinh · Trường</span><span>Liên hệ</span><span className="w-[13.5rem]">Điểm danh</span><span>Link thi · Bài nộp · Ghi chú</span></div>
       <ol className="space-y-1.5">{filtered.map((e, i) => <RosterRow key={`${shift.id}:${e.code}`} index={i + 1} entry={e} api={api} onBegin={onBegin} onEnd={onEnd} onSaved={onEntrySaved} />)}</ol>
-      {!filtered.length && <p className="p-8 text-center text-sm text-slate-500">Không có thí sinh phù hợp.</p>}
+      {!filtered.length && <div className="p-8 text-center text-sm text-slate-500">
+        <p>{query ? `Không có thí sinh nào khớp “${query}” trong phòng này.` : 'Không có thí sinh phù hợp.'}</p>
+        {elsewhere.length > 0 && <div className="mx-auto mt-3 max-w-xl text-left"><p className="mb-1 font-semibold text-slate-700">Có ở phòng khác:</p><ul className="space-y-1">{elsewhere.map(hit => <li key={hit.key}><button type="button" onClick={hit.open} className="flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left hover:border-[var(--ft-blue)]"><span className="min-w-0 truncate"><b className="font-mono text-[var(--ft-navy)]">{hit.sbd}</b> {hit.name}</span><span className="shrink-0 text-xs font-semibold text-[var(--ft-blue)]">{hit.place} →</span></button></li>)}</ul></div>}
+        {query && <button type="button" onClick={() => setSearch('')} className="mt-3 text-sm font-semibold text-[var(--ft-blue)] hover:underline">Xóa tìm kiếm</button>}
+      </div>}
     </div>
   </>;
 }
@@ -299,12 +311,14 @@ export default function InvigilationWorkspace({ token, userName, onBack, embedde
   const selected = shown.find(s => s.id === selectedId) || shown[0] || shifts.find(s => s.id === selectedId) || shifts[0];
   // Find a candidate in any room of the session.
   const [globalQuery, setGlobalQuery] = useState(''), [focus, setFocus] = useState('');
-  const fold = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
-  const matches = useMemo(() => {
-    const query = fold(globalQuery.trim());
+  const findAll = useCallback((text: string) => {
+    const query = text.trim();
     if (query.length < 2) return [];
-    return shifts.flatMap(s => s.roster.filter(e => fold([e.sbd, e.code, e.name, e.phone, e.email].join(' ')).includes(query)).map(e => ({ shift: s, entry: e }))).slice(0, 12);
-  }, [globalQuery, shifts]);
+    const hits = shifts.flatMap(s => s.roster.filter(e => entryMatches(e, query)).map(e => ({ shift: s, entry: e })));
+    // Gõ trọn họ tên: người trùng đúng họ tên lên đầu.
+    return hits.sort((a, b) => Number(sameFullName(b.entry.name, query)) - Number(sameFullName(a.entry.name, query)));
+  }, [shifts]);
+  const matches = useMemo(() => findAll(globalQuery).slice(0, 12), [findAll, globalQuery]);
   const rosterPanel = useRef<HTMLElement>(null);
   const jumpTo = (shift: Shift, entry: Entry) => {
     setCaChoice(groupKey(shift)); setSelectedId(shift.id); setFocus(entry.code); setGlobalQuery('');
@@ -405,7 +419,7 @@ export default function InvigilationWorkspace({ token, userName, onBack, embedde
           {selected.guestUrl && !selected.guestEmail && <span className="w-full text-xs text-[var(--ft-status-due-text)]">Chưa gắn email giám thị: ai có link cũng mở được. Bấm "Lịch & giám thị" để nhập tên và email.</span>}
         </div>}
         {selected.pendingSheetCount > 0 && <p className="border-b bg-blue-50 px-4 py-2 text-sm text-blue-800">{selected.pendingSheetCount} thí sinh đã lưu trên web, đang ghi sang Sheet phân phòng.{selected.sheetError && ' Một số dòng chưa ghi được; hệ thống tự thử lại riêng các dòng đó.'}</p>}
-        <RosterBoard key={`${selected.id}:${focus}`} initialSearch={focus} shift={selected} api={{ url: code => `/api/examination/invigilation/shifts/${selected.id}/roster/${encodeURIComponent(code)}`, headers: { Authorization: `Bearer ${token}` } }} onEntrySaved={onEntrySaved} onBegin={() => { edits.current++; sequence.current++; }} onEnd={() => { edits.current--; if (!edits.current) window.setTimeout(() => { if (!edits.current) void load(); }, 1500); }} />
+        <RosterBoard key={`${selected.id}:${focus}`} initialSearch={focus} shift={selected} findElsewhere={text => findAll(text).filter(hit => hit.shift.id !== selected.id).slice(0, 6).map(hit => ({ key: `${hit.shift.id}:${hit.entry.code}`, name: hit.entry.name, sbd: hit.entry.sbd, place: `${hit.shift.label} · ${roomTitle(hit.shift.roomNumber)}`, open: () => jumpTo(hit.shift, hit.entry) }))} api={{ url: code => `/api/examination/invigilation/shifts/${selected.id}/roster/${encodeURIComponent(code)}`, headers: { Authorization: `Bearer ${token}` } }} onEntrySaved={onEntrySaved} onBegin={() => { edits.current++; sequence.current++; }} onEnd={() => { edits.current--; if (!edits.current) window.setTimeout(() => { if (!edits.current) void load(); }, 1500); }} />
       </section>}
 
       {form && <div className="fixed inset-0 z-[11000] grid place-items-center overflow-y-auto bg-slate-950/50 p-4"><form onSubmit={saveConfig} role="dialog" aria-modal="true" aria-labelledby="duty-config-title" className="my-4 w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl"><div className="mb-4 flex justify-between"><h2 id="duty-config-title" className="text-lg font-bold">Lịch ca & phân công giám thị</h2><button type="button" onClick={() => setForm(null)} aria-label="Đóng"><X size={20} /></button></div><div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-semibold sm:col-span-2">Phòng thi trong Khảo thí<select className={`${inputClass} mt-1`} value={form.examRoomId} onChange={e => { const room = rooms.find(r => r.id === e.target.value); setForm(room ? { ...form, examRoomId: room.id, roundName: room.roundName, occurrenceId: room.occurrenceId, roomNumber: room.roomNumber, roomLink: form.roomLink || room.link } : { ...form, examRoomId: '' }); }}><option value="">Không gắn phòng (nhập tay)</option>{rooms.map(r => <option key={r.id} value={r.id}>{r.roundName} · {r.label} · {r.candidateCount} thí sinh</option>)}</select><span className="mt-1 block text-xs font-normal text-slate-500">Gắn phòng thì danh sách thí sinh lấy trực tiếp từ phân phòng của Khảo thí; điểm danh và điểm ghi vào kết quả vòng thi.</span></label>{([['roundName', 'Vòng thi'], ['label', 'Tên ca'], ['occurrenceId', 'Mã ca/vòng'], ['roomNumber', 'Phòng thi']] as const).map(([key, label]) => <label key={key} className="text-sm font-semibold">{label}<input required disabled={Boolean(form.examRoomId) && key !== 'label'} className={`${inputClass} mt-1 disabled:bg-slate-100`} value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })} /></label>)}<label className="text-sm font-semibold">Bắt đầu<input required type="datetime-local" className={`${inputClass} mt-1`} value={form.startsAt} onChange={e => setForm({ ...form, startsAt: e.target.value })} /></label><label className="text-sm font-semibold">Kết thúc<input required type="datetime-local" className={`${inputClass} mt-1`} value={form.endsAt} onChange={e => setForm({ ...form, endsAt: e.target.value })} /></label><label className="text-sm font-semibold sm:col-span-2">Link phòng thi<input type="url" className={`${inputClass} mt-1`} value={form.roomLink} onChange={e => setForm({ ...form, roomLink: e.target.value })} placeholder="Có thể để trống" /></label><fieldset className="sm:col-span-2"><legend className="mb-2 text-sm font-bold">Giám thị</legend><div className="grid max-h-48 gap-2 overflow-auto rounded-xl border p-3 sm:grid-cols-2">{staff.map(u => <label key={u.email} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.invigilatorEmails.includes(u.email)} onChange={e => setForm({ ...form, invigilatorEmails: e.target.checked ? [...form.invigilatorEmails, u.email] : form.invigilatorEmails.filter(email => email !== u.email) })} />{u.name}</label>)}</div></fieldset><fieldset className="grid gap-3 rounded-xl border p-3 sm:col-span-2 sm:grid-cols-2"><legend className="px-1 text-sm font-bold">Giám thị ngoài (không có tài khoản)</legend><label className="text-sm font-semibold">Họ tên<input className={`${inputClass} mt-1`} value={form.guestName} onChange={e => setForm({ ...form, guestName: e.target.value })} placeholder="Ví dụ: Lê Thu Hà" /></label><label className="text-sm font-semibold">Email<input type="email" className={`${inputClass} mt-1`} value={form.guestEmail} onChange={e => setForm({ ...form, guestEmail: e.target.value })} placeholder="email@gmail.com" /></label><span className="text-xs text-slate-500 sm:col-span-2">Có email thì hệ thống tạo link riêng cho phòng; giám thị phải nhập đúng email này mới mở được.</span></fieldset><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={form.enabled} onChange={e => setForm({ ...form, enabled: e.target.checked })} />Bật ca thi và nhắc trước 15 phút</label></div>{error && <p className="mt-3 text-sm text-[var(--ft-status-error-text)]">{error}</p>}<button disabled={configSaving} type="submit" className="mt-5 rounded-lg bg-[var(--ft-navy)] px-5 py-3 font-bold text-white">{configSaving ? 'Đang lưu…' : 'Lưu lịch & phân công'}</button></form></div>}

@@ -52,3 +52,30 @@ test('a query typed with marks only matches the same marks', () => {
   assert.equal(sameFullName('Trần Nguyễn Minh Khanh', 'Nguyễn Minh Khanh'), false);
   assert.equal(sameFullName('Nguyễn Minh Khánh', 'Nguyen Minh Khanh'), true);
 });
+
+test('candidate fields: phone, code, SBD, birth date typed in any common way (13/12/2026)', () => {
+  const { candidateSearchText } = loadTsModule('src/lib/searchText.ts');
+  const phong = candidateSearchText('FT150653', 'FT-00969', 'Lê Thanh Phong', '2015-10-30', 'Lớp 6', 'THCS Ba Đình', '0856 398 398', 'Ngocth.tah@vietcombank.com.vn');
+  assert.equal(matchesSearch(phong, '0856398398'), true);
+  assert.equal(matchesSearch(phong, '0856 398 398'), true);
+  assert.equal(matchesSearch(phong, '+84 856 398 398'), true);
+  assert.equal(matchesSearch(phong, '398398'), true);
+  assert.equal(matchesSearch(phong, 'FT00969'), true);
+  assert.equal(matchesSearch(phong, 'ft 00969'), true);
+  assert.equal(matchesSearch(phong, '150653'), true);
+  assert.equal(matchesSearch(phong, '30/10/2015'), true);
+  assert.equal(matchesSearch(phong, 'ngocth.tah'), true);
+  assert.equal(matchesSearch(phong, 'le thanh phong'), true);
+  assert.equal(matchesSearch(phong, 'Lê Thanh Phong'), true);
+  assert.equal(matchesSearch(phong, 'phong'), true);
+  assert.equal(matchesSearch(phong, 'Nguyễn Thanh Phong'), false);
+  // Số của hai trường liền nhau không ghép thành một số: lớp "6" + SĐT không ra "60856".
+  assert.equal(matchesSearch(phong, '60856'), false);
+  assert.equal(matchesSearch(candidateSearchText('Ngô An', '+84856398398'), '0856398398'), true);
+});
+
+test('Unicode written decomposed (NFD) still matches a composed query', () => {
+  const decomposed = 'Lê Thanh Phong'.normalize('NFD');
+  assert.equal(matchesSearch(decomposed, 'Lê Thanh Phong'), true);
+  assert.equal(matchesSearch('Lê Thanh Phong', 'Lê Thanh Phong'.normalize('NFD')), true);
+});
