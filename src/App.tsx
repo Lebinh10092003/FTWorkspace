@@ -347,25 +347,24 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const validateSession = async () => {
+    let retryTimer: number | undefined;
+    // Chỉ đăng xuất khi máy chủ trả 401/403. Máy chủ bận (5xx) hay mất mạng thì giữ phiên đã lưu
+    // và thử lại sau, để cán bộ, giám thị không bị văng ra giữa giờ thi (13/12/2026).
+    const validateSession = async (attempt = 0) => {
       if (!idToken) {
         if (active) setAuthChecking(false);
         return;
       }
+      let response: Response | null = null;
       try {
-        const response = await fetch('/api/auth/me', {
+        response = await fetch('/api/auth/me', {
           headers: { Authorization: `Bearer ${idToken}` },
         });
-        if (!response.ok) throw new Error('Phiên đăng nhập không còn hiệu lực.');
-        const profile = await response.json();
-        if (!active) return;
-        const nextUser = userFromApi(profile);
-        const nextRole = (profile.role || 'EMPLOYEE') as UserRole;
-        setUser(nextUser);
-        setUserRole(nextRole);
-        persistSession(idToken, nextUser, nextRole);
       } catch {
-        if (!active) return;
+        response = null;
+      }
+      if (!active) return;
+      if (response && (response.status === 401 || response.status === 403)) {
         clearSession();
         setIdToken(null);
         setUser(GUEST_USER);
@@ -373,13 +372,32 @@ export default function App() {
         // Public pages remain accessible when a stored Workspace session expires.
         const publicViews: ViewMode[] = ['competition-hub', 'competition-landing-public', 'public-exam-registration', 'candidate-lookup-public', 'guest-invigilation', 'training-assessment-public'];
         if (!publicViews.includes(getInitialViewMode())) setViewModeState('workspace');
-      } finally {
-        if (active) setAuthChecking(false);
+        setAuthChecking(false);
+        return;
       }
+      if (response?.ok) {
+        try {
+          const profile = await response.json();
+          if (!active) return;
+          const nextUser = userFromApi(profile);
+          const nextRole = (profile.role || 'EMPLOYEE') as UserRole;
+          setUser(nextUser);
+          setUserRole(nextRole);
+          persistSession(idToken, nextUser, nextRole);
+          setAuthChecking(false);
+          return;
+        } catch {
+          if (!active) return;
+        }
+      }
+      // Máy chủ bận hoặc mất mạng: dùng phiên đã lưu, thử xác minh lại sau.
+      setAuthChecking(false);
+      if (attempt < 8) retryTimer = window.setTimeout(() => { void validateSession(attempt + 1); }, Math.min(60_000, 5_000 * 2 ** attempt));
     };
-    validateSession();
+    void validateSession();
     return () => {
       active = false;
+      if (retryTimer) window.clearTimeout(retryTimer);
     };
   }, []);
 

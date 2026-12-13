@@ -122,6 +122,18 @@ class LogNoteApiTests(TestCase):
         self.assertEqual(persisted_first['time'], first_time)
         self.assertEqual(LogNote.objects.filter(entity_key='session-demo').count(), 2)
 
+    def test_anonymous_bootstrap_never_returns_candidates(self):
+        Candidate.objects.create(id='cand-private', code='FT-99001', name='Nguyễn An', phone='0900000001', email='an@example.com', identity='001200000001', sort_key='99001')
+        anonymous = APIClient()
+        bootstrap = anonymous.get('/api/examination/bootstrap')
+        self.assertEqual(bootstrap.status_code, 200)
+        self.assertEqual(bootstrap.data['candidates'], [])
+        self.assertNotIn('0900000001', str(bootstrap.data))
+        listed = anonymous.get('/api/examination/candidates')
+        self.assertEqual(listed.data['items'], [])
+        staff = self.client.get('/api/examination/bootstrap')
+        self.assertIn('FT-99001', [row['code'] for row in staff.data['candidates']])
+
     def test_partners_are_persisted_and_returned_in_bootstrap(self):
         payload = {'partners': [{
             'id': 'partner-persisted', 'province': 'Hà Nội', 'ward': 'Yên Hòa', 'school': 'Trường A', 'level': 'THCS',

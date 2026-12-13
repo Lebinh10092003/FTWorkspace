@@ -1067,7 +1067,8 @@ def examination_bootstrap(request):
             session._bootstrap_output_sheet = output_sheets.get(session.id)
         participation_rows = CandidateParticipation.objects.select_related('session').prefetch_related('round_results')
         # The roster filters and totals use this full collection before paging.
-        candidate_rows = Candidate.objects.prefetch_related(Prefetch('participations', queryset=participation_rows)).order_by('sort_key')
+        # Người chưa đăng nhập không bao giờ nhận hồ sơ thí sinh (SĐT, email, CCCD…) — chốt 13/12/2026.
+        candidate_rows = Candidate.objects.prefetch_related(Prefetch('participations', queryset=participation_rows)).order_by('sort_key') if include_private else []
         competitions = [serialize_competition(item) for item in competition_rows]
         sessions = [serialize_session(item, include_private=include_private) for item in session_rows]
         candidates = [serialize_candidate(item, include_private=include_private) for item in candidate_rows]
@@ -1119,6 +1120,8 @@ def get_resource_list(request, resource):
             })
             
         elif resource == 'candidates':
+            if not include_private:
+                return Response({'items': [], 'nextCursor': None})
             queryset = Candidate.objects.all().order_by('sort_key')
             if cursor:
                 queryset = queryset.filter(sort_key__gt=cursor)
