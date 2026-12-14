@@ -222,8 +222,11 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
     finally { setBusy(''); }
   };
 
-  const addLink = () => {
-    const url = window.prompt('Nhập địa chỉ liên kết (https://...)');
+  const addLink = async () => {
+    const sel = window.getSelection();
+    const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    const url = await appDialog.prompt('Nhập địa chỉ liên kết (https://...)');
+    if (saved) { const s2 = window.getSelection(); s2?.removeAllRanges(); s2?.addRange(saved); }
     if (url && /^(https?:|mailto:|tel:)/i.test(url.trim())) cmd('createLink', url.trim());
   };
 
