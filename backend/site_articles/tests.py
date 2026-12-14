@@ -158,3 +158,32 @@ class SiteArticleAPITests(TestCase):
         self.assertEqual(self.client.get(f"/api/publishing/articles/{article_id}/").status_code, 200)
         resp = self.client.patch(f"/api/publishing/articles/{article_id}/", {"title": "Đổi trộm"}, format="json")
         self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+
+class ImportLegacyTests(TestCase):
+    def test_import_keeps_slug_date_style_and_is_idempotent(self):
+        import json, tempfile, os
+        from io import StringIO
+        from django.core.management import call_command
+        owner = UserProfile.objects.create(email="adm@fermat.vn", name="Admin", role="ADMIN")
+        slug = "bai-cu-" + "x" * 120
+        item = {"slug": slug, "title": "Bài cũ — FermatTech", "h1": "Bài cũ",
+                "meta": "Tin từ FT · 24/07/2026 · Ban biên tập FermatTech",
+                "body": '<p style="border-left:4px solid #1e6ef3;padding-left:1.2rem">Xin chào</p><script>x</script><img src="/img/1.jpg" alt="">'}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
+            json.dump([item], fh)
+        try:
+            for _ in range(2):
+                call_command("import_legacy_articles", file=fh.name, owner=owner.email, stdout=StringIO())
+        finally:
+            os.unlink(fh.name)
+        self.assertEqual(SiteArticle.objects.count(), 1)
+        a = SiteArticle.objects.get()
+        self.assertEqual(a.slug, slug)
+        self.assertEqual(a.status, "published")
+        self.assertEqual(a.published_at.astimezone(timezone.get_fixed_timezone(420)).strftime("%d/%m/%Y"), "24/07/2026")
+        self.assertEqual(a.seo_title, "Bài cũ — FermatTech")
+        self.assertIn("border-left", a.body_html)
+        self.assertIn("/img/1.jpg", a.body_html)
+        self.assertNotIn("script", a.body_html)
+        self.assertTrue(a.content_hash)

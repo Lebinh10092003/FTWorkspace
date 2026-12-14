@@ -44,6 +44,8 @@ class SiteArticle(models.Model):
         ("san-pham", "Sản phẩm - Dịch vụ"),
         ("tuyen-sinh", "Tuyển sinh - Đào tạo"),
         ("bao-chi", "Báo chí"),
+        ("cuoc-thi", "Cuộc thi"),
+        ("cong-nghe", "Công nghệ"),
         ("khac", "Khác"),
     ]
 
@@ -59,20 +61,22 @@ class SiteArticle(models.Model):
     owner = models.ForeignKey(UserProfile, on_delete=models.CASCADE, related_name="site_articles")
     is_shared = models.BooleanField(default=True, db_index=True)
 
-    title = models.CharField(max_length=255)
+    title = models.CharField(max_length=500)
     slug = models.SlugField(max_length=255, unique=True, blank=True)
-    h1 = models.CharField(max_length=255, blank=True, default="")
+    h1 = models.CharField(max_length=500, blank=True, default="")
     excerpt = models.TextField(blank=True, default="")
     body_html = models.TextField(blank=True, default="")
 
     cover_image = models.FileField(upload_to="site_articles/%Y/%m/", blank=True, null=True)
+    # Bài cũ nhập từ site tĩnh: ảnh bìa là file /img/... trên tin.fermat.vn (không nằm trong uploads).
+    legacy_cover_path = models.CharField(max_length=255, blank=True, default="")
     cover_caption = models.CharField(max_length=255, blank=True, default="")
 
     category = models.CharField(max_length=50, choices=CATEGORY_CHOICES, default="tin-ft", db_index=True)
     tags = models.JSONField(default=list, blank=True)
     author_name = models.CharField(max_length=255, blank=True, default="")
 
-    seo_title = models.CharField(max_length=255, blank=True, default="")
+    seo_title = models.CharField(max_length=500, blank=True, default="")
     seo_description = models.CharField(max_length=320, blank=True, default="")
     canonical_override = models.URLField(blank=True, default="")
 
@@ -101,7 +105,10 @@ class SiteArticle(models.Model):
         return f"SiteArticle #{self.pk} · {self.slug} · {self.status}"
 
     def save(self, *args, **kwargs):
-        if not self.slug:
+        # Nhập bài cũ: giữ nguyên slug (có thể dài hơn 80 ký tự) để không đổi URL đang chạy.
+        if getattr(self, "_keep_slug", False) and self.slug:
+            pass
+        elif not self.slug:
             self.slug = unique_slug(SiteArticle, self.title, self.pk)
         else:
             self.slug = unique_slug(SiteArticle, self.slug, self.pk)

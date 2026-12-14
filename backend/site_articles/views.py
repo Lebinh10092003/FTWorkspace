@@ -51,7 +51,7 @@ def _pick(data: Dict[str, Any], *names, default=None):
 
 def _cover_url(request, article: SiteArticle) -> str:
     if not article.cover_image:
-        return ""
+        return article.legacy_cover_path or ""
     url = article.cover_image.url
     return request.build_absolute_uri(url) if request else url
 
@@ -127,7 +127,7 @@ def _feed_item(article: SiteArticle, request) -> Dict[str, Any]:
         "title": article.seo_title or article.title,
         "h1": article.h1 or article.title,
         "excerpt": article.excerpt or article.seo_description,
-        "meta": f"Tin từ FT · {meta_date} · {meta_author}",
+        "meta": f"{dict(SiteArticle.CATEGORY_CHOICES).get(article.category, 'Tin từ FT') if article.category != 'tin-ft' else 'Tin từ FT'} · {meta_date} · {meta_author}",
         "body_html": article.body_html,
         "cover_url": _cover_url(request, article),
         "cover_caption": article.cover_caption,
