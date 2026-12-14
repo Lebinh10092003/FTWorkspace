@@ -41,6 +41,29 @@ from .sheet_sync import (
 from .training_sync import sync_work_item_from_training
 
 
+class StartDateGuardTests(TestCase):
+    def test_groups_before_start_date_are_dropped(self):
+        from datetime import date
+        from authentication.models import UserProfile
+        from work_schedule.sheet_sync import _drop_dates_before_start
+        UserProfile.objects.create(email="new@fermat.vn", name="Nhân sự mới", role="EMPLOYEE",
+                                   employment_status="ACTIVE", start_date=date(2026, 12, 10))
+        UserProfile.objects.create(email="old@fermat.vn", name="Nhân sự cũ", role="EMPLOYEE",
+                                   employment_status="ACTIVE")
+        groups = {
+            ("new@fermat.vn", date(2026, 12, 6)),
+            ("new@fermat.vn", date(2026, 12, 10)),
+            ("new@fermat.vn", date(2026, 12, 14)),
+            ("old@fermat.vn", date(2026, 12, 1)),
+            ("missing@fermat.vn", date(2026, 12, 1)),
+        }
+        self.assertEqual(
+            _drop_dates_before_start(groups),
+            {("new@fermat.vn", date(2026, 12, 10)), ("new@fermat.vn", date(2026, 12, 14)),
+             ("old@fermat.vn", date(2026, 12, 1)), ("missing@fermat.vn", date(2026, 12, 1))},
+        )
+
+
 class WorkScheduleSheetParserTests(TestCase):
     def test_generated_rows_use_calendar_weekday_and_roster_staff_label(self):
         service = mock.MagicMock()

@@ -108,6 +108,24 @@ class AttendanceApiTests(TestCase):
         self.assertTrue(response.json()["isPrivileged"])
         self.assertIn(employee.email, [row["email"] for row in response.json()["employees"]])
 
+    def test_cannot_record_time_before_start_date(self):
+        from datetime import timedelta
+        today = timezone.localdate()
+        self.profile.start_date = today
+        self.profile.save(update_fields=["start_date"])
+        response = self.request("post", "/api/attendance/timesheet/save", {
+            "workDate": (today - timedelta(days=1)).isoformat(),
+            "isDayOff": True,
+        })
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn("trước ngày vào làm", response.json()["error"])
+        self.assertFalse(TimesheetEntry.objects.filter(employee=self.profile).exists())
+        ok = self.request("post", "/api/attendance/timesheet/save", {
+            "workDate": today.isoformat(),
+            "isDayOff": True,
+        })
+        self.assertEqual(ok.status_code, 200, ok.content)
+
     def test_saving_timesheet_queues_background_sheet_update(self):
         work_date = timezone.localdate().isoformat()
 
