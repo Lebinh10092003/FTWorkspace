@@ -2934,6 +2934,45 @@ class WorkScheduleMoveToTodaySyncTests(TestCase):
         _, writes = self.push({self.NEW_ROW: row}, {group}, columns)
         self.assertIn(f"'Lịch công tác'!E{self.NEW_ROW}", writes)
 
+    def test_day_off_without_tasks_never_recreates_a_deleted_sheet_row(self):
+        # Báo lỗi 14/12/2026: chị Anh xóa hai dòng trống CN 06/12 và Thứ Hai
+        # 07/12 (chỉ có chấm công "Nghỉ", không có việc). Mỗi lượt đồng bộ đầy
+        # đủ, web lại chèn hai dòng trống đó vào giữa lịch cũ.
+        from attendance.models import TimesheetEntry
+
+        TimesheetEntry.objects.create(
+            employee=self.executor, work_date=self.OLD_DATE, shift_number=1,
+            shift_start=time(8, 0), shift_end=time(17, 0), is_day_off=True,
+        )
+        item = self.synced_item("Việc hôm nay", self.NEW_DATE, self.NEW_ROW, 1)
+        row = self.sheet_row(self.NEW_DATE, [item], "")
+        row[10] = self.live_hash(row)
+        WorkItem.objects.filter(pk=item.pk).update(source_sync_hash=row[10])
+
+        from .sheet_sync import push_groups_to_sheet
+        service = mock.MagicMock()
+        columns = dict(
+            weekday=0, date=1, week=2, staff=3, content=4, self_notes=5, leader_notes=6,
+            employee_id=7, record_id=8, task_ids=9, sync_hash=10,
+        )
+        with mock.patch("work_schedule.sheet_sync.ensure_sync_columns", return_value=columns), \
+             mock.patch("work_schedule.sheet_sync._retained_sheet_start_row", return_value=self.NEW_ROW), \
+             mock.patch("work_schedule.sheet_sync._rows", return_value=[row]), \
+             mock.patch("work_schedule.sheet_sync._reorder_misplaced_web_rows", return_value=0), \
+             mock.patch("work_schedule.sheet_sync._sheet_name_email_map", return_value={}), \
+             mock.patch("work_schedule.sheet_sync.ensure_sheet_row_capacity"), \
+             mock.patch("work_schedule.sheet_sync._sheet_properties", return_value={"sheetId": 1}), \
+             mock.patch("work_schedule.sheet_sync.retained_from", return_value=date(2026, 1, 1)):
+            push_groups_to_sheet(service, {(self.EMPLOYEE_EMAIL, self.OLD_DATE), (self.EMPLOYEE_EMAIL, self.NEW_DATE)})
+
+        service.spreadsheets.return_value.batchUpdate.assert_not_called()
+        written = [
+            entry["values"][0][0]
+            for call in service.spreadsheets.return_value.values.return_value.batchUpdate.call_args_list
+            for entry in call.kwargs["body"]["data"]
+        ]
+        self.assertNotIn(self.OLD_DATE.strftime("%d/%m/%Y"), written)
+
     def test_push_leaves_an_unchanged_content_cell_alone_to_keep_its_sheet_formatting(self):
         # Ghi lại một giá trị xóa định dạng chữ trong ô: 20/10/2026 chị Liên bỏ
         # đậm trên Sheet, một lần lưu đánh giá trên web làm ô đậm lại.

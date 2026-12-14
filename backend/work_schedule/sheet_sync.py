@@ -1840,7 +1840,10 @@ def _push_groups_to_sheet(
     for email, work_date in groups:
         items = items_by_group[(email, work_date)]
         attendance = attendance_by_group[(email, work_date)]
-        if (items or attendance) and not _find_row(
+        # Một ngày chỉ có chấm công "Nghỉ" không hiện gì trên dòng (không việc,
+        # ô chấm công trống), nên không tạo dòng mới cho nó. Trước 14/12/2026
+        # mỗi lượt đồng bộ lại chèn dòng trống mà nhân viên đã xóa.
+        if (items or _attendance_value(attendance)) and not _find_row(
             rows, email, work_date, items, row_index, rows_start, uid_index
         )[0]:
             missing_groups.append((email, work_date))
@@ -1859,7 +1862,7 @@ def _push_groups_to_sheet(
         attendance = attendance_by_group[(email, work_date)]
         row_number, current = _find_row(rows, email, work_date, items, row_index, rows_start, uid_index)
         if row_number is None:
-            if not items and not attendance:
+            if not items and not _attendance_value(attendance):
                 continue
             row_number = reserved_rows.get((email, work_date))
             if row_number is None:
