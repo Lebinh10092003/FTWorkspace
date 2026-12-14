@@ -175,7 +175,7 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
       <p className="fp-line">Tổng mức được duyệt (gồm thuế, phí): {dotted(money(toNumber(value.approvedTotal, value.currency)), 20)} {unit}.</p>
       <p className="fp-line">Điều kiện; người thực hiện; thời hạn: {dotted(value.conditions, 24)}</p>
       </>}
-      <p className="fp-note">Ký, ghi rõ họ tên, ngày ký; người phê duyệt ghi thêm chức vụ.</p>
+      <p className="fp-note">Ký, ghi rõ họ tên, ngày ký; người phê duyệt đã in sẵn chức vụ, họ tên, chỉ cần ký.</p>
 
       <table className="fp-signatures">
         <tbody>
@@ -186,7 +186,14 @@ export default function FundingProposalPreview({ value, signed = [] }: { value: 
           </tr>
           <tr>
             {[['KẾ TOÁN KIỂM TRA', 'accountant'], ['NGƯỜI PHÊ DUYỆT', '']].map(([label, step]) => (
-              <td key={label}><b>{label}</b><div className="fp-sign-space" />{(step && stamp(step)) || '…………………'}</td>
+              <td key={label}>
+                <b>{label}</b>
+                {step ? <><div className="fp-sign-space" />{stamp(step) || '…………………'}</> : <>
+                  <div><i>(Tổng Giám đốc)</i></div>
+                  <div className="fp-sign-space" />
+                  <b>Lê Đức Thuận</b>
+                </>}
+              </td>
             ))}
           </tr>
         </tbody>
