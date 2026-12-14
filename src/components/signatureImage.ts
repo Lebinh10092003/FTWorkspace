@@ -26,7 +26,7 @@ const dims = (s: Source) => ({
   h: 'naturalHeight' in s ? s.naturalHeight : s.height,
 });
 
-/** Màu phông: trung vị các điểm ở viền ảnh. */
+/** Màu phông: màu phổ biến nhất ở viền ảnh; vùng trong suốt coi là phông trắng. */
 export function estimateBackground(src: Source): [number, number, number] {
   const { w, h } = dims(src);
   const k = Math.min(1, 200 / Math.max(w, h));
@@ -35,13 +35,21 @@ export function estimateBackground(src: Source): [number, number, number] {
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(src, 0, 0, c.width, c.height);
   const d = ctx.getImageData(0, 0, c.width, c.height).data;
-  const r: number[] = [], g: number[] = [], b: number[] = [];
-  const add = (x: number, y: number) => { const i = (y * c.width + x) * 4; if (d[i + 3] > 128) { r.push(d[i]); g.push(d[i + 1]); b.push(d[i + 2]); } };
+  // Gom viền theo ô độ sáng; lấy ô nhiều điểm nhất để nét mực chạm viền không kéo màu phông theo.
+  const bins = new Map<number, { n: number; r: number; g: number; b: number }>();
+  const add = (x: number, y: number) => {
+    const i = (y * c.width + x) * 4;
+    const R = d[i + 3] > 128 ? d[i] : 255, G = d[i + 3] > 128 ? d[i + 1] : 255, B = d[i + 3] > 128 ? d[i + 2] : 255;
+    const key = (0.299 * R + 0.587 * G + 0.114 * B) >> 4;
+    const bin = bins.get(key) || { n: 0, r: 0, g: 0, b: 0 };
+    bin.n++; bin.r += R; bin.g += G; bin.b += B; bins.set(key, bin);
+  };
   for (let x = 0; x < c.width; x++) { add(x, 0); add(x, c.height - 1); }
   for (let y = 0; y < c.height; y++) { add(0, y); add(c.width - 1, y); }
-  if (!r.length) return [255, 255, 255];
-  const med = (a: number[]) => a.sort((x, y) => x - y)[a.length >> 1];
-  return [med(r), med(g), med(b)];
+  let best: { n: number; r: number; g: number; b: number } | undefined;
+  for (const bin of bins.values()) if (!best || bin.n > best.n) best = bin;
+  if (!best) return [255, 255, 255];
+  return [Math.round(best.r / best.n), Math.round(best.g / best.n), Math.round(best.b / best.n)];
 }
 
 export type View = { zoom: number; rotate: number; x: number; y: number };
@@ -110,10 +118,15 @@ function backgroundMap(lum: Float32Array, w: number, h: number, r: number): Floa
 
 type Ink = { alpha: Float32Array; lum: Float32Array; bg: Float32Array };
 
-/** Tính "độ mực" từng điểm: tối hơn phông cục bộ và (có màu mực HOẶC rất tối) -> loại nếp nhăn/bóng xám. */
+/** Tính "độ mực" từng điểm: tối hơn phông cục bộ và (có màu mực HOẶC rất tối) -> loại nếp nhăn/bóng xám.
+ *  Vùng trong suốt của ảnh nguồn không phải mực: coi như phông khi tính độ sáng và nhân vào alpha cuối. */
 function inkMap(d: Uint8ClampedArray, w: number, h: number, r: number, t0: number, t1: number): Ink {
-  const n = w * h, lum = new Float32Array(n);
-  for (let i = 0; i < n; i++) lum[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const n = w * h, lum = new Float32Array(n), sa = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    sa[i] = d[i * 4 + 3] / 255;
+    const l = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    lum[i] = 255 + (l - 255) * sa[i];
+  }
   const bg = backgroundMap(lum, w, h, r);
   const alpha = new Float32Array(n);
   for (let i = 0; i < n; i++) {
@@ -126,7 +139,7 @@ function inkMap(d: Uint8ClampedArray, w: number, h: number, r: number, t0: numbe
       const gate = Math.max(Math.min(1, Math.max(0, (chroma - 10) / 20)), Math.min(1, Math.max(0, (0.5 - lum[i] / b) / 0.15)));
       a *= gate;
     }
-    alpha[i] = a;
+    alpha[i] = a * sa[i];
   }
   return { alpha, lum, bg };
 }
