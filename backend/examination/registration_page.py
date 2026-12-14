@@ -120,7 +120,7 @@ def clean_content(value):
     if FERMAT_CODES - set(result['hiddenCodes']):
         enabled = {field['key'] for field in result['fields'] if field['enabled']}
         if not set(FERMAT_REQUIRED_FIELDS) <= enabled or not result['paymentEnabled']:
-            raise ValueError('FIMO/FIEO cần hiển thị đủ thông tin theo form gốc và phần tải chứng từ.')
+            raise ValueError('FIMO, FIEO, FIAIO và FISO cần hiển thị đủ thông tin theo form gốc và phần tải chứng từ.')
     return result
 
 def competitions(content, today=None):

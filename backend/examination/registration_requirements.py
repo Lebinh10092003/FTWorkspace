@@ -1,6 +1,7 @@
-"""Requirements verified against the FIMO/FIEO form supplied on 11/11/2026."""
+"""Requirements verified against the FIMO/FIEO form supplied on 11/11/2026; FIAIO/FISO share the
+same form from 14/12/2026 (Phiếu đăng ký FIMO, FIEO, FIAIO và FISO)."""
 
-FERMAT_CODES = {'FIMO', 'FIEO'}
+FERMAT_CODES = {'FIMO', 'FIEO', 'FIAIO', 'FISO'}
 FERMAT_REQUIRED_FIELDS = ('name', 'birthDate', 'identity', 'school', 'grade', 'className',
                           'email', 'submitterEmail', 'phone', 'city', 'ward', 'address')
 PROVINCES = ['TP. Hà Nội', 'TP. HCM', 'TP. Hải Phòng', 'TP. Đà Nẵng', 'TP. Huế', 'TP. Đồng Nai',

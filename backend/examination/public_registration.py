@@ -218,7 +218,7 @@ def public_registration(request):
         return Response({'error': 'CCCD/Hộ chiếu không hợp lệ.'}, status=400)
     if FERMAT_CODES & set(codes):
         if not grade or not 1 <= int(grade) <= 9:
-            return Response({'error': 'FIMO và FIEO nhận đăng ký cho học sinh lớp 1 đến lớp 9.'}, status=400)
+            return Response({'error': 'FIMO, FIEO, FIAIO và FISO nhận đăng ký cho học sinh lớp 1 đến lớp 9.'}, status=400)
     if class_name:
         from .sync import form_grade_and_class
         class_grade, _ = form_grade_and_class(class_name)

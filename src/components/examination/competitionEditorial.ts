@@ -3,6 +3,8 @@
 export const competitionContext: Record<string, string> = {
   FIMO: 'FIMO phát triển tư duy logic, lập luận, nhận diện quy luật và giải quyết vấn đề, đồng thời mở rộng sang tư duy dữ liệu, thuật toán và mô hình hóa. Ở Vòng loại Quốc gia, 80% nội dung theo Chương trình Giáo dục phổ thông 2018 và 20% dành cho tư duy, vận dụng; tỷ trọng vận dụng tăng ở các vòng sau. Đề thi dùng song ngữ Việt – Anh.',
   FIEO: 'FIEO kết nối kiến thức ngôn ngữ, đọc hiểu và khả năng sử dụng tiếng Anh trong ngữ cảnh. Nội dung dựa trên Chương trình Giáo dục phổ thông 2018 và tham chiếu CEFR. Vòng loại Quốc gia gồm 80% nội dung chương trình, 20% vận dụng và tư duy ngôn ngữ; các vòng sau tăng dần yêu cầu vận dụng và tiếp cận chuẩn quốc tế.',
+  FIAIO: 'FIAIO mở ra cơ hội khám phá cách trí tuệ nhân tạo học từ dữ liệu và đưa ra dự đoán. Học sinh đặt mình vào vai người thiết kế, thử nghiệm và cải thiện một hệ thống AI, đồng thời rèn tư duy dữ liệu, tư duy thuật toán và ý thức sử dụng AI có trách nhiệm.',
+  FISO: 'FISO khơi gợi niềm say mê khám phá khoa học từ những hiện tượng học sinh bắt gặp mỗi ngày. Học sinh tập đặt câu hỏi, đưa ra dự đoán, lựa chọn cách làm thí nghiệm và tìm bằng chứng từ hình ảnh, bảng số liệu, biểu đồ để lý giải điều mình quan sát được.',
   SIMO: 'Từ số học đến hình học, các chủ đề khuyến khích học sinh phân tích dữ kiện, nhận diện quy luật và lựa chọn cách giải phù hợp cho từng bài toán.',
   SIEO: 'Từ vựng, cấu trúc câu và đọc hiểu được kết nối trong các tình huống ngôn ngữ. Học sinh thử sức với cách sử dụng tiếng Anh để tiếp nhận và hiểu thông tin.',
   SISO: 'Các chủ đề kết nối kiến thức về thế giới tự nhiên với những hiện tượng quen thuộc, khuyến khích học sinh quan sát, đặt câu hỏi và vận dụng cách suy nghĩ khoa học.',

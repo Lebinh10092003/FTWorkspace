@@ -205,7 +205,7 @@ class RegistrationPageTests(TestCase):
             if field['key'] != 'name':
                 field['enabled'] = False
         content['fields'].append(dict(key='custom_language', label='Ngôn ngữ thi', type='select', options=['Việt', 'Anh'], enabled=True, required=True, section='extra'))
-        content['hiddenCodes'] = ['FIMO', 'FIEO']
+        content['hiddenCodes'] = ['FIMO', 'FIEO', 'FIAIO', 'FISO']
         self.assertEqual(self.publish(content).status_code, 200)
         public = APIClient()
         payload = dict(requestKey=str(uuid.uuid4()), contestCodes='["SIAIO"]', name='Nguyễn Minh An', email='invalid')
