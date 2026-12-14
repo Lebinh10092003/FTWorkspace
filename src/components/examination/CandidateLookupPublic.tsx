@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Download, ExternalLink, Facebook, FileText, Mail, MessageCircle, Phone, RotateCcw, Search } from 'lucide-react';
+import { ArrowRight, CalendarDays, Download,ExternalLink, Facebook, FileText, Mail, MessageCircle, Phone, RotateCcw, Search } from 'lucide-react';
 import LookupCorrectionDialog from './LookupCorrectionDialog';
 import { competitionIdentity } from './competitionIdentity';
 import { daysLeft, deadlineText, fitsGrade } from './registrationOffers';
@@ -65,6 +65,15 @@ function birthDateText(value: string) {
   return (iso ? [iso[3], iso[2], iso[1]]
     : delimited ? [delimited[1].padStart(2, '0'), delimited[2].padStart(2, '0'), delimited[3]]
       : [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean)).join('/');
+}
+
+/** "31/07/2015" → "2015-07-31" cho lịch chọn ngày; ngày chưa đủ hoặc không có thật thì để trống. */
+function birthDateIso(value: string) {
+  const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(birthDateText(value));
+  if (!match) return '';
+  const iso = `${match[3]}-${match[2]}-${match[1]}`;
+  const date = new Date(`${iso}T00:00:00`);
+  return date.getDate() === Number(match[1]) && date.getMonth() + 1 === Number(match[2]) ? iso : '';
 }
 
 function InfoRows({ rows, profile = false }: { rows: Array<[string, string | undefined]>; profile?: boolean }) {
@@ -510,6 +519,22 @@ export default function CandidateLookupPublic() {
       });
     }
   };
+  // Nút lịch cạnh ô ngày sinh (chốt 14/12/2026): gõ tay hoặc chọn trên lịch của máy đều được.
+  const datePicker = useRef<HTMLInputElement>(null);
+  const openDatePicker = () => {
+    const picker = datePicker.current;
+    if (!picker) return;
+    picker.value = birthDateIso(fields.birthDate);
+    try { picker.showPicker(); } catch { picker.focus(); picker.click(); }
+  };
+  const pickBirthDate = (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (!event.target.value) return;
+    imeTyping.current = false;
+    setFields(current => ({ ...current, birthDate: birthDateText(event.target.value) }));
+    clearWrong('birthDate');
+  };
+  const today = new Date();
+  const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const reset = () => { setPeople(null); setSchool(null); setError(''); setNotice(''); setFieldErrors({}); setSchoolFilter(''); };
 
   const submit = async (event: React.FormEvent) => {
@@ -616,8 +641,17 @@ export default function CandidateLookupPublic() {
             {portal === 'student' ? <div className="grid gap-4 sm:grid-cols-2">
               <div className="sm:col-span-2">{competitionField}</div>
               <Field error={fieldErrors.name} label="Họ và tên thí sinh" required><input required autoComplete="name" value={fields.name} onChange={set('name')} onBlur={() => setFields(current => ({ ...current, name: formatPersonName(current.name) }))} {...check('name')} /></Field>
-              <Field error={fieldErrors.birthDate} label="Ngày sinh" required={mode === 'score'} hint="Nhập 8 chữ số theo thứ tự ngày, tháng, năm.">
-                <input required={mode === 'score'} inputMode="numeric" autoComplete="bday" placeholder="dd/mm/yyyy" pattern="[0-9]{1,2}[.\/\-]?[0-9]{1,2}[.\/\-]?[0-9]{4}" value={fields.birthDate} onChange={setBirthDate} onCompositionStart={() => { imeTyping.current = true; }} onBlur={finishBirthDate} {...check('birthDate')} />
+              <Field error={fieldErrors.birthDate} label="Ngày sinh" required={mode === 'score'} hint="Nhập 8 chữ số theo thứ tự ngày, tháng, năm, hoặc bấm biểu tượng lịch để chọn.">
+                <span className="relative block">
+                  <input required={mode === 'score'} inputMode="numeric" autoComplete="bday" placeholder="dd/mm/yyyy" pattern="[0-9]{1,2}[.\/\-]?[0-9]{1,2}[.\/\-]?[0-9]{4}" value={fields.birthDate} onChange={setBirthDate} onCompositionStart={() => { imeTyping.current = true; }} onBlur={finishBirthDate} {...check('birthDate')} className={`${check('birthDate').className} pr-14`} />
+                  {/* Ô lịch ẩn nằm dưới nút để lịch của máy mở ngay cạnh ô ngày sinh. */}
+                  <input ref={datePicker} type="date" tabIndex={-1} aria-hidden="true" min="1990-01-01" max={todayIso} onChange={pickBirthDate}
+                    className="pointer-events-none absolute bottom-0 right-1 h-12 w-11 opacity-0" />
+                  <button type="button" onClick={openDatePicker} aria-label="Chọn ngày sinh trên lịch" title="Chọn ngày sinh trên lịch"
+                    className="absolute bottom-0 right-1 top-1.5 grid w-11 place-items-center rounded-lg transition hover:bg-[#edf5ff] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0863bc] motion-reduce:transition-none" style={{ color: BLUE }}>
+                    <CalendarDays className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </span>
               </Field>
               <Field error={fieldErrors.sbd} label="Số báo danh (SBD)" required={mode === 'score'}><input required={mode === 'score'} autoCapitalize="characters" spellCheck={false} value={fields.sbd} onChange={set('sbd')} {...check('sbd')} /></Field>
               <Field error={fieldErrors.phone} label="Số điện thoại"><input type="tel" inputMode="tel" autoComplete="tel" value={fields.phone} onChange={set('phone')} {...check('phone')} /></Field>

@@ -14,11 +14,11 @@ from django.db.models import Prefetch, Q
 from django.utils import timezone
 from .registration_window import clean_fee, clean_iso_date
 from .round_scoring import clean_round_scoring
-from .models import Competition, ExamSession, Candidate, CandidateParticipation, RoundResult, ExamRoom, LogNote, ExaminationSheet, ExaminationSheetPublication
+from .models import Competition, ExamSession, Candidate, CandidateParticipation, RoundResult, ExamRoom, LogNote, ExaminationSheet, ExaminationSheetPublication, SchoolRegistration, TransferProof
 from .eligibility import eligible_for_round_q, normalize_eligibility
 from authentication.models import SystemConfig, UserProfile
 from authentication.notifications import notify_workspace
-from authentication.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly, IsManagerOrAdmin, IsAdmin
+from authentication.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly, IsManagerOrAdmin, IsAdmin, request_role
 from .sheet_publication import academic_year_for_date, publication_payload, session_academic_year, session_tab_name, sync_publication
 from .sheet_scheduler import output_sheet_has_unreviewed_changes
 
@@ -1674,19 +1674,24 @@ def session_detail(request, pk):
         return Response(serialize_session(sess))
         
     elif request.method == 'DELETE':
-        if getattr(request, 'user_role', 'EMPLOYEE') != 'ADMIN':
+        if request_role(request) != 'ADMIN':
             return Response({'error': 'Quyền admin là bắt buộc để xóa.'}, status=status.HTTP_403_FORBIDDEN)
-            
-        # Remove this session from candidate's session_ids
-        candidates = Candidate.objects.filter(session_ids__contains=sess.id)
-        for c in candidates:
-            if sess.id in c.session_ids:
-                c.session_ids = [s_id for s_id in c.session_ids if s_id != sess.id]
-                c.save()
-                
-        append_audit(f'session-{sess.id}', f'Xóa kỳ tổ chức {sess.name}.', request)
-        append_competition_scope_audit(sess, f'Xóa kỳ tổ chức {sess.name}.', request)
-        sess.delete()
+        # Yêu cầu đối soát và chứng từ chuyển khoản là dữ liệu kế toán (PROTECT): báo rõ thay vì lỗi máy chủ.
+        school_requests = SchoolRegistration.objects.filter(session=sess).count()
+        proofs = TransferProof.objects.filter(session=sess).count()
+        if school_requests or proofs:
+            blockers = [text for count, text in ((school_requests, f'{school_requests} yêu cầu đối soát của trường'), (proofs, f'{proofs} chứng từ chuyển khoản')) if count]
+            return Response({'error': f'Không xóa được kỳ tổ chức vì còn {" và ".join(blockers)}. Chuyển hoặc xóa các mục này ở Kế toán trước.'}, status=status.HTTP_409_CONFLICT)
+
+        with transaction.atomic():
+            # SQLite không hỗ trợ lọc "contains" trên cột JSON (lỗi 500 khi xóa kỳ, 14/12/2026): lọc trong Python.
+            for c in Candidate.objects.exclude(session_ids=[]):
+                if sess.id in (c.session_ids or []):
+                    c.session_ids = [s_id for s_id in c.session_ids if s_id != sess.id]
+                    c.save()
+            append_audit(f'session-{sess.id}', f'Xóa kỳ tổ chức {sess.name}.', request)
+            append_competition_scope_audit(sess, f'Xóa kỳ tổ chức {sess.name}.', request)
+            sess.delete()
         sync_session_candidate_totals()
         _refresh_examination_work_schedule()
         return Response({'success': True})
