@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Plus, RotateCw, Search, ExternalLink, Save, Send, EyeOff, Trash2, ArrowLeft, Image as ImageIcon,
-  Bold, Italic, Underline, List, ListOrdered, Heading2, Heading3, Quote, Link2, CheckCircle2, AlertCircle, Clock,
+  Plus, RotateCw, Search, ExternalLink, Save, Send, EyeOff, Trash2, ArrowLeft,
+  CheckCircle2, AlertCircle, Clock, Image as ImageIcon, FileUp, Paperclip, FileText, X,
 } from 'lucide-react';
-import { siteArticleService, type SiteArticle } from './publishingService';
+import { siteArticleService, type SiteArticle, type SiteArticleAttachment } from './publishingService';
+import { RichEditor, type RichEditorHandle } from './RichEditor';
+import { importDocumentToHtml } from './importDoc';
 import { appDialog } from '../AppDialog';
 
 interface Props { idToken: string; userRole?: string; }
@@ -138,25 +140,28 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [publishAt, setPublishAt] = useState('');
-  const editorRef = useRef<HTMLDivElement>(null);
+  const [attachments, setAttachments] = useState<SiteArticleAttachment[]>(article?.attachments || []);
+  const [dirty, setDirty] = useState(false);
+  const editorRef = useRef<RichEditorHandle>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const bodyInit = useRef(false);
+  const inlineImgRef = useRef<HTMLInputElement>(null);
+  const docRef = useRef<HTMLInputElement>(null);
+  const attRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (editorRef.current && !bodyInit.current) {
-      editorRef.current.innerHTML = article?.bodyHtml || '';
-      bodyInit.current = true;
-    }
-  }, [article]);
+    if (!dirty) return;
+    const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [dirty]);
 
-  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setForm(p => ({ ...p, [k]: v }));
-  const cmd = (name: string, value?: string) => { editorRef.current?.focus(); document.execCommand(name, false, value); };
+  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => { setDirty(true); setForm(p => ({ ...p, [k]: v })); };
 
   const payload = useMemo(() => () => ({
     title: form.title.trim(), slug: form.slug.trim() || undefined, excerpt: form.excerpt, category: form.category,
     tags: form.tags.split(',').map(t => t.trim()).filter(Boolean), authorName: form.authorName,
     seoTitle: form.seoTitle, seoDescription: form.seoDescription, coverCaption: form.coverCaption,
-    bodyHtml: editorRef.current?.innerHTML || '',
+    bodyHtml: editorRef.current?.getHtml() || '',
   }), [form]);
 
   const save = async (silent = false): Promise<SiteArticle | null> => {
@@ -166,6 +171,8 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
       const p: any = { ...payload(), isShared: form.isShared };
       const saved = current ? await siteArticleService.update(idToken, current.id, p) : await siteArticleService.create(idToken, p);
       setCurrent(saved);
+      setAttachments(saved.attachments || []);
+      setDirty(false);
       setForm(f => ({ ...f, slug: saved.slug }));
       if (!silent) setNotice('Đã lưu.');
       return saved;
@@ -216,27 +223,78 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
         setCurrent(await siteArticleService.get(idToken, target!.id));
         setNotice('Đã đặt ảnh bìa.');
       } else {
-        cmd('insertImage', res.url);
+        editorRef.current?.insertImage(res.url);
       }
     } catch (e: any) { setError(e?.message || 'Không tải được ảnh.'); }
     finally { setBusy(''); }
   };
 
-  const addLink = async () => {
-    const sel = window.getSelection();
-    const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
-    const url = await appDialog.prompt('Nhập địa chỉ liên kết (https://...)');
-    if (saved) { const s2 = window.getSelection(); s2?.removeAllRanges(); s2?.addRange(saved); }
-    if (url && /^(https?:|mailto:|tel:)/i.test(url.trim())) cmd('createLink', url.trim());
+  const importDoc = async (file: File) => {
+    setBusy('import'); setError(''); setNotice('');
+    try {
+      const { html, warnings } = await importDocumentToHtml(file);
+      // Ảnh nhúng trong Word (data:) → tải lên máy chủ, thay bằng URL thật
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const imgs = Array.from(doc.querySelectorAll('img')).filter(i => (i.getAttribute('src') || '').startsWith('data:'));
+      let failed = 0;
+      for (const img of imgs) {
+        try {
+          const blob = await (await fetch(img.getAttribute('src')!)).blob();
+          const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
+          const up = await siteArticleService.uploadImage(idToken, new File([blob], `word.${ext}`, { type: blob.type }));
+          img.setAttribute('src', up.url);
+        } catch { img.remove(); failed += 1; }
+      }
+      const clean = await siteArticleService.sanitize(idToken, doc.body.innerHTML);
+      if (!clean.html.trim()) { setError('Tệp không có nội dung đọc được.'); return; }
+      const hasBody = !!editorRef.current?.getHtml().trim();
+      if (hasBody && !(await appDialog.confirm('Thay toàn bộ nội dung đang soạn bằng nội dung từ tệp?', { confirmText: 'Thay nội dung' }))) return;
+      editorRef.current?.setHtml(clean.html);
+      if (!form.title.trim()) {
+        const h = doc.querySelector('h1,h2,h3');
+        const t = (h?.textContent || '').trim();
+        if (t) set('title', t.slice(0, 300));
+      }
+      setDirty(true);
+      const extra = [failed ? `${failed} ảnh không tải được` : '', ...warnings].filter(Boolean).slice(0, 3).join('; ');
+      setNotice(`Đã nhập "${file.name}"${extra ? ` (${extra})` : ''}. Xem lại rồi bấm Lưu nháp.`);
+    } catch (e: any) { setError(e?.message || 'Không nhập được tệp.'); }
+    finally { setBusy(''); }
+  };
+
+  const addAttachment = async (file: File) => {
+    setError('');
+    const target = current || await save(true);
+    if (!target) return;
+    setBusy('attach');
+    try {
+      const att = await siteArticleService.uploadAttachment(idToken, target.id, file);
+      setAttachments(a => [...a, att]);
+      setNotice(`Đã đính kèm ${att.displayName}.`);
+    } catch (e: any) { setError(e?.message || 'Không đính kèm được tệp.'); }
+    finally { setBusy(''); }
+  };
+
+  const removeAttachment = async (att: SiteArticleAttachment) => {
+    if (!current) return;
+    if (!(await appDialog.confirm(`Gỡ tệp "${att.displayName}" khỏi bài?`, { tone: 'danger', confirmText: 'Gỡ tệp' }))) return;
+    try {
+      await siteArticleService.removeAttachment(idToken, current.id, att.id);
+      setAttachments(a => a.filter(x => x.id !== att.id));
+    } catch (e: any) { setError(e?.message || 'Không gỡ được tệp.'); }
+  };
+
+  const back = async () => {
+    if (dirty && !(await appDialog.confirm('Bài có thay đổi chưa lưu. Thoát và bỏ thay đổi?', { tone: 'danger', confirmText: 'Thoát' }))) return;
+    onBack();
   };
 
   const st = STATUS_MAP[current?.status || 'draft'];
-  const tb = 'p-1.5 rounded-lg text-slate-600 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer';
-
+  
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <button type="button" onClick={onBack} className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
+        <button type="button" onClick={back} className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 cursor-pointer">
           <ArrowLeft className="w-4 h-4" /> Danh sách bài
         </button>
         <div className="flex items-center gap-2">
@@ -264,24 +322,41 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
             <textarea value={form.excerpt} onChange={e => set('excerpt', e.target.value)} rows={2} className={inputCls} />
           </div>
           <div>
-            <label className={labelCls}>Nội dung</label>
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-              <div className="flex flex-wrap items-center gap-0.5 p-1.5 border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-                <button type="button" className={tb} onClick={() => cmd('formatBlock', 'h2')} title="Tiêu đề lớn"><Heading2 className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('formatBlock', 'h3')} title="Tiêu đề nhỏ"><Heading3 className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('bold')} title="Đậm"><Bold className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('italic')} title="Nghiêng"><Italic className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('underline')} title="Gạch chân"><Underline className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('insertUnorderedList')} title="Danh sách"><List className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('insertOrderedList')} title="Danh sách số"><ListOrdered className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => cmd('formatBlock', 'blockquote')} title="Trích dẫn"><Quote className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={addLink} title="Chèn liên kết"><Link2 className="w-4 h-4" /></button>
-                <button type="button" className={tb} onClick={() => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/jpeg,image/png,image/webp'; i.onchange = () => i.files?.[0] && uploadImage(i.files[0], false); i.click(); }} title="Chèn ảnh"><ImageIcon className="w-4 h-4" /></button>
-              </div>
-              <div ref={editorRef} contentEditable suppressContentEditableWarning
-                className="min-h-[320px] max-h-[60vh] overflow-y-auto p-4 text-sm leading-relaxed text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-900 outline-none [&_h2]:text-lg [&_h2]:font-bold [&_h3]:font-bold [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_a]:text-[#0B72CE] [&_a]:underline [&_blockquote]:border-l-4 [&_blockquote]:pl-3 [&_blockquote]:text-slate-500 [&_img]:max-w-full [&_img]:rounded-lg" />
+            <div className="flex items-center justify-between mb-1">
+              <label className={labelCls + ' mb-0'}>Nội dung</label>
+              <input ref={docRef} type="file" accept=".docx,.md,.markdown,.txt" className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) importDoc(f); e.target.value = ''; }} />
+              <button type="button" onClick={() => docRef.current?.click()} disabled={!!busy}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-100 cursor-pointer disabled:opacity-60">
+                <FileUp className="w-3.5 h-3.5" /> {busy === 'import' ? 'Đang nhập...' : 'Nhập từ Word / Markdown'}
+              </button>
             </div>
-            <p className="text-[11px] text-slate-500 mt-1">Nội dung được lọc an toàn phía máy chủ khi lưu (bỏ script, iframe...).</p>
+            <input ref={inlineImgRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden"
+              onChange={e => { const f = e.target.files?.[0]; if (f) uploadImage(f, false); e.target.value = ''; }} />
+            <RichEditor ref={editorRef} initialHtml={article?.bodyHtml || ''} onChange={() => setDirty(true)}
+              onPickImage={() => inlineImgRef.current?.click()} />
+            <p className="text-[11px] text-slate-500 mt-1">Nội dung được lọc an toàn phía máy chủ khi lưu (bỏ script; chỉ cho nhúng video YouTube).</p>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"><Paperclip className="w-4 h-4" /> Tệp đính kèm</span>
+              <input ref={attRef} type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip" className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) addAttachment(f); e.target.value = ''; }} />
+              <button type="button" onClick={() => attRef.current?.click()} disabled={!!busy}
+                className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-100 cursor-pointer disabled:opacity-60">
+                {busy === 'attach' ? 'Đang tải lên...' : '+ Thêm tệp'}
+              </button>
+            </div>
+            {attachments.length === 0
+              ? <p className="text-[11px] text-slate-500">PDF, Word, Excel, PowerPoint hoặc ZIP, tối đa 20MB/tệp. Hiện ở cuối bài để người đọc tải về.</p>
+              : <ul className="space-y-1.5">{attachments.map(a => (
+                <li key={a.id} className="flex items-center gap-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-800 px-2 py-1.5">
+                  <FileText className="w-4 h-4 text-[#0B72CE] shrink-0" />
+                  <a href={a.url} target="_blank" rel="noreferrer" className="flex-1 min-w-0 truncate font-semibold text-slate-800 dark:text-slate-100">{a.displayName}</a>
+                  <span className="text-[10px] text-slate-500 shrink-0">{a.kind} · {(a.size / 1048576).toFixed(a.size > 1048576 ? 1 : 2)} MB</span>
+                  <button type="button" onClick={() => removeAttachment(a)} aria-label="Gỡ tệp" className="p-1 text-rose-600 cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                </li>))}</ul>}
           </div>
         </div>
 

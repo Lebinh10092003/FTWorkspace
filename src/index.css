@@ -3507,3 +3507,23 @@ time {
     background-attachment: local, local, scroll, scroll;
   }
 }
+
+/* Trình soạn bài website (Tiptap) */
+.site-prose h1 { font-size: 1.5rem; font-weight: 800; margin: .8em 0 .4em; }
+.site-prose h2 { font-size: 1.25rem; font-weight: 700; margin: .8em 0 .4em; }
+.site-prose h3 { font-size: 1.1rem; font-weight: 700; margin: .7em 0 .3em; }
+.site-prose p { margin: .5em 0; }
+.site-prose ul { list-style: disc; padding-left: 1.4rem; }
+.site-prose ol { list-style: decimal; padding-left: 1.4rem; }
+.site-prose a { color: #0B72CE; text-decoration: underline; }
+.site-prose blockquote { border-left: 4px solid #1e6ef3; padding-left: .8rem; color: #64748b; margin: .6em 0; }
+.site-prose img { max-width: 100%; border-radius: .5rem; }
+.site-prose mark { background: #fef08a; padding: 0 .15em; }
+.site-prose code { background: #f1f5f9; padding: 0 .3em; border-radius: .25rem; }
+.site-prose hr { margin: 1em 0; border-top: 1px solid #cbd5e1; }
+.site-prose table { border-collapse: collapse; width: 100%; margin: .6em 0; }
+.site-prose th, .site-prose td { border: 1px solid #cbd5e1; padding: .35rem .5rem; vertical-align: top; min-width: 3rem; }
+.site-prose th { background: #f1f5f9; font-weight: 700; }
+.site-prose iframe { max-width: 100%; aspect-ratio: 16 / 9; height: auto; width: 100%; }
+.site-prose .ProseMirror-selectednode { outline: 2px solid #0B72CE; }
+.site-prose p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: #94a3b8; float: left; height: 0; pointer-events: none; }
