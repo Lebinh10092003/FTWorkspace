@@ -280,6 +280,8 @@ def _line_amount(item):
 
 
 SIGNATURE_LABELS = ["NGƯỜI LẬP PHIẾU", "PHỤ TRÁCH BỘ PHẬN", "KẾ TOÁN KIỂM TRA", "NGƯỜI PHÊ DUYỆT"]
+APPROVER_TITLE = "Tổng Giám đốc"
+APPROVER_NAME = "Lê Đức Thuận"  # in sẵn ở ô Người phê duyệt, người ký chỉ ký tay
 SIGNATURE_MAX_CM = (5.0, 2.0)  # width, height of the signature image
 
 
@@ -301,7 +303,7 @@ def _picture_size(png):
 
 
 def _signature_strip(document, signatures=None, document_number=""):
-    """Boxes 1-3 carry the recorded signatures; box 4 (approval) stays blank."""
+    """Boxes 1-3 carry the recorded signatures; box 4 (approval) carries the printed director name, signed by hand."""
     by_step = {s.get("step"): s for s in signatures or [] if isinstance(s, dict)}
     table = document.add_table(rows=2, cols=2)
     _borderless(table)
@@ -318,6 +320,16 @@ def _signature_strip(document, signatures=None, document_number=""):
                 _picture_size(png)
             except (binascii.Error, ValueError, struct.error, ZeroDivisionError):
                 png = None
+        if index == 3:
+            # Ô phê duyệt: chức danh và họ tên in sẵn, chừa khoảng trống để ký tay.
+            _para(cell, f"({APPROVER_TITLE})", italic=True, size=13,
+                  align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+            gap = _para(cell, "", size=14, align=WD_ALIGN_PARAGRAPH.CENTER,
+                        space_after=0, space_before=40)
+            gap.paragraph_format.keep_together = True
+            _para(cell, APPROVER_NAME, bold=True, size=13,
+                  align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0)
+            continue
         if not signed or png is None:
             signature = _para(cell, "…………………", size=14,
                               align=WD_ALIGN_PARAGRAPH.CENTER, space_after=0, space_before=30)
@@ -441,7 +453,7 @@ def build_funding_proposal(data, signatures=None):
         _para(document, "   ".join(_box(decision == value, label) for value, label in DECISIONS))
         _para(document, f"Tổng mức được duyệt (gồm thuế, phí): {_dotted(_money(data.get('approvedTotal')), 20)} {currency_unit}.")
         _para(document, f"Điều kiện; người thực hiện; thời hạn: {_dotted(data.get('conditions'), 24)}")
-    _para(document, "Ký, ghi rõ họ tên, ngày ký; người phê duyệt ghi thêm chức vụ.",
+    _para(document, "Ký, ghi rõ họ tên, ngày ký; người phê duyệt đã in sẵn chức vụ, họ tên, chỉ cần ký.",
           italic=True, space_after=6)
 
     _signature_strip(document, signatures, _document_number(data))

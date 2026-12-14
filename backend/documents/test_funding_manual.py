@@ -54,3 +54,16 @@ class FundingManualNumberTests(TestCase):
                 response = self.client.post('/api/documents/funding-proposal/drive', body, format='json')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['documentNumber'], '31/PĐXKP-FT')
+
+
+class ApproverPrintedNameTests(TestCase):
+    def test_approver_box_has_printed_director_name_only(self):
+        import io
+        import docx
+        from documents.funding_proposal import build_funding_proposal
+
+        _, content = build_funding_proposal({"documentNumber": "1", "items": []})
+        cells = [c.text for r in docx.Document(io.BytesIO(content)).tables[-1].rows for c in r.cells]
+        self.assertIn("Lê Đức Thuận", cells[3])
+        self.assertIn("Tổng Giám đốc", cells[3])
+        self.assertNotIn("Lê Đức Thuận", "".join(cells[:3]))
