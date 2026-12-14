@@ -22,13 +22,14 @@ ALLOWED_ATTRS = {
     "th": {"colspan", "rowspan"},
 }
 
-GLOBAL_ATTRS = {"class"}
+GLOBAL_ATTRS = {"class", "style"}
 
 # Chỉ cho phép một số thuộc tính style an toàn (giữ định dạng bài cũ).
 ALLOWED_STYLE_PROPS = {
     "font-size", "font-weight", "font-style", "text-align", "text-decoration",
     "color", "background-color", "border-left", "border-color", "padding-left",
     "margin", "line-height", "list-style-type",
+    "opacity", "border-top", "padding-top", "margin-top",
 }
 
 DROP_WITH_CONTENT = {"script", "style", "iframe", "object", "embed", "form", "input", "button", "svg", "math"}

@@ -17,7 +17,7 @@ const STATUS_MAP: Record<string, { label: string; cls: string }> = {
 
 const CATEGORIES: Array<[string, string]> = [
   ['tin-ft', 'Tin Fermat'], ['su-kien', 'Sự kiện'], ['san-pham', 'Sản phẩm - Dịch vụ'],
-  ['tuyen-sinh', 'Tuyển sinh - Đào tạo'], ['bao-chi', 'Báo chí'], ['khac', 'Khác'],
+  ['tuyen-sinh', 'Tuyển sinh - Đào tạo'], ['bao-chi', 'Báo chí'], ['cuoc-thi', 'Cuộc thi'], ['cong-nghe', 'Công nghệ'], ['khac', 'Khác'],
 ];
 
 const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('vi-VN') : '—');
