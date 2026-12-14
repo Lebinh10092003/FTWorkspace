@@ -35,6 +35,24 @@ class RegistrationPageTests(TestCase):
         self.assertEqual(valid.data['payment']['total'], 250000)
         self.assertEqual(CandidateParticipation.objects.get().registration_data['submitterEmail'], 'registrant@example.test')
 
+    def test_fiaio_only_accepts_grades_three_to_five(self):
+        ExamSession.objects.update_or_create(id='fiaio-2026-2027', defaults=dict(competition_id='fiaio', code='FIAIO',
+            name='FIAIO', parent='FIAIO', organizer='FT', time='2026–2027', sort_key='fiaio', rounds=open_rounds(),
+            phase='Tuyển sinh'))
+        public = APIClient()
+        option = next(item for item in public.get('/api/public/examination/registration').data['competitions'] if item['code'] == 'FIAIO')
+        self.assertEqual((option['minGrade'], option['maxGrade']), (3, 5))
+        base = self.payload() | {'contestCodes': '["FIAIO"]', 'identity': '001201012345',
+            'submitterEmail': 'registrant@example.test'}
+        for grade in ('2', '6'):
+            with self.subTest(grade=grade):
+                response = public.post('/api/public/examination/registration',
+                    base | {'requestKey': str(uuid.uuid4()), 'grade': grade, 'className': f'{grade}A1'}, format='multipart')
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('lớp 3 đến lớp 5', response.data['error'])
+        valid = public.post('/api/public/examination/registration', base | {'grade': '4', 'className': '4A1'}, format='multipart')
+        self.assertEqual(valid.status_code, 201, valid.data)
+
     def test_editor_uses_public_sco_codes_for_legacy_named_competitions(self):
         session = ExamSession.objects.create(id='imo-future', competition_id='legacy-imo', code='IMO',
             name='IMO mùa mới', parent='SCO', organizer='SCO', time='2028', sort_key='imo')

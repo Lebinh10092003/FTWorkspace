@@ -25,7 +25,7 @@ from .models import Candidate, CandidateParticipation, Competition, ExamSession,
 from .public_registration_sheet import row_for
 from .sync import format_person_name, merge_contest_codes, next_code, sync_session_candidate_totals, valid_candidate_name
 from .registration_page import get_page, page_content, competitions
-from .registration_requirements import FERMAT_CODES, effective_fields
+from .registration_requirements import FERMAT_CODES, effective_fields, grade_range
 
 
 MAX_PROOF_BYTES = 10 * 1024 * 1024
@@ -216,9 +216,10 @@ def public_registration(request):
         return Response({'error': 'Số điện thoại hoặc khối lớp không hợp lệ.'}, status=400)
     if identity and (len(identity) < 6 or len(identity) > 100):
         return Response({'error': 'CCCD/Hộ chiếu không hợp lệ.'}, status=400)
-    if FERMAT_CODES & set(codes):
-        if not grade or not 1 <= int(grade) <= 9:
-            return Response({'error': 'FIMO, FIEO, FIAIO và FISO nhận đăng ký cho học sinh lớp 1 đến lớp 9.'}, status=400)
+    for code in sorted(FERMAT_CODES & set(codes)):
+        low, high = grade_range(code)
+        if not grade or not low <= int(grade) <= high:
+            return Response({'error': f'{code} nhận đăng ký cho học sinh lớp {low} đến lớp {high}.'}, status=400)
     if class_name:
         from .sync import form_grade_and_class
         class_grade, _ = form_grade_and_class(class_name)
