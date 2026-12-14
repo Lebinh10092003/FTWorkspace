@@ -1764,6 +1764,24 @@ def _recover_lost_sheet_edit(row_number, row, email, work_date):
     return from_sheet + not_exported
 
 
+def _drop_dates_before_start(groups):
+    """Bỏ mọi nhóm trước ngày vào làm của nhân sự: không ghi, không sinh dòng.
+
+    Chấm công (kể cả đánh dấu "nghỉ") của ngày trước ngày vào làm từng làm
+    Lịch công tác tự thêm dòng trống rồi dòng đó lại hiện lại sau mỗi lần đẩy.
+    """
+    if not groups:
+        return groups
+    starts = dict(
+        UserProfile.objects.filter(email__in={email for email, _ in groups})
+        .exclude(start_date=None)
+        .values_list("email", "start_date")
+    )
+    if not starts:
+        return groups
+    return {(email, work_date) for email, work_date in groups if not (email in starts and work_date < starts[email])}
+
+
 def push_groups_to_sheet(
     service, groups, force=False, preserve_sheet_groups=None, attendance_only_groups=None,
     resolve_conflict_groups=None,
@@ -1799,6 +1817,7 @@ def _push_groups_to_sheet(
         rows_start = _retained_sheet_start_row(service, retention_start)
         rows = _rows(service, rows_start)
     groups = {(email, work_date) for email, work_date in groups if work_date >= retention_start}
+    groups = _drop_dates_before_start(groups)
     # Hidden metadata and free text must be written verbatim. With
     # USER_ENTERED a hex hash such as "06234e04" became the number 6.23E+07,
     # so the next Web push saw a "changed" row and silently skipped it.

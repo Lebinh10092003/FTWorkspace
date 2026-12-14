@@ -364,6 +364,20 @@ def timesheet_save(request):
     else:
         target_user = request.user
 
+    # Không ghi công cho ngày trước ngày vào làm của nhân sự: bảng chấm công
+    # sinh lượt công (kể cả "nghỉ") rồi Lịch công tác tự thêm dòng cho ngày đó.
+    employee_start = getattr(target_user, "start_date", None)
+    if employee_start and work_date < employee_start:
+        return Response(
+            {
+                "error": (
+                    f"{work_date.strftime('%d/%m/%Y')} trước ngày vào làm của nhân sự "
+                    f"({employee_start.strftime('%d/%m/%Y')}), không ghi công cho ngày này."
+                )
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     # Permission check
     if not _can_edit_date(request, work_date):
         return Response(
