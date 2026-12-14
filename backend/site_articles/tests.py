@@ -187,3 +187,89 @@ class ImportLegacyTests(TestCase):
         self.assertIn("/img/1.jpg", a.body_html)
         self.assertNotIn("script", a.body_html)
         self.assertTrue(a.content_hash)
+
+
+class AttachmentAndEmbedTests(TestCase):
+    def setUp(self):
+        import io, zipfile
+        self.io, self.zipfile = io, zipfile
+        self.client = APIClient()
+        self.author = UserProfile.objects.create(email="a@fermat.vn", name="A", role="EMPLOYEE")
+        self.other = UserProfile.objects.create(email="b@fermat.vn", name="B", role="EMPLOYEE")
+        self.client.force_authenticate(user=self.author)
+        r = self.client.post("/api/publishing/articles/", {"title": "Bài có tệp", "bodyHtml": "<p>x</p>",
+                                                          "category": "su-kien"}, format="json")
+        self.aid = r.data["id"]
+        self.url = f"/api/publishing/articles/{self.aid}/attachments/"
+
+    def _docx(self):
+        b = self.io.BytesIO()
+        with self.zipfile.ZipFile(b, "w") as z:
+            z.writestr("[Content_Types].xml", "<x/>")
+            z.writestr("word/document.xml", "<x/>")
+        return b.getvalue()
+
+    def test_sanitize_youtube_only(self):
+        ok = sanitize_html('<iframe src="https://www.youtube.com/embed/abcdefghijk"></iframe>')
+        self.assertIn("youtube.com/embed/abcdefghijk", ok)
+        bad = sanitize_html('<p>a</p><iframe src="https://evil.com/x">zzz</iframe><p>b</p>')
+        self.assertNotIn("iframe", bad)
+        self.assertNotIn("zzz", bad)
+        self.assertIn("<p>b</p>", bad)
+        js = sanitize_html('<iframe src="javascript:alert(1)"></iframe>')
+        self.assertNotIn("iframe", js)
+
+    def test_upload_pdf_and_public_download(self):
+        f = SimpleUploadedFile("Báo cáo Quý 1.pdf", b"%PDF-1.4 hello", content_type="application/pdf")
+        r = self.client.post(self.url, {"file": f}, format="multipart")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["kind"], "PDF")
+        att_id = r.data["id"]
+        # bài nháp: chưa tải công khai được
+        self.assertEqual(APIClient().get(f"/api/public/site-attachments/{att_id}/").status_code, 404)
+        self.client.post(f"/api/publishing/articles/{self.aid}/publish/")
+        resp = APIClient().get(f"/api/public/site-attachments/{att_id}/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(b"".join(resp.streaming_content), b"%PDF-1.4 hello")
+        self.assertIn("attachment", resp["Content-Disposition"])
+
+    def test_docx_ok_and_fake_rejected(self):
+        ok = self.client.post(self.url, {"file": SimpleUploadedFile("a.docx", self._docx())}, format="multipart")
+        self.assertEqual(ok.status_code, 201, ok.data)
+        fake = self.client.post(self.url, {"file": SimpleUploadedFile("b.pdf", b"MZ not pdf")}, format="multipart")
+        self.assertEqual(fake.status_code, 400)
+        exe = self.client.post(self.url, {"file": SimpleUploadedFile("c.exe", b"MZ")}, format="multipart")
+        self.assertEqual(exe.status_code, 400)
+        zipf = self.client.post(self.url, {"file": SimpleUploadedFile("d.docx", b"PK\x03\x04junk")}, format="multipart")
+        self.assertEqual(zipf.status_code, 400)
+
+    def test_size_limit_and_permissions_and_delete(self):
+        big = SimpleUploadedFile("big.pdf", b"%PDF-" + b"0" * (20 * 1024 * 1024))
+        self.assertEqual(self.client.post(self.url, {"file": big}, format="multipart").status_code, 400)
+        r = self.client.post(self.url, {"file": SimpleUploadedFile("a.pdf", b"%PDF-1")}, format="multipart")
+        att_id = r.data["id"]
+        self.client.force_authenticate(user=self.other)
+        self.assertEqual(self.client.post(self.url, {"file": SimpleUploadedFile("z.pdf", b"%PDF-1")},
+                                          format="multipart").status_code, 403)
+        self.assertEqual(self.client.delete(f"{self.url}{att_id}/").status_code, 403)
+        self.client.force_authenticate(user=self.author)
+        self.assertEqual(self.client.delete(f"{self.url}{att_id}/").status_code, 204)
+        self.assertEqual(self.client.get(f"/api/publishing/articles/{self.aid}/").data["attachments"], [])
+
+    def test_sanitize_endpoint(self):
+        r = self.client.post("/api/publishing/articles/sanitize/", {"html": "<p>ok</p><script>x</script>"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data["html"], "<p>ok</p>")
+
+
+class EditorRoundTripTests(TestCase):
+    def test_youtube_block_survives_sanitize(self):
+        h = ('<div data-youtube-video=""><iframe width="640" height="480" '
+             'src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ" allowfullscreen></iframe></div>')
+        out = sanitize_html(h)
+        self.assertIn("data-youtube-video", out)
+        self.assertEqual(sanitize_html(out), out)  # lọc lần 2 không đổi
+
+    def test_tiptap_output_stable(self):
+        h = '<h2 style="text-align: center"><strong><u><mark>X</mark></u></strong></h2><table><tbody><tr><th colspan="1" rowspan="1"><p>a</p></th></tr></tbody></table>'
+        self.assertEqual(sanitize_html(h), h)

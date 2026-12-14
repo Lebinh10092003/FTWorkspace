@@ -9,6 +9,7 @@ import os
 from typing import Any, Dict
 
 from django.conf import settings
+from django.http import FileResponse, Http404
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -19,7 +20,12 @@ from rest_framework.response import Response
 
 from authentication.permissions import IsWorkspaceAuthenticated
 
-from .models import SiteArticle, SiteArticleRevision, image_extension_for, random_image_name
+import zipfile
+
+from .models import (
+    ATTACHMENT_EXTS, ATTACHMENT_MAX_BYTES, SiteArticle, SiteArticleAttachment, SiteArticleRevision,
+    attachment_ext_ok, image_extension_for, random_image_name, safe_attachment_name,
+)
 from .sanitize import sanitize_html
 
 logger = logging.getLogger(__name__)
@@ -56,6 +62,21 @@ def _cover_url(request, article: SiteArticle) -> str:
     return request.build_absolute_uri(url) if request else url
 
 
+def _abs_url(request, url: str) -> str:
+    return request.build_absolute_uri(url) if request else url
+
+
+def _serialize_attachment(att: SiteArticleAttachment, request=None) -> Dict[str, Any]:
+    return {
+        "id": att.id,
+        "name": att.display_name,
+        "displayName": att.display_name,
+        "size": att.size,
+        "kind": att.kind,
+        "url": f"/api/public/site-attachments/{att.id}/",
+    }
+
+
 def _serialize(article: SiteArticle, request=None, for_public: bool = False) -> Dict[str, Any]:
     canonical = article.canonical_override or f"https://fermat.vn/bai/{article.slug}/"
     data = {
@@ -82,6 +103,7 @@ def _serialize(article: SiteArticle, request=None, for_public: bool = False) -> 
         "contentHash": article.content_hash,
         "content_hash": article.content_hash,
         "liveUrl": f"https://fermat.vn/bai/{article.slug}/",
+        "attachments": [_serialize_attachment(a, request) for a in article.attachments.all()],
     }
     if not for_public:
         data.update({
@@ -138,6 +160,7 @@ def _feed_item(article: SiteArticle, request) -> Dict[str, Any]:
         "updated_at": article.updated_at.isoformat(),
         "canonical": article.canonical_override or f"https://fermat.vn/bai/{article.slug}/",
         "content_hash": article.content_hash,
+        "attachments": [_serialize_attachment(a, request) for a in article.attachments.all()],
     }
 
 
@@ -329,6 +352,77 @@ def article_upload_image(request):
 
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
+def article_attachment_upload(request, pk: int):
+    article = get_object_or_404(SiteArticle, pk=pk)
+    if not _can_manage(request, article):
+        return Response({"detail": "Không có quyền với bài viết này."}, status=status.HTTP_403_FORBIDDEN)
+    upload = request.FILES.get("file")
+    if upload is None:
+        return Response({"detail": "Không nhận được tệp đính kèm."}, status=status.HTTP_400_BAD_REQUEST)
+    if upload.size > ATTACHMENT_MAX_BYTES:
+        return Response({"detail": "Tệp vượt quá 20MB."}, status=status.HTTP_400_BAD_REQUEST)
+    original = os.path.basename(str(upload.name or ""))
+    ext = original.rsplit(".", 1)[-1].lower() if "." in original else ""
+    if ext not in ATTACHMENT_EXTS:
+        return Response({"detail": "Chỉ nhận PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX hoặc ZIP."},
+                        status=status.HTTP_400_BAD_REQUEST)
+    head = upload.read(16)
+    upload.seek(0)
+    zip_names = None
+    if ext in {"docx", "xlsx", "pptx"} and head.startswith(b"PK"):
+        try:
+            with zipfile.ZipFile(upload) as zf:
+                zip_names = zf.namelist()
+        except zipfile.BadZipFile:
+            zip_names = None
+        upload.seek(0)
+    if not attachment_ext_ok(ext, head, zip_names):
+        return Response({"detail": "Nội dung tệp không khớp với đuôi tệp."}, status=status.HTTP_400_BAD_REQUEST)
+    if ArticleAttachmentLimit.exceeded(article):
+        return Response({"detail": "Mỗi bài tối đa 20 tệp đính kèm."}, status=status.HTTP_400_BAD_REQUEST)
+
+    clean = safe_attachment_name(original, ext)
+    att = SiteArticleAttachment(
+        article=article, display_name=str(request.data.get("displayName") or original)[:255],
+        size=upload.size, kind=ATTACHMENT_EXTS[ext], uploaded_by=request.user,
+    )
+    att.file.save(clean, upload, save=False)
+    att.save()
+    article.touch_sync()
+    return Response(_serialize_attachment(att, request), status=status.HTTP_201_CREATED)
+
+
+@api_view(["DELETE"])
+@permission_classes([IsWorkspaceAuthenticated])
+def article_attachment_delete(request, pk: int, att_id: int):
+    article = get_object_or_404(SiteArticle, pk=pk)
+    if not _can_manage(request, article):
+        return Response({"detail": "Không có quyền với bài viết này."}, status=status.HTTP_403_FORBIDDEN)
+    att = get_object_or_404(SiteArticleAttachment, pk=att_id, article=article)
+    att.file.delete(save=False)
+    att.delete()
+    article.touch_sync()
+    return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class ArticleAttachmentLimit:
+    MAX = 20
+
+    @classmethod
+    def exceeded(cls, article: SiteArticle) -> bool:
+        return article.attachments.count() >= cls.MAX
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def sanitize_preview(request):
+    """Lọc HTML nhập từ Word/Markdown để xem trước đúng như khi lưu."""
+    raw = request.data.get("html") if isinstance(request.data, dict) else ""
+    return Response({"html": sanitize_html(str(raw or "")[:2_000_000])})
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
 def article_preview(request, pk: int):
     article = get_object_or_404(SiteArticle, pk=pk)
     if not _can_manage(request, article):
@@ -405,4 +499,21 @@ def public_article(request, slug: str):
     resp = Response(_feed_item(article, request), content_type="application/json; charset=utf-8")
     resp["ETag"] = etag
     resp["Cache-Control"] = "public, max-age=60"
+    return resp
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def public_attachment(request, att_id: int):
+    """Tải tệp đính kèm: chỉ với bài đang đăng, không cần đăng nhập."""
+    att = get_object_or_404(SiteArticleAttachment, pk=att_id)
+    if not _public_queryset().filter(pk=att.article_id).exists():
+        raise Http404()
+    try:
+        fh = att.file.open("rb")
+    except FileNotFoundError:
+        raise Http404()
+    resp = FileResponse(fh, as_attachment=True, filename=safe_attachment_name(att.display_name, os.path.splitext(att.file.name)[1].lstrip(".") or "bin"))
+    resp["Cache-Control"] = "public, max-age=300"
+    resp["X-Content-Type-Options"] = "nosniff"
     return resp

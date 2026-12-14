@@ -8,15 +8,18 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 
 ALLOWED_TAGS = {
-    "p", "br", "hr", "h2", "h3", "h4", "strong", "b", "em", "i", "u", "s",
+    "p", "br", "hr", "h1", "h2", "h3", "h4", "mark", "sub", "sup", "colgroup", "col", "iframe", "strong", "b", "em", "i", "u", "s",
     "ul", "ol", "li", "blockquote", "a", "img", "figure", "figcaption",
     "table", "thead", "tbody", "tr", "th", "td", "code", "pre", "span", "div",
 }
 
-VOID_TAGS = {"br", "hr", "img"}
+VOID_TAGS = {"br", "hr", "img", "col"}
 
 ALLOWED_ATTRS = {
-    "a": {"href", "title", "target", "rel"},
+    "a": {"href", "title", "target", "rel", "download"},
+    "iframe": {"src", "width", "height", "title", "allowfullscreen", "loading", "allow"},
+    "col": {"span"},
+    "div": {"data-youtube-video"},
     "img": {"src", "alt", "title", "width", "height", "loading"},
     "td": {"colspan", "rowspan"},
     "th": {"colspan", "rowspan"},
@@ -32,7 +35,7 @@ ALLOWED_STYLE_PROPS = {
     "opacity", "border-top", "padding-top", "margin-top",
 }
 
-DROP_WITH_CONTENT = {"script", "style", "iframe", "object", "embed", "form", "input", "button", "svg", "math"}
+DROP_WITH_CONTENT = {"script", "style", "object", "embed", "form", "input", "button", "svg", "math"}
 
 _SAFE_URL_SCHEMES = {"http", "https", "mailto", "tel"}
 
@@ -66,6 +69,15 @@ def _clean_style(value: str | None) -> str:
     return "; ".join(kept)
 
 
+_YOUTUBE_EMBED = re.compile(r"^https://(www\.)?(youtube\.com|youtube-nocookie\.com)/embed/[A-Za-z0-9_-]{6,20}(\?[A-Za-z0-9_=&%.-]*)?$")
+
+
+def _safe_embed_src(value: str | None) -> str:
+    """iframe chỉ được trỏ tới trình phát nhúng của YouTube."""
+    value = (value or "").strip()
+    return value if _YOUTUBE_EMBED.match(value) else ""
+
+
 class _Sanitizer(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -78,6 +90,17 @@ class _Sanitizer(HTMLParser):
             self._drop_depth += 1
             return
         if self._drop_depth or tag not in ALLOWED_TAGS:
+            return
+        if tag == "iframe":
+            src = _safe_embed_src(dict(attrs).get("src"))
+            if not src:
+                self._drop_depth += 1
+                return
+            self.out.append(
+                f'<iframe src="{html.escape(src, quote=True)}" width="560" height="315" '
+                'title="Video" loading="lazy" allowfullscreen></iframe>'
+            )
+            self._drop_depth += 1  # bỏ mọi nội dung bên trong iframe
             return
         parts = [tag]
         allowed = set(GLOBAL_ATTRS) | ALLOWED_ATTRS.get(tag, set())
@@ -101,10 +124,16 @@ class _Sanitizer(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
+        if tag.lower() == "iframe":
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
         tag = tag.lower()
         if tag in DROP_WITH_CONTENT:
+            if self._drop_depth:
+                self._drop_depth -= 1
+            return
+        if tag == "iframe":
             if self._drop_depth:
                 self._drop_depth -= 1
             return

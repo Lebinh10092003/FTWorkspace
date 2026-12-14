@@ -337,6 +337,11 @@ export interface SiteArticle {
   status: 'draft' | 'scheduled' | 'published' | 'archived'; publishedAt: string | null; updatedAt: string;
   seoTitle: string; seoDescription: string; isShared: boolean; syncState: 'pending' | 'synced' | 'error';
   syncError: string; ownerName?: string | null; liveUrl: string;
+  attachments?: SiteArticleAttachment[];
+}
+
+export interface SiteArticleAttachment {
+  id: number; name: string; displayName: string; size: number; kind: string; url: string;
 }
 
 export const siteArticleService = {
@@ -370,5 +375,16 @@ export const siteArticleService = {
     form.append('file', file);
     if (articleId) form.append('articleId', String(articleId));
     return request<{ url: string; path: string }>(`${API_BASE}/articles/upload-image/`, idToken, { method: 'POST', body: form });
+  },
+  async uploadAttachment(idToken: string, articleId: number, file: File) {
+    const form = new FormData();
+    form.append('file', file);
+    return request<SiteArticleAttachment>(`${API_BASE}/articles/${articleId}/attachments/`, idToken, { method: 'POST', body: form });
+  },
+  async removeAttachment(idToken: string, articleId: number, attId: number) {
+    return request<Record<string, never>>(`${API_BASE}/articles/${articleId}/attachments/${attId}/`, idToken, { method: 'DELETE' });
+  },
+  async sanitize(idToken: string, html: string) {
+    return request<{ html: string }>(`${API_BASE}/articles/sanitize/`, idToken, { method: 'POST', body: JSON.stringify({ html }) });
   },
 };

@@ -135,6 +135,9 @@ class SiteArticle(models.Model):
             "seo_title": self.seo_title,
             "seo_description": self.seo_description,
             "published_at": self.published_at.isoformat() if self.published_at else "",
+            "attachments": (
+                [[a.id, a.display_name, a.size] for a in self.attachments.all()] if self.pk else []
+            ),
         }
 
     def compute_content_hash(self) -> str:
@@ -198,3 +201,61 @@ def image_extension_for(header: bytes) -> str:
 
 def random_image_name(ext: str) -> str:
     return f"{uuid.uuid4().hex}.{ext}"
+
+
+# --- Tệp đính kèm (PDF/Office/ZIP) -------------------------------------------
+
+ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+ATTACHMENT_EXTS = {
+    "pdf": "PDF", "doc": "DOC", "docx": "DOC", "xls": "XLS", "xlsx": "XLS",
+    "ppt": "PPT", "pptx": "PPT", "zip": "ZIP",
+}
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
+_OOXML_DIR = {"docx": "word/", "xlsx": "xl/", "pptx": "ppt/"}
+
+
+def attachment_ext_ok(ext: str, head: bytes, zip_names: list[str] | None = None) -> bool:
+    """Kiểm đuôi khớp magic bytes. Với docx/xlsx/pptx còn kiểm cấu trúc bên trong gói zip."""
+    ext = (ext or "").lower().lstrip(".")
+    if ext not in ATTACHMENT_EXTS:
+        return False
+    if ext == "pdf":
+        return head.startswith(b"%PDF-")
+    if ext in {"doc", "xls", "ppt"}:
+        return head.startswith(_OLE_MAGIC)
+    if not head.startswith(_ZIP_MAGICS):
+        return False
+    if ext == "zip":
+        return True
+    names = zip_names or []
+    return "[Content_Types].xml" in names and any(n.startswith(_OOXML_DIR[ext]) for n in names)
+
+
+def safe_attachment_name(original: str, ext: str) -> str:
+    """Tên file chuẩn hóa: không dấu, chữ thường, gạch nối, tối đa 80 ký tự + đuôi."""
+    stem = original.rsplit(".", 1)[0] if "." in original else original
+    base = slugify(stem)[:80].strip("-") or "tai-lieu"
+    return f"{base}.{ext.lower()}"
+
+
+def attachment_upload_to(instance, filename: str) -> str:
+    return f"site_articles/files/{uuid.uuid4().hex[:12]}-{filename}"
+
+
+class SiteArticleAttachment(models.Model):
+    """Tệp đính kèm của bài (tải về công khai khi bài đã đăng)."""
+
+    article = models.ForeignKey(SiteArticle, on_delete=models.CASCADE, related_name="attachments")
+    file = models.FileField(upload_to=attachment_upload_to, max_length=255)
+    display_name = models.CharField(max_length=255)
+    size = models.PositiveIntegerField(default=0)
+    kind = models.CharField(max_length=10, default="")
+    uploaded_by = models.ForeignKey(UserProfile, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+
+    def __str__(self) -> str:
+        return f"Attachment #{self.pk} · article {self.article_id} · {self.display_name}"
