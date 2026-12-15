@@ -715,6 +715,33 @@ export default function WorkSchedule({ idToken, onBackToWorkspace, onAccountClic
       void appDialog.alert(cause.message, { title: "Không thể đổi ngày hàng loạt", tone: "danger" });
     }
   };
+  const batchNextDay = async () => {
+    const picked = selectedTasks.filter((task) => task.status !== "reviewed");
+    if (!picked.length) return;
+    const byDate = new Map<string, number[]>();
+    picked.forEach((task) => byDate.set(task.date, [...(byDate.get(task.date) || []), task.id]));
+    const targets = [...byDate.keys()].sort().map((date) => iso(addDays(fromIso(date), 1)));
+    const label = targets.length === 1 ? fullDate(targets[0]) : "ngày hôm sau của từng việc";
+    const confirmed = await appDialog.confirm(`Chuyển ${picked.length} công việc đã chọn sang ${label}?`, {
+      title: "Chuyển sang ngày hôm sau",
+      confirmText: "Chuyển",
+      tone: "warning",
+    });
+    if (!confirmed) return;
+    try {
+      for (const [date, ids] of byDate) {
+        await mutationJson("/api/work-schedule/items/batch", {
+          method: "POST",
+          body: JSON.stringify({ ids, action: "date", date: iso(addDays(fromIso(date), 1)) }),
+        });
+      }
+      setSelectedIds([]);
+      await load();
+    } catch (cause: any) {
+      await load();
+      void appDialog.alert(cause.message, { title: "Không thể chuyển sang ngày hôm sau", tone: "danger" });
+    }
+  };
   const batchAddPeople = async (mode: "supporters" | "managers", emails: string[]) => {
     try {
       await mutationJson("/api/work-schedule/items/batch", {
@@ -997,6 +1024,12 @@ export default function WorkSchedule({ idToken, onBackToWorkspace, onAccountClic
                   Đổi ngày
                 </button>
               )}
+              {canBulkEdit && (
+                <button onClick={() => void batchNextDay()} className="ws-bulk-btn text-blue-700">
+                  <CalendarDays className="h-3.5 w-3.5" />
+                  Sang ngày hôm sau
+                </button>
+              )}
               {canBulkManagePeople && (
                 <>
                   <button onClick={() => setBulkPeopleMode("supporters")} className="ws-bulk-btn text-sky-700">
@@ -1058,6 +1091,13 @@ export default function WorkSchedule({ idToken, onBackToWorkspace, onAccountClic
 function BoardView({ tasks, selectedDate, setSelectedDate, userEmail, selectedIds, setSelectedIds, setEditing, deleteTasks, setDraggedId, moveTask }: any) {
   const allSelected = tasks.length > 0 && tasks.every((task) => selectedIds.includes(task.id));
   const isToday = selectedDate === iso(new Date());
+  const unfinished = tasks.filter((task) => task.displayStatus === "todo" || task.displayStatus === "doing");
+  const allUnfinishedSelected = unfinished.length > 0 && unfinished.every((task) => selectedIds.includes(task.id));
+  const toggleColumn = (status: string) => {
+    const ids = tasks.filter((task) => task.displayStatus === status).map((task) => task.id);
+    const all = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
+    setSelectedIds(all ? selectedIds.filter((id) => !ids.includes(id)) : [...new Set([...selectedIds, ...ids])]);
+  };
   return (
     <>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -1068,6 +1108,9 @@ function BoardView({ tasks, selectedDate, setSelectedDate, userEmail, selectedId
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={!tasks.length} onClick={() => setSelectedIds(allSelected ? [] : tasks.map((task) => task.id))} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 disabled:opacity-40">
             {allSelected ? "Bỏ chọn tất cả" : "Chọn tất cả"}
+          </button>
+          <button type="button" disabled={!unfinished.length} onClick={() => setSelectedIds(allUnfinishedSelected ? selectedIds.filter((id) => !unfinished.some((task) => task.id === id)) : [...new Set([...selectedIds, ...unfinished.map((task) => task.id)])])} className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700 disabled:opacity-40">
+            {allUnfinishedSelected ? "Bỏ chọn chưa hoàn thành" : `Chọn chưa hoàn thành (${unfinished.length})`}
           </button>
           <button type="button" disabled={isToday} onClick={() => setSelectedDate(iso(new Date()))} className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/40 px-3 py-2 text-xs font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-100 disabled:border-slate-200 dark:disabled:border-slate-700 disabled:bg-white dark:disabled:bg-slate-800 disabled:text-slate-600 dark:disabled:text-slate-400">
             Hôm nay
@@ -1093,6 +1136,11 @@ function BoardView({ tasks, selectedDate, setSelectedDate, userEmail, selectedId
                 <h3 className="text-sm font-extrabold">{column.label}</h3>
                 <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-bold text-slate-500">{tasks.filter((task) => task.displayStatus === column.id).length}</span>
               </div>
+              {tasks.some((task) => task.displayStatus === column.id) && (
+                <button type="button" onClick={() => toggleColumn(column.id)} className="mr-1 rounded-lg px-2 py-1 text-[11px] font-bold text-blue-600 hover:bg-white">
+                  {tasks.filter((task) => task.displayStatus === column.id).every((task) => selectedIds.includes(task.id)) ? "Bỏ chọn cột" : "Chọn cả cột"}
+                </button>
+              )}
               {column.id !== "reviewed" && (
                 <button
                   onClick={() =>
