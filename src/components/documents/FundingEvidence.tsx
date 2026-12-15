@@ -53,7 +53,7 @@ function CropDialog({ item, base, headers, onClose, onSaved }: {
     let cancelled = false;
     fetchBlob(`${base}/${item.id}/source`, headers).then(b => b.arrayBuffer()).then(openPdf)
       .then(doc => { if (!cancelled) setPdf(doc); })
-      .catch(() => setError('Không mở được tệp để cắt.'));
+      .catch((e: unknown) => setError(`Không mở được tệp để cắt (${e instanceof Error ? e.message : 'lỗi không rõ'}).`));
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [item.id]);

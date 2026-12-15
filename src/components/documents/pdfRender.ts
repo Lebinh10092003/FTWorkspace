@@ -6,7 +6,8 @@ let lib: Promise<PdfJs> | null = null;
 /** pdf.js is large; load it only when a proposal actually has evidence. */
 export function loadPdfJs(): Promise<PdfJs> {
   if (!lib) {
-    lib = import('pdfjs-dist').then(mod => { mod.GlobalWorkerOptions.workerSrc = workerUrl; return mod; });
+    lib = import('pdfjs-dist').then(mod => { // ?v=2: bust browsers that cached the worker with the wrong MIME type (assets are immutable).
+      mod.GlobalWorkerOptions.workerSrc = `${workerUrl}?v=2`; return mod; });
   }
   return lib;
 }
