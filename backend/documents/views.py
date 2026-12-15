@@ -26,6 +26,7 @@ from news_posts.document_parser import extract_text_from_file
 from . import funding_signing
 from .funding_proposal import build_funding_proposal, file_title
 from .funding_archive import save_proposal
+from .funding_evidence_views import evidence_pdf
 from .funding_numbering import assign_funding_number
 from .models import (
     AiReportJob,
@@ -230,7 +231,7 @@ def funding_proposal_save_to_drive(request):
     try:
         file_id, drive_url = save_proposal(
             draft_id=record.draft_id, filename=filename, content=content,
-            file_id=record.drive_file_id, as_pdf=True,
+            file_id=record.drive_file_id, as_pdf=True, extra_pdf=evidence_pdf(record.draft_id),
         )
         filename = os.path.splitext(filename)[0] + ".pdf"
     except Exception:

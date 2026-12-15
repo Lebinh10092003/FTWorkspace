@@ -353,6 +353,8 @@ def funding_proposal_delete(request, draft_id):
         if record.status not in (Record.STATUS_DRAFT, Record.STATUS_REJECTED):
             return _err("Chỉ xóa được nháp hoặc phiếu bị từ chối. Phiếu đang chờ ký thì thu hồi chữ ký trước.", http.HTTP_409_CONFLICT)
         record.delete()
+        from .funding_evidence_views import purge_evidence
+        purge_evidence(draft_id)
     return Response({"ok": True})
 
 
