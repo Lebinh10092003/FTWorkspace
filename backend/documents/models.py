@@ -278,3 +278,29 @@ class ShortLink(models.Model):
 
 
 
+
+
+class FundingEvidence(models.Model):
+    """Supporting document (minh chứng) attached to a funding proposal draft.
+
+    The untouched upload is kept for download; `source` is its PDF form and
+    `selection` says which pages / regions of it go behind the signed sheet.
+    Files live in private storage, never under the public /uploads/ alias.
+    """
+
+    draft_id = models.UUIDField(db_index=True)
+    uploader_email = models.EmailField()
+    name = models.CharField(max_length=255)
+    kind = models.CharField(max_length=12, default="pdf")  # pdf | image | office
+    mime = models.CharField(max_length=100, blank=True, default="")
+    size = models.PositiveBigIntegerField(default=0)
+    page_count = models.PositiveIntegerField(default=1)
+    raw_path = models.CharField(max_length=255)
+    source_path = models.CharField(max_length=255)
+    # [{"page": 1, "rect": null | [x0, y0, x1, y1]}] — fractions of the page, origin top-left.
+    selection = models.JSONField(default=list, blank=True)
+    position = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["position", "id"]

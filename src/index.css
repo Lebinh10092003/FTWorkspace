@@ -3527,3 +3527,14 @@ time {
 .site-prose iframe { max-width: 100%; aspect-ratio: 16 / 9; height: auto; width: 100%; }
 .site-prose .ProseMirror-selectednode { outline: 2px solid #0B72CE; }
 .site-prose p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: #94a3b8; float: left; height: 0; pointer-events: none; }
+
+/* Minh chứng: mỗi trang đính kèm là một tờ A4 trắng dưới phiếu. */
+.fp-evidence-page {
+  width: 21cm; max-width: 100%; margin: 0 auto 12px; background: #fff; border: 1px solid #d8e1ec;
+  box-shadow: 0 6px 24px rgba(15, 55, 95, .12); display: flex; justify-content: center;
+}
+.fp-evidence-page canvas { max-width: 100%; height: auto !important; display: block; }
+@media print {
+  .fp-evidence-page { break-before: page; box-shadow: none; border: 0; margin: 0; width: 100%; }
+  .fp-evidence-title { display: none; }
+}

@@ -1,6 +1,7 @@
 from django.urls import path
 
-from . import funding_signing_views as signing, short_links, views
+from . import funding_signing_views as signing
+from . import funding_evidence_views as evidence, short_links, views
 
 urlpatterns = [
     path("documents/short-links", short_links.short_links_view, name="short_links"),
@@ -41,5 +42,9 @@ urlpatterns = [
     path("documents/funding-proposal/<uuid:draft_id>/edit", signing.funding_proposal_edit, name="funding_proposal_edit"),
     path("documents/funding-proposal/<uuid:draft_id>/draft", signing.funding_proposal_draft, name="funding_proposal_draft"),
     path("documents/funding-proposal/<uuid:draft_id>/delete", signing.funding_proposal_delete, name="funding_proposal_delete"),
+    path("documents/funding-proposal/<uuid:draft_id>/evidence", evidence.funding_evidence_collection, name="funding_evidence_collection"),
+    path("documents/funding-proposal/<uuid:draft_id>/evidence/combined", evidence.funding_evidence_combined, name="funding_evidence_combined"),
+    path("documents/funding-proposal/<uuid:draft_id>/evidence/<int:evidence_id>", evidence.funding_evidence_detail, name="funding_evidence_detail"),
+    path("documents/funding-proposal/<uuid:draft_id>/evidence/<int:evidence_id>/<str:variant>", evidence.funding_evidence_file, name="funding_evidence_file"),
     path("documents/funding-proposal/status", views.funding_proposal_status, name="funding_proposal_status"),
 ]

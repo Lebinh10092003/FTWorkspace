@@ -49,13 +49,34 @@ def docx_to_pdf(service, content, folder_id=""):
             pass
 
 
-def save_proposal(*, draft_id, filename, content, file_id="", as_pdf=False):
+def convert_office_to_pdf(content, google_type, source_mime):
+    """Word/Excel/PowerPoint/... bytes -> PDF through a temporary Google file (trashed after)."""
+    service = _service()
+    folder_id = os.getenv("FUNDING_PROPOSAL_DRIVE_FOLDER_ID", FOLDER_ID).strip() or FOLDER_ID
+    temp = service.files().create(
+        body={"name": "tmp-evidence-convert", "mimeType": google_type, "parents": [folder_id]},
+        media_body=MediaIoBaseUpload(BytesIO(content), mimetype=source_mime, resumable=False),
+        fields="id", supportsAllDrives=True,
+    ).execute()
+    try:
+        return service.files().export(fileId=temp["id"], mimeType=PDF_TYPE).execute()
+    finally:
+        try:
+            service.files().update(fileId=temp["id"], body={"trashed": True}, supportsAllDrives=True).execute()
+        except Exception:
+            pass
+
+
+def save_proposal(*, draft_id, filename, content, file_id="", as_pdf=False, extra_pdf=None):
     service = _service()
     mimetype = DOCX_TYPE
     folder_id = os.getenv("FUNDING_PROPOSAL_DRIVE_FOLDER_ID", FOLDER_ID).strip() or FOLDER_ID
     if as_pdf:
         # File tạm phải nằm trong thư mục BNDC: service account không có dung lượng riêng.
         content = docx_to_pdf(service, content, folder_id)
+        if extra_pdf:
+            from .funding_evidence import append_pdf
+            content = append_pdf(content, extra_pdf)
         mimetype = PDF_TYPE
         filename = os.path.splitext(filename)[0] + ".pdf"
     media = MediaIoBaseUpload(BytesIO(content), mimetype=mimetype, resumable=False)

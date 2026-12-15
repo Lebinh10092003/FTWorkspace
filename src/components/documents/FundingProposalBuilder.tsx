@@ -4,6 +4,7 @@ import { appDialog } from '../AppDialog';
 import ModuleShellHeader from '../layout/ModuleShellHeader';
 import { ADMINISTRATION_NAV, type ModuleNavItem } from '../../config/workspaceNavigation';
 import FundingProposalPreview from './FundingProposalPreview';
+import FundingEvidencePanel, { EvidencePreview } from './FundingEvidence';
 import FundingProposalList from './FundingProposalList';
 import FundingSigningPanel, { type SigningState } from './FundingSigningPanel';
 import {
@@ -68,6 +69,7 @@ export default function FundingProposalBuilder({
   const storageKey = useMemo(() => draftKey(idToken, userName), [idToken, userName]);
   const currentStorageKey = useRef(storageKey);
   const [value, setValue] = useState<FundingProposal>(() => readDraft(storageKey));
+  const [evidenceVersion, setEvidenceVersion] = useState(0);
   const [zoom, setZoom] = useState(() => (typeof window !== 'undefined' && window.innerWidth < 640 ? 0.44 : 0.72));
   const [downloading, setDownloading] = useState(false);
   const [savingToDrive, setSavingToDrive] = useState(false);
@@ -357,6 +359,7 @@ export default function FundingProposalBuilder({
                 }}
                 onPrint={() => void download()}
                 buildEditPayload={() => (validate() ? toPayload(value) as Record<string, unknown> : null)} />
+              <FundingEvidencePanel key={`${value.draftId}:${signState?.status || ''}`} auth={idToken} draftId={value.draftId} onChanged={() => setEvidenceVersion(v => v + 1)} />
               <FundingProposalList authHeader={`Bearer ${idToken}`} currentDraftId={value.draftId} refreshKey={listKey} onOpen={id => void openProposal(id)} />
             </div>
             {/* ---------- Form ---------- */}
@@ -599,6 +602,7 @@ export default function FundingProposalBuilder({
               <div className="fp-viewport">
                 <div className="fp-scale" style={{ transform: `scale(${zoom})`, width: `${100 / zoom}%` }}>
                   <FundingProposalPreview value={value} signed={signState?.signatures} />
+                  <EvidencePreview auth={idToken} draftId={value.draftId} version={evidenceVersion} />
                 </div>
               </div>
             </div>
