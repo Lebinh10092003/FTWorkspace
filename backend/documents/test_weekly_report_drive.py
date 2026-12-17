@@ -322,3 +322,18 @@ class DriveAccessGuardTests(TestCase):
             with self.assertRaises(PermissionError):
                 archive_week_reports(45, service=drive)
         self.assertEqual(drive.creates, 0)
+
+
+class WeeklyReportAutosaveTests(TestCase):
+    def test_reminder_is_visible_only_to_its_target_even_for_admin(self):
+        from authentication.models import UserProfile, WorkspaceNotification
+        from authentication.notifications import notification_visible_to
+
+        note = WorkspaceNotification.objects.create(
+            event_key="k1", title="t", message="m", category="weekly-report-reminder",
+            target_emails=["a@fermat.vn"],
+        )
+        admin = UserProfile(email="boss@fermat.vn", role="ADMIN")
+        owner = UserProfile(email="a@fermat.vn", role="STAFF")
+        self.assertFalse(notification_visible_to(note, admin))
+        self.assertTrue(notification_visible_to(note, owner))

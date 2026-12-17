@@ -316,7 +316,7 @@ def save_report_to_drive(report, *, service=None, context=None):
     return report
 
 
-def archive_week_reports(completed_week, *, service=None):
+def archive_week_reports(completed_week, *, service=None, skip_saved=False):
     """Friday run: save every report of the week for people who submit weekly.
 
     One failing employee is logged and skipped; it never stops the others.
@@ -339,7 +339,15 @@ def archive_week_reports(completed_week, *, service=None):
         if not (report.completed_items or report.planned_items or report.difficulties):
             result["skipped"].append({"employee": report.employee_name, "reason": "Báo cáo trống."})
             continue
+        if skip_saved and report.drive_saved_at:
+            result["skipped"].append({"employee": report.employee_name, "reason": "Người dùng đã tự lưu."})
+            continue
         try:
+            if skip_saved:
+                # Bản AI còn đang chạy: lưu bản hiện có và để AI làm mới file khi xong.
+                AiReportJob.objects.filter(
+                    report=report, status__in=[AiReportJob.STATUS_QUEUED, AiReportJob.STATUS_RUNNING]
+                ).update(save_to_drive=True)
             save_report_to_drive(report, service=service, context=context)
             result["saved"].append({"employee": report.employee_name, "file": report.drive_file_name, "reportId": report.pk})
         except DriveArchiveSkipped as exc:
@@ -413,3 +421,14 @@ def prepare_weekly_reports(*, today=None):
         )
         notified += 1
     return {"week": week, "weekStart": start.isoformat(), "reports": len(reports), "aiQueued": queued, "notified": notified}
+
+
+def autosave_weekly_reports(*, today=None):
+    """Friday 17:15 run: save to Drive (BNDC) the reports nobody saved after the 17:00 reminder."""
+    from .weekly_reports import report_week_number, week_start
+
+    today = today or timezone.localdate()
+    week = report_week_number(week_start(today))
+    result = archive_week_reports(week, skip_saved=True)
+    result["week"] = week
+    return result

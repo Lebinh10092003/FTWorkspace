@@ -1,0 +1,10 @@
+[Unit]
+Description=Friday 17:15 ICT: auto-save weekly reports nobody reviewed to Drive
+
+[Timer]
+OnCalendar=Fri *-*-* 17:15:00 Asia/Ho_Chi_Minh
+Persistent=false
+Unit=workspace-weekly-report-autosave.service
+
+[Install]
+WantedBy=timers.target

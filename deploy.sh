@@ -107,6 +107,8 @@ sudo install -m 0644 workspace-weekly-supplement-cleanup.service "/etc/systemd/s
 sudo install -m 0644 workspace-weekly-supplement-cleanup.timer "/etc/systemd/system/$WEEKLY_SUPPLEMENT_CLEANUP_TIMER_NAME"
 sudo install -m 0644 workspace-weekly-report-drive.service "/etc/systemd/system/$WEEKLY_REPORT_DRIVE_SERVICE_NAME"
 sudo install -m 0644 workspace-weekly-report-drive.timer "/etc/systemd/system/$WEEKLY_REPORT_DRIVE_TIMER_NAME"
+sudo install -m 0644 workspace-weekly-report-autosave.service /etc/systemd/system/workspace-weekly-report-autosave.service
+sudo install -m 0644 workspace-weekly-report-autosave.timer /etc/systemd/system/workspace-weekly-report-autosave.timer
 sudo install -m 0644 workspace-gmail-sync.service /etc/systemd/system/workspace-gmail-sync.service
 sudo install -m 0644 workspace-gmail-sync.timer /etc/systemd/system/workspace-gmail-sync.timer
 sudo install -m 0644 workspace-gmail-morning-scan.service /etc/systemd/system/workspace-gmail-morning-scan.service
@@ -151,6 +153,7 @@ sudo systemctl disable --now "$WEEKLY_REPORT_TIMER_NAME" || true
 sudo systemctl disable --now "$WEEKLY_REPORT_AUTO_TIMER_NAME" || true
 sudo systemctl enable --now "$WEEKLY_SUPPLEMENT_CLEANUP_TIMER_NAME"
 sudo systemctl enable --now "$WEEKLY_REPORT_DRIVE_TIMER_NAME"
+sudo systemctl enable --now workspace-weekly-report-autosave.timer
 sudo systemctl enable --now workspace-gmail-sync.timer
 sudo systemctl enable --now workspace-gmail-morning-scan.timer
 sudo systemctl enable --now workspace-gmail-cleanup.timer
