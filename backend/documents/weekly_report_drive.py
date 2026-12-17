@@ -350,8 +350,8 @@ def archive_week_reports(completed_week, *, service=None):
     return result
 
 
-def _queue_ai_rewrite(report):
-    """Queue one AI rewrite that refreshes the Drive file when it finishes."""
+def _queue_ai_rewrite(report, *, save_to_drive=True):
+    """Queue one AI rewrite (optionally refreshing the Drive file when it finishes)."""
     user = UserProfile.objects.filter(email=report.employee_email).first()
     if not user:
         return False
@@ -361,49 +361,55 @@ def _queue_ai_rewrite(report):
     ).first()
     if active:
         # A personal schedule may have queued the same report a moment earlier.
-        if active.report_id == report.pk and not active.save_to_drive:
+        if save_to_drive and active.report_id == report.pk and not active.save_to_drive:
             active.save_to_drive = True
             active.save(update_fields=["save_to_drive", "updated_at"])
         return False
-    AiReportJob.objects.create(user=user, report=report, save_to_drive=True)
+    AiReportJob.objects.create(user=user, report=report, save_to_drive=save_to_drive)
     return True
 
 
-def run_friday_weekly_reports(*, today=None, service=None):
-    """Friday 16:00 run for everyone who submits weekly reports.
+def prepare_weekly_reports(*, today=None):
+    """Friday 17:00 run: prepare each person's draft and remind them to review it.
 
-    1. Refresh this week's drafts from the work schedule (AI-written or edited
-       reports are kept as they are).
-    2. Save each person's Word file into "TUAN NN" right away, so Drive has a
-       complete version even if the AI is down.
-    3. Queue an AI rewrite for drafts; when it finishes the same Drive file is
-       replaced by the AI-written version.
+    Nothing is written to Drive here. Each person with work in the report week
+    (Saturday–Friday) gets a ready-made draft plus an AI rewrite, and a
+    notification that opens a popup in the Workspace asking them to review the
+    report (approve, edit or regenerate) and press "Lưu lên Drive" themselves.
     """
-    from .weekly_reports import build_schedule_reports, week_start
+    from datetime import timedelta as _td
+
+    from work_schedule.models import WorkItem
+    from .weekly_reports import build_schedule_reports, report_week_number, week_start
 
     today = today or timezone.localdate()
-    monday = week_start(today)
-    week = monday.isocalendar().week
-    build_schedule_reports(report_week_start=monday)
-    result = archive_week_reports(week, service=service)
-
-    saved_ids = [row["reportId"] for row in result["saved"]]
-    queued = 0
-    for report in WeeklyReport.objects.filter(pk__in=saved_ids):
-        if report.status == WeeklyReport.STATUS_SNAPSHOT and _queue_ai_rewrite(report):
+    start = week_start(today)
+    week = report_week_number(start)
+    reports = build_schedule_reports(report_week_start=start)
+    busy = set(
+        WorkItem.objects.filter(work_date__gte=start, work_date__lt=start + _td(days=14))
+        .exclude(executor__isnull=True)
+        .values_list("executor__email", flat=True)
+    )
+    queued = notified = 0
+    for report in reports:
+        if report.employee_email not in busy or not (
+            report.completed_items or report.planned_items or report.difficulties
+        ):
+            continue
+        if report.status == WeeklyReport.STATUS_SNAPSHOT and _queue_ai_rewrite(report, save_to_drive=False):
             queued += 1
         notify_workspace(
-            event_key=f"weekly-report-drive-{report.report_key}"[:255],
-            title="Báo cáo tuần đã lưu lên Drive",
+            event_key=f"weekly-report-ready-{report.employee_email}-{start.isoformat()}"[:255],
+            title="Đến giờ làm báo cáo tuần",
             message=(
-                f"Báo cáo tuần {report.completed_week} của bạn đã được lưu vào thư mục TUAN {report.completed_week}"
-                + (" và đang được AI viết lại; file trên Drive sẽ tự cập nhật." if report.status == WeeklyReport.STATUS_SNAPSHOT else ".")
+                f"{report.employee_name}, báo cáo tuần {week} ({start.strftime('%d/%m')}–{(start + _td(days=6)).strftime('%d/%m')}) "
+                "đã được tạo sẵn. Vào kiểm tra: duyệt, chỉnh sửa hoặc tạo lại, rồi bấm \"Lưu lên Drive\" để đẩy lên BNDC."
             ),
-            severity="success",
-            category="weekly-report",
-            action_url="/communication-tools/weekly-report",
+            severity="warning",
+            category="weekly-report-reminder",
+            action_url=f"/communication-tools/weekly-report?week_start={start.isoformat()}",
             target_emails=[report.employee_email],
         )
-    result["week"] = week
-    result["aiQueued"] = queued
-    return result
+        notified += 1
+    return {"week": week, "weekStart": start.isoformat(), "reports": len(reports), "aiQueued": queued, "notified": notified}

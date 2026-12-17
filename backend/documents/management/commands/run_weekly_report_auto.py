@@ -40,7 +40,7 @@ class Command(BaseCommand):
 
         self.stdout.write(
             f"Checking weekly report schedules at {now.strftime('%Y-%m-%d %H:%M:%S %Z')} "
-            f"(Thứ {current_weekday + 2}, Tuần {current_week_num}, {schedules.count()} active schedules)"
+            f"(weekday={current_weekday}, Tuần {current_week_num}, {schedules.count()} active schedules)"
         )
 
         for sched in schedules:

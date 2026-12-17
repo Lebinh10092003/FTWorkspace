@@ -1,5 +1,5 @@
 [Unit]
-Description=Friday weekly reports: refresh drafts, save to Google Drive, queue AI rewrite
+Description=Friday 17:00 weekly reports: refresh drafts, queue AI rewrite, remind users (no Drive upload)
 After=network-online.target workspace-django.service
 Wants=network-online.target
 

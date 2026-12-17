@@ -4,15 +4,15 @@ from documents.weekly_report_drive import (
     _drive_service,
     archive_week_reports,
     parent_folder_id,
-    run_friday_weekly_reports,
+    prepare_weekly_reports,
     visible_week_folders,
 )
 
 
 class Command(BaseCommand):
     help = (
-        "Lượt báo cáo tuần 16:00 thứ Sáu: làm mới bản nháp từ Lịch công tác, lưu Word vào "
-        "thư mục TUAN NN trên Google Drive và gửi AI viết lại (AI xong tự cập nhật file Drive)."
+        "Lượt báo cáo tuần 17:00 thứ Sáu (tuần báo cáo thứ Bảy–thứ Sáu): tạo sẵn bản nháp từ Lịch công tác, "
+        "gửi AI viết lại và nhắc từng người bằng popup trong Workspace. KHÔNG tự lưu lên Drive; người dùng bấm nút."
     )
 
     def add_arguments(self, parser):
@@ -42,7 +42,12 @@ class Command(BaseCommand):
                 result["week"] = options["week"]
                 result["aiQueued"] = 0
             else:
-                result = run_friday_weekly_reports()
+                result = prepare_weekly_reports()
+                self.stdout.write(
+                    f"Tuần {result['week']} ({result['weekStart']}): {result['reports']} bản nháp, "
+                    f"gửi AI {result['aiQueued']}, nhắc {result['notified']} người."
+                )
+                return
         except Exception as exc:
             raise CommandError(str(exc)) from exc
         self.stdout.write(

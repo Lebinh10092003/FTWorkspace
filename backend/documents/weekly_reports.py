@@ -39,77 +39,93 @@ def report_document_id():
     return str(getattr(settings, "WEEKLY_REPORT_DOCUMENT_ID", "") or DEFAULT_REPORT_DOCUMENT_ID).strip()
 
 
+# Chuẩn báo cáo tuần của công ty (từ 12/2026): một tuần chạy từ thứ Bảy đến thứ Sáu
+# của tuần sau. "week_start" luôn trả về ngày thứ Bảy mở đầu tuần báo cáo. Số tuần
+# gọi theo tuần ISO của ngày thứ Hai nằm trong tuần đó (thứ Bảy + 2 ngày), nên
+# Sat 12/12 – Fri 18/12/2026 vẫn là "tuần 51" như tên thư mục TUAN 51 trên Drive.
+REPORT_WEEK_START_WEEKDAY = 5  # 5 = thứ Bảy
+
+
 def week_start(value):
-    return value - timedelta(days=value.weekday())
+    """Thứ Bảy mở đầu tuần báo cáo (Sat–Fri) chứa ngày `value`."""
+    return value - timedelta(days=(value.weekday() - REPORT_WEEK_START_WEEKDAY) % 7)
+
+
+def report_week_number(start):
+    """Số tuần của tuần báo cáo bắt đầu vào thứ Bảy `start` (tuần ISO của thứ Hai trong tuần)."""
+    return (start + timedelta(days=2)).isocalendar().week
+
+
+def report_week_year(start):
+    return (start + timedelta(days=2)).isocalendar().year
 
 
 def report_week_dates(report):
-    """Return the Mondays of the reported week and the planned week.
+    """Return the Saturdays that open the reported week and the planned week.
 
     A report stores only ISO week numbers, so the year comes from when the
-    report was created: the candidate Monday closest to that date wins.  This
+    report was created: the candidate week closest to that date wins.  This
     keeps week 52 written in early January in the previous year.
     """
     anchor = timezone.localtime(report.created_at).date() if report.created_at else timezone.localdate()
     candidates = []
     for year in (anchor.year - 1, anchor.year, anchor.year + 1):
         try:
-            candidates.append(date.fromisocalendar(year, int(report.completed_week), 1))
+            candidates.append(date.fromisocalendar(year, int(report.completed_week), 1) - timedelta(days=2))
         except (TypeError, ValueError):
             continue
-    completed_monday = min(candidates, key=lambda value: abs((value - anchor).days)) if candidates else week_start(anchor)
-    planned_monday = completed_monday + timedelta(days=7)
-    if planned_monday.isocalendar().week != report.planned_week:
+    completed_start = min(candidates, key=lambda value: abs((value - anchor).days)) if candidates else week_start(anchor)
+    planned_start = completed_start + timedelta(days=7)
+    if report_week_number(planned_start) != report.planned_week:
         for offset in range(1, 6):
-            probe = completed_monday + timedelta(days=7 * offset)
-            if probe.isocalendar().week == report.planned_week:
-                planned_monday = probe
+            probe = completed_start + timedelta(days=7 * offset)
+            if report_week_number(probe) == report.planned_week:
+                planned_start = probe
                 break
-    return completed_monday, planned_monday
+    return completed_start, planned_start
 
 
-def week_range_label(monday):
-    """'02/11–08/11/2026', the date span used in the report headings."""
-    sunday = monday + timedelta(days=6)
-    return f"{monday.strftime('%d/%m')}–{sunday.strftime('%d/%m/%Y')}"
+def week_range_label(start):
+    """'12/12–18/12/2026' (thứ Bảy – thứ Sáu), the date span used in the report headings."""
+    end = start + timedelta(days=6)
+    return f"{start.strftime('%d/%m')}–{end.strftime('%d/%m/%Y')}"
 
 
 def report_generation_options(*, today=None):
     """Choices shown by the web dialog for a manually created report packet.
 
     A user may make the current week or at most three completed weeks before
-    it.  Monday through Thursday defaults to the previous, already-finished
-    week; Friday through Sunday defaults to the week that is ending.
+    it.  A report week runs Saturday through Friday.  Only on Friday does it
+    default to the week that is ending; any other day defaults to the previous,
+    already-finished week.
     """
     today = today or timezone.localdate()
     current_start = week_start(today)
-    default_start = current_start - timedelta(days=7) if today.weekday() <= 3 else current_start
+    default_start = current_start if today.weekday() == 4 else current_start - timedelta(days=7)
     options = []
     for offset in range(4):
         completed_start = current_start - timedelta(days=7 * offset)
         planned_start = completed_start + timedelta(days=7)
-        completed_iso = completed_start.isocalendar()
-        planned_iso = planned_start.isocalendar()
         options.append({
             "weekStart": completed_start.isoformat(),
-            "completedWeek": completed_iso.week,
-            "completedYear": completed_iso.year,
-            "plannedWeek": planned_iso.week,
-            "plannedYear": planned_iso.year,
-            "label": f"Tuần {completed_iso.week} ({completed_start.strftime('%d/%m')} – {(planned_start - timedelta(days=1)).strftime('%d/%m/%Y')})",
+            "completedWeek": report_week_number(completed_start),
+            "completedYear": report_week_year(completed_start),
+            "plannedWeek": report_week_number(planned_start),
+            "plannedYear": report_week_year(planned_start),
+            "label": f"Tuần {report_week_number(completed_start)} ({completed_start.strftime('%d/%m')} – {(planned_start - timedelta(days=1)).strftime('%d/%m/%Y')})",
             "isDefault": completed_start == default_start,
         })
     return options
 
 
 def resolve_report_week_start(value, *, today=None):
-    """Validate an ISO Monday supplied by the manual-create dialog."""
+    """Validate the Saturday that opens a report week (manual-create dialog)."""
     try:
         target = date.fromisoformat(str(value or ""))
     except ValueError as exc:
         raise ValueError("Tuần báo cáo không hợp lệ.") from exc
     if target != week_start(target):
-        raise ValueError("Tuần báo cáo phải bắt đầu vào thứ Hai.")
+        raise ValueError("Tuần báo cáo phải bắt đầu vào thứ Bảy.")
     permitted = {item["weekStart"] for item in report_generation_options(today=today)}
     if target.isoformat() not in permitted:
         raise ValueError("Chỉ được tạo báo cáo tuần hiện tại hoặc tối đa ba tuần trước đó.")
@@ -270,8 +286,8 @@ def build_schedule_reports(*, today=None, report_week_start=None, employee_email
     current_start = week_start(report_week_start) if report_week_start else week_start(today or timezone.localdate())
     next_start = current_start + timedelta(days=7)
     next_end = next_start + timedelta(days=7)
-    current_week = current_start.isocalendar().week
-    planned_week = next_start.isocalendar().week
+    current_week = report_week_number(current_start)
+    planned_week = report_week_number(next_start)
 
     items = (
         WorkItem.objects.select_related("executor")
@@ -664,8 +680,8 @@ def run_weekly_report_pipeline(*, today=None, report_week_start=None, employee_e
     return {
         "source": source_result,
         "weekStart": current_start.isoformat(),
-        "completedWeek": current_start.isocalendar().week,
-        "plannedWeek": (current_start + timedelta(days=7)).isocalendar().week,
+        "completedWeek": report_week_number(current_start),
+        "plannedWeek": report_week_number(current_start + timedelta(days=7)),
         "reports": len(reports),
         "sheet": sheet_result,
         "notificationsCreated": notification_count,

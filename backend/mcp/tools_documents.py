@@ -836,10 +836,11 @@ def docs_generate_weekly_report(
     target_email = staff_email.strip().lower() if (staff_email and ctx["role"] in {"ADMIN", "MANAGER"}) else ctx["email"]
     profile = ctx["profile"] if target_email == ctx["email"] else None
 
-    # Tính toán ngày đầu tuần (Thứ Hai) và cuối tuần (Chủ Nhật)
-    start_of_week = today - timedelta(days=today.weekday())
+    # Tuần báo cáo chạy từ Thứ Bảy đến Thứ Sáu tuần sau (chuẩn công ty từ 12/2026)
+    from documents.weekly_reports import report_week_number, week_start as _report_week_start
+    start_of_week = _report_week_start(today)
     end_of_week = start_of_week + timedelta(days=6)
-    week_num = today.isocalendar()[1]
+    week_num = report_week_number(start_of_week)
 
     items = WorkItem.objects.filter(
         executor__email=target_email,
