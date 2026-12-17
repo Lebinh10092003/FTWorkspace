@@ -228,8 +228,7 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
           const holidays = holidaysIn(value);
           return <button key={value.toISOString()} type="button" aria-pressed={active} onClick={() => go(value)}
             title={holidays.length ? `Nghỉ lễ: ${[...new Set(holidays.map(item => item.name))].join(', ')}` : undefined}
-            className={`relative min-h-[72px] rounded-xl border p-2.5 text-left transition ${active ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-100' : 'border-slate-200 bg-white hover:border-sky-300'}`}>
-            {holidays.length > 0 && <span className="absolute right-2 top-2 rounded bg-rose-50 px-1 text-[10px] font-bold leading-4 text-rose-600">Lễ<span className="sr-only">: {holidays.length} ngày nghỉ lễ</span></span>}
+            className={`min-h-[72px] rounded-xl border p-2.5 text-left transition ${active ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-100' : 'border-slate-200 bg-white hover:border-sky-300'}`}>
             <span className="block whitespace-nowrap text-xs font-semibold text-slate-500"><span className="sm:hidden">T{value.getMonth() + 1}</span><span className="hidden sm:inline">Tháng {value.getMonth() + 1}{value.getMonth() === 0 || value.getMonth() === 7 ? `/${value.getFullYear()}` : ''}</span></span>
             <span className={`mt-0.5 block text-xl font-bold leading-6 ${count ? 'text-slate-900' : 'text-slate-300'}`}>{count}</span>
             <span className="mt-1 flex flex-wrap gap-1">{codesIn.slice(0, 4).map(code => <span key={code} aria-hidden="true" title={code} className="h-1.5 w-3 rounded-full" style={{ background: competitionIdentity(code).accent }} />)}</span>
