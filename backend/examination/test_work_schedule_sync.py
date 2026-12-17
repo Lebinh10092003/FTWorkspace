@@ -5,6 +5,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from authentication.models import Department, UserProfile
@@ -294,6 +295,113 @@ class ExaminationCalendarMoveTests(TestCase):
         self.session.refresh_from_db()
         self.assertEqual(self.session.international_date, "2027-04-13")
         self.assertEqual(self.session.rounds, [])
+
+
+class ExaminationCalendarMoveFollowsTests(TestCase):
+    """Chốt 17/12/2026: dời một vòng/đợt trên Lịch thi kéo theo thí sinh, file phân phòng và tab Sheet."""
+
+    def setUp(self):
+        from .models import Candidate, CandidateParticipation, ExaminationSheet, RoundResult
+        a_competition("fimo", "FIMO", "Fermat")
+        self.round = {
+            "id": "round-national", "name": "Vòng loại Quốc gia", "date": "2026-10-11",
+            "slots": [
+                {"id": "one", "date": "2026-10-11"},
+                {"id": "two-am", "date": "2026-12-06", "time": "09:00", "label": "Ca 1"},
+                {"id": "two-pm", "date": "06/12/2026", "time": "10:30", "label": "Ca 2"},
+                {"id": "three", "date": "2027-02-28"},
+            ],
+        }
+        self.session = a_session("fimo-2026-2027", "fimo", rounds=[self.round])
+        manager = UserProfile.objects.create(email="move-manager@example.com", name="Quản lý",
+                                             role="MANAGER", access_modules=["examination"])
+        self.client = APIClient()
+        self.client.force_authenticate(manager)
+        self.results = {}
+        for code, occurrence, day in (("FT-1", "two-am", "2026-12-06"), ("FT-2", "", "06/12/2026"),
+                                      ("FT-3", "one", "2026-10-11"), ("FT-4", "three", "2026-12-06")):
+            candidate = Candidate.objects.create(id=code, code=code, name=f"Thí sinh {code}")
+            participation = CandidateParticipation.objects.create(candidate=candidate, session=self.session)
+            self.results[code] = RoundResult.objects.create(participation=participation, round_id="round-national",
+                                                            round_name="Vòng loại Quốc gia", occurrence_id=occurrence,
+                                                            exam_date=day)
+        self.room_file = ExaminationSheet.objects.create(
+            id="sheet-room-2", name="Phan phong - FIMO - 2026-12-06", url="https://docs.google.com/spreadsheets/d/room/edit",
+            status="idle", session_id=self.session.id, sheet_tab="2026-12-06", stage="room-output", created_at=timezone.now(), updated_at=timezone.now())
+
+    def move(self, from_date, to_date):
+        return self.client.patch(f"/api/examination/sessions/{self.session.pk}/calendar-date", {
+            "roundId": "round-national", "fromDate": from_date, "toDate": to_date}, format="json")
+
+    def test_candidates_and_room_file_follow_the_moved_batch(self):
+        with mock.patch("examination.views.start_sheet_followup") as followup, \
+                mock.patch("examination.views._refresh_examination_work_schedule"), \
+                self.captureOnCommitCallbacks(execute=True):
+            response = self.move("2026-12-06", "2026-12-09")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["movedCandidateCount"], 2)
+        dates = {code: type(result).objects.get(pk=result.pk).exam_date for code, result in self.results.items()}
+        # Kept the cell's format; the other batches and a result pinned to another batch stay.
+        self.assertEqual(dates, {"FT-1": "2026-12-09", "FT-2": "09/12/2026", "FT-3": "2026-10-11", "FT-4": "2026-12-06"})
+        self.room_file.refresh_from_db()
+        self.assertEqual(self.room_file.sheet_tab, "2026-12-09")
+        self.assertEqual(self.room_file.name, "Phan phong - FIMO - 2026-12-09")
+        followup.assert_called_once_with(session_id=self.session.id, round_pos=1, batch=2, old_day="2026-12-06",
+                                         new_day="2026-12-09", candidate_ids=["FT-1", "FT-2"])
+        note = LogNote.objects.get(entity_key=f"session-{self.session.pk}")
+        self.assertIn("2 thí sinh được đổi ngày thi theo", note.content)
+
+    def test_a_batch_cannot_jump_over_another_batch(self):
+        response = self.move("2026-12-06", "2027-03-07")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("ĐỢT 2", response.data["error"])
+        self.session.refresh_from_db()
+        self.assertEqual(self.session.rounds, [self.round])
+        self.assertEqual(type(self.results["FT-1"]).objects.get(pk=self.results["FT-1"].pk).exam_date, "2026-12-06")
+
+    def test_relabels_the_batch_block_and_its_exam_dates_on_the_tab(self):
+        from .calendar_move import relabel_batch_block
+        from .models import ExaminationSheet
+        from .sync import ROUND_EXPORT_HEADERS
+        ExaminationSheet.objects.create(id="sheet-out", name="FIMO", url="https://docs.google.com/spreadsheets/d/out/edit",
+                                        status="idle", session_id=self.session.id, sheet_tab="FT - FIMO", stage="session-output",
+                                        created_at=timezone.now(), updated_at=timezone.now())
+        block = len(ROUND_EXPORT_HEADERS)
+        groups = ["HỒ SƠ THÍ SINH", ""] + ["VÒNG 1 · ĐỢT 1 (11/10/2026)"] + [""] * (block - 1) \
+            + ["VÒNG 1 · ĐỢT 2 (06/12/2026)"] + [""] * (block - 1)
+        headers = ["STT", "Mã hồ sơ"] + ROUND_EXPORT_HEADERS * 2
+        row = ["1", "FT-1"] + [""] * (2 * block)
+        row[2 + 2], row[2 + block + 2] = "06/12/2026", "06/12/2026"
+        service = mock.MagicMock()
+        service.spreadsheets().values().get().execute.side_effect = [{"values": [groups, headers, row]}, {"values": [row]}]
+        with mock.patch("examination.sync._output_sheet_target", return_value={"title": "FT - FIMO", "sheetId": 1}), \
+                mock.patch("examination.sheet_scheduler.scan_sheet_changes") as scan, \
+                mock.patch("examination.sync.tab_content_fingerprint", return_value="api:new"):
+            written = relabel_batch_block(self.session, 1, 2, "2026-12-06", "2026-12-09", service=service)
+        scan.assert_called_once()
+        self.assertEqual(written, 2)
+        body = service.spreadsheets().values().batchUpdate.call_args.kwargs["body"]
+        self.assertEqual(body["valueInputOption"], "RAW")
+        # ĐỢT 1 keeps its cell even though it reads the same day; only the ĐỢT 2 block changes.
+        self.assertEqual([(item["range"], item["values"]) for item in body["data"]], [
+            ("'FT - FIMO'!R1", [["VÒNG 1 · ĐỢT 2 (09/12/2026)"]]),
+            ("'FT - FIMO'!T3", [["09/12/2026"]]),
+        ])
+        sheet = ExaminationSheet.objects.get(pk="sheet-out")
+        self.assertEqual(sheet.last_observed_fingerprint, "api:new")
+        self.assertTrue(sheet.last_content_fingerprint)
+
+    def test_followup_queues_rows_even_when_the_sheet_fails(self):
+        from .calendar_move import sheet_followup
+        with mock.patch("examination.calendar_move.relabel_batch_block", side_effect=RuntimeError("mất quyền")), \
+                mock.patch("examination.candidate_sheet_queue.enqueue_candidate") as queue_candidate, \
+                mock.patch("examination.session_sheet_queue.enqueue_session_candidate") as queue_session:
+            sheet_followup(session_id=self.session.id, round_pos=1, batch=2, old_day="2026-12-06",
+                           new_day="2026-12-09", candidate_ids=["FT-1"])
+        queue_candidate.assert_called_once_with("FT-1")
+        queue_session.assert_called_once_with("FT-1", self.session.id)
+        note = LogNote.objects.get(entity_key=f"session-{self.session.pk}")
+        self.assertIn("Chưa đổi được tiêu đề khối VÒNG 1 · ĐỢT 2", note.content)
 
 
 class ExaminationSessionHooksTests(TestCase):

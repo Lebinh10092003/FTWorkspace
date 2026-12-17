@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from django.db import IntegrityError, transaction
 from django.db.models import Prefetch, Q
 from django.utils import timezone
+from .calendar_move import move_room_sheets, move_round_results, start_sheet_followup
 from .registration_window import clean_fee, clean_iso_date
 from .round_scoring import clean_round_scoring
 from .models import Competition, ExamSession, Candidate, CandidateParticipation, RoundResult, ExamRoom, LogNote, ExaminationSheet, ExaminationSheetPublication, SchoolRegistration, TransferProof
@@ -1551,6 +1552,15 @@ def session_calendar_date(request, pk):
             if new_day in days:
                 return Response({'error': 'Vòng thi đã có một đợt vào ngày này. Hãy chọn ngày khác.'},
                                 status=status.HTTP_409_CONFLICT)
+            ordered = sorted(days)
+            batch = ordered.index(old_day) + 1 if len(ordered) >= 2 else None
+            if batch and sorted([day for day in ordered if day != old_day] + [new_day]).index(new_day) + 1 != batch:
+                # Mỗi đợt có khối riêng trên tab Sheet đánh số theo thứ tự ngày; dời
+                # một đợt qua đợt khác sẽ làm lệch số đợt của các khối đó.
+                return Response({'error': f'Ngày mới phải nằm giữa đợt trước và đợt sau để giữ thứ tự ĐỢT {batch} trên Sheet. '
+                                          'Muốn đổi thứ tự các đợt, hãy sửa trong thông tin kỳ tổ chức.'},
+                                status=status.HTTP_409_CONFLICT)
+            moved_slot_ids = {str(slot.get('id') or '') for slot, when in dated_slots if when == old_day and slot.get('id')}
             previous_summary = {field: getattr(sess, field) for field in summary_fields}
             sync_legacy_round_milestones(sess, rounds)
             before = {field: getattr(sess, field) for field in summary_fields}
@@ -1569,12 +1579,19 @@ def session_calendar_date(request, pk):
             for field, value in previous_summary.items():
                 if getattr(sess, field) == before[field]:
                     setattr(sess, field, value)
+            candidate_ids = move_round_results(sess, round_data, old_day, new_day, moved_slot_ids)
+            move_room_sheets(sess, old_day, new_day)
+            followup = {'session_id': sess.id, 'round_pos': rounds.index(round_data) + 1, 'batch': batch,
+                        'old_day': old_day, 'new_day': new_day, 'candidate_ids': candidate_ids}
+            transaction.on_commit(lambda: start_sheet_followup(**followup))
 
         sess.time = f"{sess.national or ''} · {sess.international or ''}".strip()
         sess.save(update_fields=['rounds', *summary_fields, 'time', 'updated_at'])
         old_label = datetime.fromisoformat(old_day).strftime('%d/%m/%Y')
         new_label = datetime.fromisoformat(new_day).strftime('%d/%m/%Y')
         change = f'Đổi ngày thi {round_name} từ {old_label} sang {new_label}.'
+        if round_data is not None:
+            change += f' {len(candidate_ids)} thí sinh được đổi ngày thi theo.'
         append_audit(f'session-{sess.id}', change, request)
         append_competition_scope_audit(sess, change, request)
 
@@ -1585,7 +1602,7 @@ def session_calendar_date(request, pk):
         action_url=f'/examination/sessions/{sess.id}',
     )
     _refresh_examination_work_schedule()
-    return Response(serialize_session(sess))
+    return Response({**serialize_session(sess), 'movedCandidateCount': len(candidate_ids) if round_data is not None else 0})
 
 
 @api_view(['PUT', 'DELETE'])

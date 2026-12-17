@@ -4,10 +4,13 @@ import type { ExaminationSession } from './types';
 import { competitionIdentity } from './competitionIdentity';
 import { sessionDisplayName } from './ui';
 import { appDialog } from '../AppDialog';
+import { SPECIAL_DAY_KIND_LABEL, specialDayMap, type SpecialDay } from '../../lib/vnSpecialDays';
 
 /* Lịch thi Khảo thí (chốt 08/12/2026): lịch tháng như Đào tạo số, mỗi ngày hiện các lịch thi.
    Một lịch thi = một vòng có ngày thi, hoặc một đợt của vòng chia nhiều đợt (FIMO, FIEO).
-   Dải 12 tháng của năm học cho biết tháng nào có bao nhiêu lịch thi. */
+   Dải 12 tháng của năm học cho biết tháng nào có bao nhiêu lịch thi.
+   Chốt 17/12/2026: lịch hiện ngày lễ quốc gia và mốc chung của ngành giáo dục (vnSpecialDays.ts)
+   để chọn ngày tổ chức, tuyển sinh; đổi ngày thi vào ngày đặc biệt thì hộp xác nhận nhắc. */
 
 export type ExamEvent = {
   key: string;
@@ -24,12 +27,19 @@ export type ExamEvent = {
 };
 
 const WEEKDAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+const SHORT_WEEKDAYS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const WEEKDAY_NAMES = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
 const pad = (value: number) => String(value).padStart(2, '0');
 const keyOf = (value: Date) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 const monthKey = (year: number, month: number) => `${year}-${pad(month + 1)}`;
 const asDate = (value: string) => new Date(`${value}T12:00:00`);
 const shortDate = (value: string) => `${value.slice(8, 10)}/${value.slice(5, 7)}`;
+const SPECIAL_TONE: Record<SpecialDay['kind'], string> = {
+  holiday: 'text-rose-600',
+  observance: 'text-fuchsia-700',
+  school: 'text-emerald-700',
+};
+const specialNames = (list: SpecialDay[]) => list.map(item => item.name).join(' · ');
 
 /** Ngày ISO hoặc dd/mm/yyyy → YYYY-MM-DD; ngày không đủ (chỉ tháng/năm, "dự kiến") bỏ qua. */
 export function isoDate(value?: string) {
@@ -114,6 +124,7 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
   const draggedRef = useRef(false);
   const agendaHeading = useRef<HTMLHeadingElement>(null);
   const today = keyOf(new Date());
+  const specials = useMemo(() => specialDayMap([cursor.getFullYear() - 1, cursor.getFullYear(), cursor.getFullYear() + 1]), [cursor]);
 
   const codes = useMemo(() => [...new Set(events.map(item => item.code))].sort(), [events]);
   const shown = events.filter(item => !hidden.includes(item.code));
@@ -135,6 +146,13 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
   const monthEvents = shown.filter(item => item.date.startsWith(monthKey(cursor.getFullYear(), cursor.getMonth())));
   const monthDays = [...new Set(monthEvents.map(item => item.date))];
   const agenda = picked ? monthEvents.filter(item => item.date === picked) : monthEvents;
+  const monthPrefix = monthKey(cursor.getFullYear(), cursor.getMonth());
+  const agendaSpecials = [...specials.entries()]
+    .filter(([date]) => picked ? date === picked : date.startsWith(monthPrefix))
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([, list]) => list);
+  const holidaysIn = (value: Date) => [...specials.values()].flat()
+    .filter(item => item.kind === 'holiday' && item.date.startsWith(monthKey(value.getFullYear(), value.getMonth())));
 
   const go = (value: Date) => { setCursor(new Date(value.getFullYear(), value.getMonth(), 1)); setPicked(''); };
   const step = (amount: number) => go(new Date(cursor.getFullYear(), cursor.getMonth() + amount, 1));
@@ -157,9 +175,11 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
     if (!onMove || saving || !date || date === item.date) return;
     const label = [item.code, item.round, item.batch].filter(Boolean).join(' · ');
     const format = (value: string) => `${shortDate(value)}/${value.slice(0, 4)}`;
+    const special = specials.get(date) || [];
+    const warning = special.length ? `\nLưu ý: ngày mới trùng ${specialNames(special)}.` : '';
     setSaving(true);
     try {
-      const confirmed = await appDialog.confirm(`${label}\nNgày cũ: ${format(item.date)}\nNgày mới: ${format(date)}`, {
+      const confirmed = await appDialog.confirm(`${label}\nNgày cũ: ${format(item.date)}\nNgày mới: ${format(date)}${warning}\nThí sinh đã xếp vào lịch này và tab Sheet của kỳ được đổi theo ngày mới.`, {
         title: 'Xác nhận đổi ngày thi', confirmText: 'Đổi ngày', cancelText: 'Giữ ngày cũ',
       });
       if (!confirmed) return;
@@ -205,8 +225,11 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
           const count = countIn(value);
           const active = value.getFullYear() === cursor.getFullYear() && value.getMonth() === cursor.getMonth();
           const codesIn = [...new Set(shown.filter(item => item.date.startsWith(monthKey(value.getFullYear(), value.getMonth()))).map(item => item.code))];
+          const holidays = holidaysIn(value);
           return <button key={value.toISOString()} type="button" aria-pressed={active} onClick={() => go(value)}
-            className={`min-h-[72px] rounded-xl border p-2.5 text-left transition ${active ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-100' : 'border-slate-200 bg-white hover:border-sky-300'}`}>
+            title={holidays.length ? `Nghỉ lễ: ${[...new Set(holidays.map(item => item.name))].join(', ')}` : undefined}
+            className={`relative min-h-[72px] rounded-xl border p-2.5 text-left transition ${active ? 'border-sky-500 bg-sky-50 ring-2 ring-sky-100' : 'border-slate-200 bg-white hover:border-sky-300'}`}>
+            {holidays.length > 0 && <span className="absolute right-2 top-2 rounded bg-rose-50 px-1 text-[10px] font-bold leading-4 text-rose-600">Lễ<span className="sr-only">: {holidays.length} ngày nghỉ lễ</span></span>}
             <span className="block whitespace-nowrap text-xs font-semibold text-slate-500"><span className="sm:hidden">T{value.getMonth() + 1}</span><span className="hidden sm:inline">Tháng {value.getMonth() + 1}{value.getMonth() === 0 || value.getMonth() === 7 ? `/${value.getFullYear()}` : ''}</span></span>
             <span className={`mt-0.5 block text-xl font-bold leading-6 ${count ? 'text-slate-900' : 'text-slate-300'}`}>{count}</span>
             <span className="mt-1 flex flex-wrap gap-1">{codesIn.slice(0, 4).map(code => <span key={code} aria-hidden="true" title={code} className="h-1.5 w-3 rounded-full" style={{ background: competitionIdentity(code).accent }} />)}</span>
@@ -245,6 +268,8 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
               const key = keyOf(value);
               const inMonth = value.getMonth() === cursor.getMonth();
               const list = byDay.get(key) || [];
+              const special = specials.get(key) || [];
+              const holiday = special.some(item => item.kind === 'holiday');
               const selected = picked === key;
               return <div key={key}
                 data-exam-calendar-date={key}
@@ -260,10 +285,14 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
                   }
                 }}
                 onDrop={event => dropMove(event, key)}
-                className={`min-h-[108px] border-b border-r border-slate-100 p-1.5 ${inMonth ? 'bg-white' : 'bg-slate-50/70'} ${selected || dropDate === key ? 'ring-2 ring-inset ring-sky-400' : ''}`}>
-                <button type="button" onClick={() => setPicked(selected ? '' : key)} disabled={!list.length}
-                  className={`mb-1 grid h-7 min-w-7 place-items-center rounded-full px-1.5 text-xs font-bold ${key === today ? 'bg-sky-600 text-white' : inMonth ? 'text-slate-700' : 'text-slate-300'} ${list.length ? 'hover:bg-sky-100' : 'cursor-default'}`}
-                  aria-label={list.length ? `Xem ${list.length} lịch thi ngày ${shortDate(key)}` : undefined}>{value.getDate()}</button>
+                title={special.length ? specialNames(special) : undefined}
+                className={`min-h-[108px] border-b border-r border-slate-100 p-1.5 ${holiday && inMonth ? 'bg-rose-50/70' : inMonth ? 'bg-white' : 'bg-slate-50/70'} ${selected || dropDate === key ? 'ring-2 ring-inset ring-sky-400' : ''}`}>
+                <div className="mb-1 flex min-w-0 items-center gap-1">
+                  <button type="button" onClick={() => setPicked(selected ? '' : key)} disabled={!list.length && !special.length}
+                    className={`grid h-7 min-w-7 shrink-0 place-items-center rounded-full px-1.5 text-xs font-bold ${key === today ? 'bg-sky-600 text-white' : !inMonth ? 'text-slate-300' : holiday ? 'text-rose-600' : 'text-slate-700'} ${list.length || special.length ? 'hover:bg-sky-100' : 'cursor-default'}`}
+                    aria-label={list.length || special.length ? `Xem ngày ${shortDate(key)}${list.length ? `, ${list.length} lịch thi` : ''}${special.length ? `, ${specialNames(special)}` : ''}` : undefined}>{value.getDate()}</button>
+                  {special.length > 0 && <span className={`min-w-0 truncate text-[10px] font-semibold leading-3 ${inMonth ? SPECIAL_TONE[special[0].kind] : 'text-slate-400'}`}>{specialNames(special)}</span>}
+                </div>
                 <div className="space-y-1">
                   {list.slice(0, 3).map(item => <EventChip key={item.key} event={item}
                     moving={moving?.key === item.key}
@@ -284,6 +313,13 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
           <h3 ref={agendaHeading} tabIndex={-1} className="font-bold text-slate-900">{picked ? `Ngày ${shortDate(picked)}` : `Các lịch thi tháng ${cursor.getMonth() + 1}`}</h3>
           {picked && <button type="button" onClick={() => setPicked('')} className="min-h-9 px-1 text-xs font-bold text-sky-700 underline">Cả tháng</button>}
         </header>
+        {agendaSpecials.length > 0 && <ul className="space-y-1 border-b border-slate-100 px-4 py-3" aria-label="Ngày lễ và mốc năm học">
+          {agendaSpecials.map(item => <li key={`${item.date}:${item.name}`} className="flex items-baseline gap-2 text-xs">
+            <span className="w-16 shrink-0 font-semibold text-slate-500">{SHORT_WEEKDAYS[asDate(item.date).getDay()]}, {shortDate(item.date)}</span>
+            <span className={`font-semibold ${SPECIAL_TONE[item.kind]}`}>{item.name}</span>
+            <span className="ml-auto shrink-0 text-[11px] text-slate-400">{SPECIAL_DAY_KIND_LABEL[item.kind]}</span>
+          </li>)}
+        </ul>}
         {agenda.length ? <ol className="divide-y divide-slate-100">
           {agenda.map((item, index) => {
             const identity = competitionIdentity(item.code);

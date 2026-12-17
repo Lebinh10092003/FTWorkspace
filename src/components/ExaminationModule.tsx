@@ -722,13 +722,15 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     setDialog("competition");
   };
   const moveExamCalendarItem = async (event: ExamEvent, date: string) => {
-    const row: Session = await api(`/sessions/${encodeURIComponent(event.sessionId)}/calendar-date`, {
+    const { movedCandidateCount = 0, ...row }: Session & { movedCandidateCount?: number } = await api(`/sessions/${encodeURIComponent(event.sessionId)}/calendar-date`, {
       method: "PATCH",
       body: JSON.stringify({ roundId: event.roundId, fromDate: event.date, toDate: date }),
     });
     setSessions(list => list.map(session => session.id === row.id ? row : session));
     setSelected(current => current?.id === row.id ? row : current);
-    setNotice("Đã cập nhật ngày thi.");
+    setNotice(movedCandidateCount ? `Đã cập nhật ngày thi cho kỳ và ${movedCandidateCount} thí sinh; tab Sheet của kỳ đang được đổi theo.` : "Đã cập nhật ngày thi.");
+    // Ngày thi của thí sinh trong đợt vừa dời đổi theo trên máy chủ: tải lại danh sách thí sinh.
+    if (movedCandidateCount) void api("/bootstrap").then((data) => setCandidates(data.candidates || [])).catch(() => undefined);
   };
   const updateSelectedSession = () => {
     setSessionEdit({ ...selected, rounds: sessionRounds(selected) });
