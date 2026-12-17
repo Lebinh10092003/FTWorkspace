@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  CalendarClock,
   CalendarPlus,
   Check,
   CheckCircle2,
@@ -76,16 +75,6 @@ type SupplementAttachment = {
   charCount?: number;
   truncated?: boolean;
   uploadedAt?: string;
-};
-
-type ScheduleSettings = {
-  enabled: boolean;
-  weekday: number;
-  runTime: string;
-  remindMinutes: number;
-  lastRemindedWeek?: number | null;
-  lastRunWeek?: number | null;
-  updatedAt?: string;
 };
 
 type WorkScheduleSummary = {
@@ -171,15 +160,6 @@ export default function WeeklyReportCenter({
   const [supplementLoading, setSupplementLoading] = useState(false);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [scheduleSummary, setScheduleSummary] = useState<WorkScheduleSummary | null>(null);
-
-  // Schedule state in top sticky card
-  const [schedule, setSchedule] = useState<ScheduleSettings>({
-    enabled: false,
-    weekday: 4,
-    runTime: '16:00',
-    remindMinutes: 45,
-  });
-  const [scheduleSaving, setScheduleSaving] = useState(false);
 
   // AI Rewrite state
   const [aiHealth, setAiHealth] = useState<AiHealthStatus | null>(null);
@@ -426,7 +406,6 @@ export default function WeeklyReportCenter({
     setSources(null);
     void load();
     void fetchAiHealth();
-    void loadSchedule();
     void loadWeekOptions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [idToken]);
@@ -504,43 +483,6 @@ export default function WeeklyReportCenter({
       }
     } catch {
       // ignore
-    }
-  };
-
-  const loadSchedule = async () => {
-    try {
-      const res = await fetch('/api/documents/weekly-reports/schedule', {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setSchedule(data);
-      }
-    } catch {
-      // ignore
-    }
-  };
-
-  const saveSchedule = async (updated: Partial<ScheduleSettings>) => {
-    setScheduleSaving(true);
-    setError('');
-    try {
-      const res = await fetch('/api/documents/weekly-reports/schedule', {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${idToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ ...schedule, ...updated }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Không thể lưu cài đặt lịch tự động.');
-      setSchedule(data);
-      setNotice('Đã lưu cài đặt lịch tự động báo cáo tuần thành công.');
-    } catch (cause: any) {
-      setError(cause.message || 'Lỗi khi lưu cài đặt lịch.');
-    } finally {
-      setScheduleSaving(false);
     }
   };
 
@@ -1077,115 +1019,6 @@ export default function WeeklyReportCenter({
                   </p>
                 </div>
 
-                {/* 4. Khối Lịch tự động (gộp vào cùng thẻ) */}
-                <div className="mt-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 sm:p-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-start sm:items-center gap-2.5">
-                      <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5 sm:mt-0" />
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200">
-                            Lịch tự động theo tuần
-                          </span>
-                          {schedule.enabled ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                              Đang bật
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-slate-700 px-2 py-0.5 text-[10px] font-bold text-slate-500 dark:text-slate-400">
-                              Đang tắt
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Tự động xếp hàng AI tạo báo cáo từ Lịch công tác và dữ liệu đã bổ sung
-                        </p>
-                      </div>
-                    </div>
-
-                    <label className="inline-flex items-center gap-2 cursor-pointer self-start sm:self-center">
-                      <input
-                        type="checkbox"
-                        checked={schedule.enabled}
-                        onChange={e => {
-                          const nextSched = { ...schedule, enabled: e.target.checked };
-                          setSchedule(nextSched);
-                          void saveSchedule(nextSched);
-                        }}
-                        className="h-4 w-4 rounded text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-                      />
-                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        {schedule.enabled ? 'Đã bật tự động' : 'Bật tự động'}
-                      </span>
-                    </label>
-                  </div>
-
-                  {schedule.enabled && (
-                    <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700/60 grid gap-3 sm:grid-cols-3">
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                          Thứ trong tuần:
-                        </label>
-                        <select
-                          value={schedule.weekday}
-                          onChange={e => {
-                            const nextSched = { ...schedule, weekday: Number(e.target.value) };
-                            setSchedule(nextSched);
-                            void saveSchedule(nextSched);
-                          }}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none min-h-[38px]"
-                        >
-                          <option value={0}>Thứ Hai</option>
-                          <option value={1}>Thứ Ba</option>
-                          <option value={2}>Thứ Tư</option>
-                          <option value={3}>Thứ Năm</option>
-                          <option value={4}>Thứ Sáu (Mặc định)</option>
-                          <option value={5}>Thứ Bảy</option>
-                          <option value={6}>Chủ Nhật</option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                          Giờ tạo báo cáo:
-                        </label>
-                        <input
-                          type="time"
-                          value={schedule.runTime}
-                          onChange={e => {
-                            const nextSched = { ...schedule, runTime: e.target.value };
-                            setSchedule(nextSched);
-                          }}
-                          onBlur={() => void saveSchedule(schedule)}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none min-h-[38px]"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                          Thông báo nhắc trước:
-                        </label>
-                        <select
-                          value={schedule.remindMinutes}
-                          onChange={e => {
-                            const nextSched = { ...schedule, remindMinutes: Number(e.target.value) };
-                            setSchedule(nextSched);
-                            void saveSchedule(nextSched);
-                          }}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none min-h-[38px]"
-                        >
-                          <option value={15}>15 phút trước</option>
-                          <option value={30}>30 phút trước</option>
-                          <option value={45}>45 phút trước (Mặc định)</option>
-                          <option value={60}>60 phút trước</option>
-                          <option value={90}>90 phút trước</option>
-                          <option value={120}>2 giờ trước</option>
-                        </select>
-                      </div>
-                    </div>
-                  )}
-                </div>
 
                 {/* Nút Tạo báo cáo trên di động */}
                 <div className="sm:hidden mt-3">
