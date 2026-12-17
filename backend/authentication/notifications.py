@@ -102,9 +102,12 @@ def _dispatch_notification_to_zalo(notification):
 def notification_visible_to(notification, profile):
     if notification.expires_at and notification.expires_at <= timezone.now():
         return False
+    email = str(profile.email).strip().lower()
+    if getattr(notification, 'category', '') == 'weekly-report-reminder':
+        # Nhắc cá nhân: kể cả quản trị viên cũng chỉ thấy nhắc của chính mình.
+        return email in {str(value).strip().lower() for value in (notification.target_emails or [])}
     if str(profile.role).upper() == 'ADMIN':
         return True
-    email = str(profile.email).strip().lower()
     emails = {str(value).strip().lower() for value in (notification.target_emails or [])}
     roles = {str(value).upper() for value in (notification.target_roles or [])}
     targets = set(notification.target_modules or [])

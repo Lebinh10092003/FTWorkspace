@@ -260,7 +260,7 @@ export default function WorkspaceNotifications({ token: suppliedToken }: { token
   };
 
   // Popup nhắc làm báo cáo tuần: hiện giữa màn hình khi có nhắc chưa đọc; "Để sau" chỉ ẩn trong phiên này.
-  const [dismissedPopup, setDismissedPopup] = useState<Set<number>>(() => new Set());
+  const [dismissedPopup, setDismissedPopup] = useState<Set<number>>(() => { try { return new Set<number>(JSON.parse(localStorage.getItem('ft_dismissed_reminders') || '[]')); } catch { return new Set<number>(); } });
   const reminder = items.find(item => item.category === 'weekly-report-reminder' && !item.read && !dismissedPopup.has(item.id));
   const reminderPopup = reminder && typeof document !== 'undefined' ? createPortal(
     <div className="fixed inset-0 z-[1400] grid place-items-center bg-slate-950/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-label="Nhắc làm báo cáo tuần">
@@ -277,7 +277,7 @@ export default function WorkspaceNotifications({ token: suppliedToken }: { token
         <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <button
             type="button"
-            onClick={() => setDismissedPopup(current => new Set(current).add(reminder.id))}
+            onClick={() => setDismissedPopup(current => { const next = new Set(current).add(reminder.id); try { localStorage.setItem('ft_dismissed_reminders', JSON.stringify(Array.from(next).slice(-50))); } catch {} return next; })}
             className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 cursor-pointer min-h-[44px]"
           >
             Để sau

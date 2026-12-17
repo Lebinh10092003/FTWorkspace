@@ -3,6 +3,7 @@ from django.core.management.base import BaseCommand, CommandError
 from documents.weekly_report_drive import (
     _drive_service,
     archive_week_reports,
+    autosave_weekly_reports,
     parent_folder_id,
     prepare_weekly_reports,
     visible_week_folders,
@@ -22,6 +23,11 @@ class Command(BaseCommand):
             help="Chỉ kiểm tra tài khoản dịch vụ có thấy các thư mục TUAN trên Drive không; không ghi gì.",
         )
         parser.add_argument(
+            "--autosave",
+            action="store_true",
+            help="Lượt 17:15: tự lưu lên Drive bản chưa ai duyệt/lưu (bản AI viết lại).",
+        )
+        parser.add_argument(
             "--week",
             type=int,
             help="Chỉ lưu lại lên Drive các báo cáo đã có của tuần này (không làm mới bản nháp, không gọi AI).",
@@ -37,7 +43,10 @@ class Command(BaseCommand):
             self.stdout.write(self.style.SUCCESS(f"Thấy {len(folders)} thư mục tuần: {weeks}."))
             return
         try:
-            if options.get("week"):
+            if options.get("autosave"):
+                result = autosave_weekly_reports()
+                result["aiQueued"] = 0
+            elif options.get("week"):
                 result = archive_week_reports(options["week"])
                 result["week"] = options["week"]
                 result["aiQueued"] = 0
