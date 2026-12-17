@@ -146,8 +146,9 @@ if ! "$VENV_DIR/bin/python" backend/manage.py sync_examination_candidate_queue; 
   echo "WARNING: Candidate Sheet queue deferred to the retry timer." >&2
 fi
 sudo systemctl enable --now "$DB_BACKUP_TIMER_NAME"
-sudo systemctl enable --now "$WEEKLY_REPORT_TIMER_NAME"
-sudo systemctl enable --now "$WEEKLY_REPORT_AUTO_TIMER_NAME"
+# Đã tắt (17/12/2026): báo cáo tuần không còn tự đẩy gói Sheet / tự tạo; thay bằng nhắc popup 17:00 (workspace-weekly-report-drive).
+sudo systemctl disable --now "$WEEKLY_REPORT_TIMER_NAME" || true
+sudo systemctl disable --now "$WEEKLY_REPORT_AUTO_TIMER_NAME" || true
 sudo systemctl enable --now "$WEEKLY_SUPPLEMENT_CLEANUP_TIMER_NAME"
 sudo systemctl enable --now "$WEEKLY_REPORT_DRIVE_TIMER_NAME"
 sudo systemctl enable --now workspace-gmail-sync.timer
