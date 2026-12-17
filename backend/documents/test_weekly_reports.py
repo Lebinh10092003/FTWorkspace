@@ -217,32 +217,38 @@ class WeeklyReportGenerationOptionsTests(TestCase):
     def test_monday_to_thursday_defaults_to_previous_week(self):
         options = report_generation_options(today=date(2026, 9, 22))  # Tuesday, week 39
 
+        # Tuần báo cáo chạy Thứ Bảy – Thứ Sáu.
         self.assertEqual([option["weekStart"] for option in options], [
-            "2026-09-21", "2026-09-14", "2026-09-07", "2026-08-31",
+            "2026-09-19", "2026-09-12", "2026-09-05", "2026-08-29",
         ])
-        self.assertEqual(next(option for option in options if option["isDefault"])["weekStart"], "2026-09-14")
+        self.assertEqual(next(option for option in options if option["isDefault"])["weekStart"], "2026-09-12")
 
     def test_friday_to_sunday_defaults_to_current_week(self):
-        options = report_generation_options(today=date(2026, 9, 25))  # Friday, week 39
+        options = report_generation_options(today=date(2026, 9, 25))  # Friday: tuần đang kết thúc
 
-        self.assertEqual(next(option for option in options if option["isDefault"])["weekStart"], "2026-09-21")
+        self.assertEqual(next(option for option in options if option["isDefault"])["weekStart"], "2026-09-19")
+        # Thứ Bảy đã sang tuần báo cáo mới, mặc định lùi về tuần vừa xong.
+        saturday = report_generation_options(today=date(2026, 9, 26))
+        self.assertEqual(next(option for option in saturday if option["isDefault"])["weekStart"], "2026-09-19")
 
     def test_validation_rejects_a_week_more_than_three_weeks_old(self):
-        self.assertEqual(resolve_report_week_start("2026-09-07", today=date(2026, 9, 25)), date(2026, 9, 7))
+        self.assertEqual(resolve_report_week_start("2026-09-05", today=date(2026, 9, 25)), date(2026, 9, 5))
         with self.assertRaisesMessage(ValueError, "tối đa ba tuần trước"):
-            resolve_report_week_start("2026-08-24", today=date(2026, 9, 25))
+            resolve_report_week_start("2026-08-22", today=date(2026, 9, 25))
+        with self.assertRaisesMessage(ValueError, "thứ Bảy"):
+            resolve_report_week_start("2026-09-07", today=date(2026, 9, 25))
 
     @mock.patch("documents.weekly_reports.sync_reports_from_google_doc")
     @mock.patch("documents.weekly_reports.sync_reports_to_staging_sheet", return_value={"updatedTabs": 2})
     @mock.patch("documents.weekly_reports.build_schedule_reports", return_value=[])
     def test_packet_generation_stops_after_the_sheet_stage(self, build_reports, sync_sheet, sync_doc):
         result = run_weekly_report_pipeline(
-            report_week_start=date(2026, 9, 14),
+            report_week_start=date(2026, 9, 12),
             sync_source=False,
         )
 
-        self.assertEqual(result["weekStart"], "2026-09-14")
-        build_reports.assert_called_once_with(report_week_start=date(2026, 9, 14), employee_email=None)
+        self.assertEqual(result["weekStart"], "2026-09-12")
+        build_reports.assert_called_once_with(report_week_start=date(2026, 9, 12), employee_email=None)
         sync_sheet.assert_called_once_with([], google_token=None)
         sync_doc.assert_not_called()
 
@@ -257,23 +263,23 @@ class WeeklyReportGenerationApiTests(TestCase):
         )
         self.token = Token.objects.create(user=user).key
 
-    @mock.patch("documents.views.resolve_report_week_start", return_value=date(2026, 9, 14))
+    @mock.patch("documents.views.resolve_report_week_start", return_value=date(2026, 9, 12))
     @mock.patch("documents.views.run_weekly_report_pipeline", return_value={
         "completedWeek": 38, "plannedWeek": 39, "sheet": {"updatedTabs": 4},
     })
     def test_manager_can_create_the_selected_sheet_packet(self, pipeline, resolve_week):
         response = self.client.post(
             "/api/documents/weekly-reports/generate",
-            {"weekStart": "2026-09-14"},
+            {"weekStart": "2026-09-12"},
             content_type="application/json",
             HTTP_AUTHORIZATION=f"Bearer {self.token}",
         )
 
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(response.json()["sheet"]["updatedTabs"], 4)
-        resolve_week.assert_called_once_with("2026-09-14")
+        resolve_week.assert_called_once_with("2026-09-12")
         pipeline.assert_called_once_with(
-            report_week_start=date(2026, 9, 14),
+            report_week_start=date(2026, 9, 12),
             employee_email="manager@example.com",
         )
 

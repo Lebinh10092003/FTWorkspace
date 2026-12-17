@@ -53,6 +53,8 @@ const addStoredReadRecords = (ids: number[], contentKeys: string[]) => {
 const categoryConfig: Record<string, { label: string; badgeClass: string }> = {
   personnel: { label: 'Nhân sự', badgeClass: 'bg-purple-50 text-purple-700 border-purple-200/60' },
   'digital-training': { label: 'Đào tạo số', badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/60' },
+  'weekly-report-reminder': { label: 'Báo cáo tuần', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200/60' },
+  'weekly-report': { label: 'Báo cáo tuần', badgeClass: 'bg-amber-50 text-amber-700 border-amber-200/60' },
   'work-schedule': { label: 'Lịch làm việc', badgeClass: 'bg-blue-50 text-blue-700 border-blue-200/60' },
   'social-dashboard': { label: 'Truyền thông', badgeClass: 'bg-sky-50 text-sky-700 border-sky-200/60' },
   attendance: { label: 'Công ca', badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200/60' },
@@ -257,6 +259,42 @@ export default function WorkspaceNotifications({ token: suppliedToken }: { token
     }
   };
 
+  // Popup nhắc làm báo cáo tuần: hiện giữa màn hình khi có nhắc chưa đọc; "Để sau" chỉ ẩn trong phiên này.
+  const [dismissedPopup, setDismissedPopup] = useState<Set<number>>(() => new Set());
+  const reminder = items.find(item => item.category === 'weekly-report-reminder' && !item.read && !dismissedPopup.has(item.id));
+  const reminderPopup = reminder && typeof document !== 'undefined' ? createPortal(
+    <div className="fixed inset-0 z-[1400] grid place-items-center bg-slate-950/50 p-4 backdrop-blur-xs" role="dialog" aria-modal="true" aria-label="Nhắc làm báo cáo tuần">
+      <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200">
+        <div className="flex items-start gap-3">
+          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-600 border border-amber-200/60">
+            <Bell className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">{reminder.title}</h2>
+            <p className="mt-1.5 text-sm leading-relaxed text-slate-600">{reminder.message}</p>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            onClick={() => setDismissedPopup(current => new Set(current).add(reminder.id))}
+            className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50 cursor-pointer min-h-[44px]"
+          >
+            Để sau
+          </button>
+          <button
+            type="button"
+            onClick={() => void openItem(reminder)}
+            className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-blue-700 cursor-pointer min-h-[44px]"
+          >
+            Làm báo cáo tuần
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  ) : null;
+
   const drawer = open && typeof document !== 'undefined' ? createPortal(
     <div
       className="fixed inset-0 z-[1300] flex justify-end bg-slate-950/40 backdrop-blur-xs transition-opacity duration-200 animate-in fade-in"
@@ -447,6 +485,7 @@ export default function WorkspaceNotifications({ token: suppliedToken }: { token
         )}
       </button>
       {drawer}
+      {reminderPopup}
     </>
   );
 }

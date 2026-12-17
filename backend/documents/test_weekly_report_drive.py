@@ -21,7 +21,7 @@ from .weekly_report_drive import (
     archive_week_reports,
     drive_file_name,
     learn_employee_slots,
-    run_friday_weekly_reports,
+    prepare_weekly_reports,
     save_report_to_drive,
 )
 from .weekly_reports import build_schedule_reports, report_week_dates
@@ -156,31 +156,29 @@ class FridayRunTests(DriveFixtureMixin, TestCase):
         w45 = self.drive.add("TUAN 45", PARENT, folder=True)
         self.drive.add("4. BC KQ tuần 45, NV tuần 46 (Ms Hà).docx", w45)
 
-    def test_saves_full_drafts_queues_ai_and_never_overwrites_own_uploads(self):
-        result = run_friday_weekly_reports(today=date(2026, 11, 6), service=self.drive)
+    def test_friday_run_prepares_drafts_and_reminds_without_touching_drive(self):
+        from authentication.models import WorkspaceNotification
 
+        result = prepare_weekly_reports(today=date(2026, 11, 6))
+
+        # Báo cáo tuần chạy Thứ Bảy 31/10 – Thứ Sáu 06/11 = tuần 45.
+        self.assertEqual((result["week"], result["weekStart"]), (45, "2026-10-31"))
         binh = WeeklyReport.objects.get(employee_email="binh@fermat.vn", completed_week=45)
-        self.assertEqual(len(binh.completed_items), 25)  # all of them, not the old 5-item cut
-        w45 = self.drive.folder("TUAN 45")
-        self.assertEqual(self.drive.names_in(w45), [
-            "10. BC KQ tuần 45, NV tuần 46 (Ms Khánh Hà).docx",
-            "4. BC KQ tuần 45, NV tuần 46 (Ms Hà).docx",
-            "5. BC KQ tuần 45, NV tuần 46 (Mr Bình).docx",
-        ])
-        self.assertEqual(binh.drive_file_name, "5. BC KQ tuần 45, NV tuần 46 (Mr Bình).docx")
-        self.assertIn("ha@fermat.vn", [UserProfile.objects.get(name=row["employee"]).email for row in result["skipped"]])
-        # Thuận has no weekly slot in the folder, so the Friday run leaves him out.
-        self.assertFalse(WeeklyReport.objects.get(employee_email="thuan@fermat.vn").drive_file_id)
-        jobs = AiReportJob.objects.filter(save_to_drive=True)
-        self.assertEqual(sorted(job.user_id for job in jobs), ["binh@fermat.vn", "khanhha@fermat.vn"])
-        self.assertEqual(result["aiQueued"], 2)
+        self.assertEqual(len(binh.completed_items), 25)
+        self.assertFalse(binh.drive_file_id)
+        self.assertEqual(self.drive.creates, 0)
+        self.assertEqual(self.drive.updates, 0)
+        jobs = AiReportJob.objects.all()
+        self.assertTrue(jobs.exists())
+        self.assertFalse(jobs.filter(save_to_drive=True).exists())
+        reminders = WorkspaceNotification.objects.filter(category="weekly-report-reminder")
+        self.assertIn(["binh@fermat.vn"], [n.target_emails for n in reminders])
+        self.assertEqual(result["notified"], reminders.count())
 
-        # A second run refreshes the same files instead of adding copies or AI jobs.
-        creates = self.drive.creates
-        run_friday_weekly_reports(today=date(2026, 11, 6), service=self.drive)
-        self.assertEqual(self.drive.creates, creates)
-        self.assertEqual(len(self.drive.names_in(w45)), 3)
-        self.assertEqual(AiReportJob.objects.count(), 2)
+        # Chạy lại không tạo thêm việc AI.
+        count = AiReportJob.objects.count()
+        prepare_weekly_reports(today=date(2026, 11, 6))
+        self.assertEqual(AiReportJob.objects.count(), count)
 
     def test_one_employee_failing_does_not_stop_the_others(self):
         build_schedule_reports(report_week_start=date(2026, 11, 2))
@@ -294,8 +292,8 @@ class RicherDraftAndPromptTests(TestCase):
         self.assertIn("[Phối hợp: Trần Hoàng Minh Tiến]", prompt)
         self.assertIn("[Mô tả: Gửi bản dự thảo cho Ban Dự án phường Ngọc Hà]", prompt)
         self.assertNotIn("Nhập từ Lịch công tác", prompt)
-        self.assertIn("Tuần 45 (02/11–08/11/2026)", prompt)
-        self.assertIn("Tuần 46 (09/11–15/11/2026)", prompt)
+        self.assertIn("Tuần 45 (31/10–06/11/2026)", prompt)
+        self.assertIn("Tuần 46 (07/11–13/11/2026)", prompt)
         self.assertNotIn("28 dòng", prompt)
 
     def test_week_dates_cross_the_new_year(self):
@@ -307,7 +305,7 @@ class RicherDraftAndPromptTests(TestCase):
             created_at=timezone.make_aware(datetime(2027, 1, 2, 10, 0)),
         )
         report.refresh_from_db()
-        self.assertEqual(report_week_dates(report), (date(2026, 12, 28), date(2027, 1, 4)))
+        self.assertEqual(report_week_dates(report), (date(2026, 12, 26), date(2027, 1, 2)))
 
 
 class DriveAccessGuardTests(TestCase):

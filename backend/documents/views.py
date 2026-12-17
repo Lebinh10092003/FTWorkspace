@@ -53,6 +53,7 @@ from .weekly_reports import (
     report_generation_options,
     report_sheet_id,
     report_week_dates,
+    report_week_number,
     resolve_report_week_start,
     run_weekly_report_pipeline,
     sync_reports_from_google_doc,
@@ -600,12 +601,12 @@ def weekly_report_ai_status(request):
 
 
 def _resolve_supplement_week_start(value: Any, today: Optional[date] = None) -> date:
-    """Parse Monday date for a reporting week."""
+    """Parse the Saturday that opens a reporting week (Sat–Fri)."""
     today = today or timezone.localdate()
     if not value:
-        # Default reporting week: if Thu or earlier, previous week; if Fri or later, current week
-        current_monday = week_start(today)
-        return current_monday - timedelta(days=7) if today.weekday() <= 3 else current_monday
+        # Default reporting week (Sat–Fri): on Friday the week that is ending, otherwise the previous one
+        current_start = week_start(today)
+        return current_start if today.weekday() == 4 else current_start - timedelta(days=7)
     try:
         parsed = date.fromisoformat(str(value).strip())
     except ValueError as exc:
@@ -832,8 +833,8 @@ def weekly_report_work_schedule_summary(request):
 
     next_start = selected_start + timedelta(days=7)
     next_end = next_start + timedelta(days=7)
-    completed_week = selected_start.isocalendar().week
-    planned_week = next_start.isocalendar().week
+    completed_week = report_week_number(selected_start)
+    planned_week = report_week_number(next_start)
 
     user_email = str(getattr(request.user, "email", "") or "").strip().lower()
     c_count = WorkItem.objects.filter(
