@@ -287,11 +287,11 @@ export default function ExamScheduleCalendar({ sessions, onOpenSession, onMove }
                 onDrop={event => dropMove(event, key)}
                 title={special.length ? specialNames(special) : undefined}
                 className={`min-h-[108px] border-b border-r border-slate-100 p-1.5 ${holiday && inMonth ? 'bg-rose-50/70' : inMonth ? 'bg-white' : 'bg-slate-50/70'} ${selected || dropDate === key ? 'ring-2 ring-inset ring-sky-400' : ''}`}>
-                <div className="mb-1 flex min-w-0 items-center gap-1">
+                <div className="mb-1 flex min-w-0 items-start gap-1">
                   <button type="button" onClick={() => setPicked(selected ? '' : key)} disabled={!list.length && !special.length}
                     className={`grid h-7 min-w-7 shrink-0 place-items-center rounded-full px-1.5 text-xs font-bold ${key === today ? 'bg-sky-600 text-white' : !inMonth ? 'text-slate-300' : holiday ? 'text-rose-600' : 'text-slate-700'} ${list.length || special.length ? 'hover:bg-sky-100' : 'cursor-default'}`}
                     aria-label={list.length || special.length ? `Xem ngày ${shortDate(key)}${list.length ? `, ${list.length} lịch thi` : ''}${special.length ? `, ${specialNames(special)}` : ''}` : undefined}>{value.getDate()}</button>
-                  {special.length > 0 && <span className={`min-w-0 truncate text-[10px] font-semibold leading-3 ${inMonth ? SPECIAL_TONE[special[0].kind] : 'text-slate-400'}`}>{specialNames(special)}</span>}
+                  {special.length > 0 && <span className={`min-w-0 break-words pt-1 text-[10px] font-semibold leading-[13px] ${inMonth ? SPECIAL_TONE[special[0].kind] : 'text-slate-400'}`}>{specialNames(special)}</span>}
                 </div>
                 <div className="space-y-1">
                   {list.slice(0, 3).map(item => <EventChip key={item.key} event={item}
