@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     "site_articles",
     "gmail_assistant", "zalo_bot",
     "office",
+    "khaothi_report",
 ]
 
 MIDDLEWARE = [

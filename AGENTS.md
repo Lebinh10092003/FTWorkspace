@@ -68,6 +68,13 @@ Commit `6985864` từng chuyển sang "duyệt tay + banner + quét mỗi phút"
 - **FIAIO và FISO dùng chung Phiếu đăng ký với FIMO, FIEO** (chốt 14/12/2026, `registration_requirements.py`): FIMO, FIEO, FISO nhận học sinh lớp 1–9, FIAIO chỉ nhận lớp 3–5 (chốt 14/12/2026), bắt buộc đủ thông tin như form gốc và tải chứng từ lệ phí. Các cuộc thi SCO mới (SICO, SIFKO, SIMAO, SIGKO…) dành cho lớp 1–12.
 - **Sheet đăng ký Form 2026–2027 đọc và ghi theo tiêu đề cột** (`FORM_COLUMNS` trong `form_registration.py` và `Code.gs`), không theo vị trí: kế toán có thể chèn cột như "Hóa đơn" vào giữa tab.
 
+## Báo cáo số liệu từ khaothi.fermat.vn (chốt 23/12/2026)
+- **khaothi.fermat.vn là nguồn dữ liệu chính**, workspace chỉ lấy về để báo cáo (`backend/khaothi_report`, trang Khảo thí → Báo cáo số liệu). Một chiều: workspace không ghi gì sang khảo thí.
+- Bảng `KhaothiSeason` tách riêng, không trộn với hồ sơ thí sinh và Google Sheet trong `examination`. Chỉ có mã thí sinh; đừng thêm họ tên, ngày sinh, điện thoại, email.
+- `workspace-khaothi-report.timer` chạy 15 phút một lần, chỉ tải mùa thi có thay đổi. Lịch này không liên quan tới các lịch quét Google Sheet ở trên.
+- Khóa đọc số liệu do quản trị dán ở nút Kết nối, lưu mã hóa bằng `AI_CONFIG_ENCRYPTION_KEY`. Không ghi khóa vào mã nguồn, nhật ký.
+- Tiền lệ phí chỉ hiện cho người xem được Báo cáo tài chính.
+
 ## Menu Khảo thí
 - **Không có mục Đề thi** (ngân hàng đề, ma trận đề, cấu hình AI) trong Khảo thí: đề thi có web riêng (chốt 08/12/2026). Đừng thêm lại các trang này; API `/api/examination/papers` vẫn giữ cho Office.
 - **Tổng quan, Thí sinh, Lịch thi** chung một menu thả xuống "Tổng quan" (chốt 09/12/2026).

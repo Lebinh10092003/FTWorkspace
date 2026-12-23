@@ -236,6 +236,7 @@ export const EXAMINATION_NAV: ModuleNavItem[] = [
   { id: 'invigilation', label: 'Coi thi', icon: CalendarCheck },
   { id: 'registration-forms', label: 'Form đăng ký', icon: FileSignature, requires: 'member' },
   { id: 'unmatched-transfers', label: 'Khoản thu cần tra soát', icon: ReceiptText, requires: 'member' },
+  { id: 'report', label: 'Báo cáo số liệu', icon: ChartColumnBig, requires: 'member' },
   { id: 'partners', label: 'Đối tác', icon: Handshake },
   { id: 'lookup', label: 'Tra cứu thí sinh', icon: ScanSearch },
   {

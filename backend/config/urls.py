@@ -17,6 +17,8 @@ urlpatterns = [
     path("api/health/", health, name="health"),
     path("api/", include("authentication.urls")),
     path("api/", include("social.urls")),
+    # Đứng trước examination: bên đó có đường dẫn chung examination/<tên>.
+    path("api/", include("khaothi_report.urls")),
     path("api/", include("examination.urls")),
     path("api/", include("email_builder.urls")),
     path("api/", include("digital_training.urls")),

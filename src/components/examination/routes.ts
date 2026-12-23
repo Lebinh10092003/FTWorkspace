@@ -16,6 +16,7 @@ const listRoutes: Record<string, ExaminationPage> = {
   'lookup': 'lookup',
   'import': 'import',
   'schedule': 'schedule',
+  'report': 'report',
 };
 
 const decodePart = (value?: string) => {
@@ -35,6 +36,7 @@ export function examinationRouteFromPath(pathname: string): ExaminationRoute {
   if (section === 'classes' && id) return { page: 'class-detail', id };
   if (section === 'partners' && id) return { page: 'partners', id };
   if (section === 'invigilation') return { page: 'invigilation', id };
+  if (section === 'report') return { page: 'report', id };
   return { page: listRoutes[section] || 'overview' };
 }
 
@@ -58,6 +60,7 @@ export function examinationPathFor(page: ExaminationPage, id = ''): string {
     case 'lookup': return '/examination/lookup';
     case 'import': return '/examination/import';
     case 'schedule': return '/examination/schedule';
+    case 'report': return encoded ? `/examination/report/${encoded}` : '/examination/report';
     default: return '/examination';
   }
 }

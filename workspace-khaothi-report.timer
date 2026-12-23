@@ -1,0 +1,11 @@
+[Unit]
+Description=Pull report numbers from khaothi.fermat.vn every 15 minutes
+
+[Timer]
+OnCalendar=*:7/15
+Persistent=true
+RandomizedDelaySec=30
+Unit=workspace-khaothi-report.service
+
+[Install]
+WantedBy=timers.target

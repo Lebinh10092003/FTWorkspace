@@ -8,6 +8,7 @@ import ClassDetail from "./examination/ClassDetail";
 import TrainingClasses, { initialTrainingCourses, type TrainingCourse, type TrainingTeacher } from "./examination/TrainingClasses";
 import Partners, { demoPartners, type Partner } from "./examination/Partners";
 const CandidateLookupAdmin = React.lazy(() => import("./examination/CandidateLookupAdmin"));
+const KhaothiReport = React.lazy(() => import("./examination/KhaothiReport"));
 const ExamScheduleCalendar = React.lazy(() => import("./examination/ExamScheduleCalendar"));
 import type { ExamEvent } from "./examination/ExamScheduleCalendar";
 import ImportData from "./examination/ImportData";
@@ -2199,6 +2200,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
     teachers: teachersPage,
     partners: partnersPage,
     lookup: !isGuest && <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở cài đặt tra cứu…</p>}><CandidateLookupAdmin idToken={idToken || ""} /></React.Suspense>,
+    report: !isGuest && <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở báo cáo…</p>}><KhaothiReport idToken={idToken || ""} seasonId={page === "report" ? currentRoute.id || "" : ""} onOpen={(id) => go("report", id)} onBack={() => go("report")} /></React.Suspense>,
     import: importPage,
     schedule: <React.Suspense fallback={<p className="p-8 text-center text-slate-500">Đang mở lịch thi…</p>}><ExamScheduleCalendar sessions={sessions} onMove={canManage ? moveExamCalendarItem : undefined} onOpenSession={(id) => { const item = sessions.find((value) => value.id === id); if (item) select(item); }} /></React.Suspense>,
     "competition-detail": competitionDetail,
@@ -2240,7 +2242,7 @@ export default function ExaminationModule({ onBackToWorkspace, onAccountClick, o
         <div className="ft-module-content mx-auto p-5 md:p-8">
           {bootstrapError && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm font-semibold text-amber-900">{bootstrapError}</div>}
           {canManage && <SheetNameChangeAlerts idToken={idToken} onResolved={(row) => { setCandidates((list) => list.map((item) => (item.code === row.code ? row : item))); if (student.code === row.code) setStudent(row); }} />}
-          {page !== 'registration-forms' && sessions === initialSessions && !bootstrapError ? (
+          {page !== 'registration-forms' && page !== 'report' && sessions === initialSessions && !bootstrapError ? (
             <div className="grid min-h-[60vh] place-items-center text-sm font-semibold text-slate-500">
               <span className="inline-flex items-center gap-3">
                 <span className="h-5 w-5 animate-spin rounded-full border-2 border-[#001e40] border-t-transparent" />
