@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Edit3, FileText, Globe, Laptop, Loader2, MapPin, Moon, Plus, Save, Trash2, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
+import { ClipboardCheck, Clock, Edit3, FileText, Globe, Laptop, Loader2, MapPin, Moon, Plus, Save, Trash2, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
 import Time24Input from './Time24Input';
 import { appDialog } from './AppDialog';
 import MonthlySheetLinkEditor from './MonthlySheetLinkEditor';
@@ -24,6 +24,8 @@ type TimesheetEntry = {
   isDayOff: boolean;
   notes: string;
   workedMinutes: number;
+  isInvigilation?: boolean;
+  creditedMinutes?: number;
   employee?: { email: string; name: string; department: string };
 };
 
@@ -71,7 +73,7 @@ type PrefillData = {
   editLogs: EditLog[];
 };
 
-type ShiftRow = { start: string; end: string; workMode: 'direct' | 'online' };
+type ShiftRow = { start: string; end: string; workMode: 'direct' | 'online'; invigilation?: boolean };
 type AttendanceTab = 'timesheet' | 'sheet';
 type AttendanceProps = {
   idToken: string;
@@ -124,6 +126,14 @@ const summaryCutoffFor = (month: string) => {
   return yesterday < lastOfMonth ? yesterday : lastOfMonth;
 };
 const isWeekend = (iso: string) => { const d = new Date(`${iso}T00:00:00`).getDay(); return d === 0 || d === 6; };
+/** Ca trông thi trực tiếp vào thứ Bảy/Chủ nhật được tính x2 giờ. */
+const INVIGILATION_MULTIPLIER = 2;
+const creditedMinutesOf = (e: TimesheetEntry) => e.isDayOff ? 0 : (e.creditedMinutes ?? (e.isInvigilation ? e.workedMinutes * INVIGILATION_MULTIPLIER : e.workedMinutes));
+const shiftMinutes = (shift: ShiftRow) => {
+  const toMin = (v: string) => { const [h, m] = v.split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+  const start = toMin(shift.start); const end = toMin(shift.end);
+  return end > start ? end - start : end < start ? 24 * 60 - start + end : 0;
+};
 const isFixedHoliday = (iso: string) => FIXED_HOLIDAYS.has(iso.slice(5));
 const isDefaultDayOff = (iso: string) => isWeekend(iso) || isFixedHoliday(iso);
 const scheduleSignature = (data: any) => (data?.shifts || []).map((shift: any) =>
@@ -252,10 +262,18 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
   /* ---------- Summary (completed days only) ---------- */
   const summary = useMemo(() => {
     const counted = viewEntries.filter(e => !e.isDayOff && e.workDate <= summaryCutoff);
-    const total = counted.reduce((s, e) => s + e.workedMinutes, 0);
-    const online = counted.reduce((s, e) => s + (e.workMode === 'online' ? e.workedMinutes : 0), 0);
-    const offline = counted.reduce((s, e) => s + (e.workMode === 'direct' ? e.workedMinutes : 0), 0);
-    return { totalMinutes: total, onlineMinutes: online, offlineMinutes: offline };
+    const total = counted.reduce((s, e) => s + creditedMinutesOf(e), 0);
+    const online = counted.reduce((s, e) => s + (e.workMode === 'online' ? creditedMinutesOf(e) : 0), 0);
+    const offline = counted.reduce((s, e) => s + (e.workMode === 'direct' ? creditedMinutesOf(e) : 0), 0);
+    const invigilation = counted.filter(e => e.isInvigilation);
+    return {
+      totalMinutes: total,
+      onlineMinutes: online,
+      offlineMinutes: offline,
+      invigilationShifts: invigilation.length,
+      invigilationMinutes: invigilation.reduce((s, e) => s + e.workedMinutes, 0),
+      invigilationCreditedMinutes: invigilation.reduce((s, e) => s + creditedMinutesOf(e), 0),
+    };
   }, [viewEntries, summaryCutoff]);
 
   /* ---------- All dates in the month ---------- */
@@ -326,7 +344,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
           setShifts([]);
         } else {
           setIsDayOff(false);
-          setShifts(body.existing.map(e => ({ start: e.shiftStart, end: e.shiftEnd, workMode: e.workMode })));
+          setShifts(body.existing.map(e => ({ start: e.shiftStart, end: e.shiftEnd, workMode: e.workMode, invigilation: Boolean(e.isInvigilation) })));
         }
       } else if (dayOffOverride ?? body.defaultDayOff ?? isDefaultDayOff(targetDate)) {
         setIsDayOff(true);
@@ -410,7 +428,8 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
       const payload: any = { workDate: popupDate, isDayOff };
       if (selectedEmployee) payload.employeeEmail = selectedEmployee;
       if (!isDayOff) {
-        payload.shifts = shifts.map(s => ({ start: s.start, end: s.end, workMode: s.workMode }));
+        const allowInvigilation = isWeekend(popupDate);
+        payload.shifts = shifts.map(s => ({ start: s.start, end: s.end, workMode: s.workMode, invigilation: allowInvigilation && s.workMode === 'direct' && Boolean(s.invigilation) }));
       }
       const res = await fetch('/api/attendance/timesheet/save', {
         method: 'POST',
@@ -431,8 +450,14 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
   };
 
   /* ---------- Shift row helpers ---------- */
-  const updateShift = (idx: number, field: keyof ShiftRow, value: string) => {
-    setShifts(prev => prev.map((s, i) => i === idx ? { ...s, [field]: value } : s));
+  const updateShift = <K extends keyof ShiftRow>(idx: number, field: K, value: ShiftRow[K]) => {
+    setShifts(prev => prev.map((s, i) => {
+      if (i !== idx) return s;
+      const next = { ...s, [field]: value };
+      // Trông thi chỉ áp dụng cho ca trực tiếp.
+      if (field === 'workMode' && value === 'online') next.invigilation = false;
+      return next;
+    }));
   };
   const removeShift = (idx: number) => setShifts(prev => prev.filter((_, i) => i !== idx));
   const addShift = () => {
@@ -556,7 +581,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                         const hasEntries = originalEntries.length > 0;
                         const defaultDayOff = isEffectiveDayOff(dateStr);
                         const markedDayOff = hasDayOff || (!hasEntries && defaultDayOff);
-                        const dayTotal = originalEntries.reduce((total, entry) => total + (entry.isDayOff ? 0 : entry.workedMinutes), 0);
+                        const dayTotal = originalEntries.reduce((total, entry) => total + creditedMinutesOf(entry), 0);
                         const isPast = dateStr < todayIso();
                         const isFuture = dateStr > todayIso();
                         const logs = editLogsByDate.get(dateStr) || [];
@@ -587,7 +612,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                                 <td className="font-bold text-slate-700">{entry ? (entry.isDayOff ? 'Ngày nghỉ' : `Ca ${entry.shiftNumber}`) : (markedDayOff ? 'Ngày nghỉ' : '—')}</td>
                                 <td className="font-semibold tabular-nums">{entry && !entry.isDayOff ? entry.shiftStart : '—'}</td>
                                 <td className="font-semibold tabular-nums">{entry && !entry.isDayOff ? entry.shiftEnd : '—'}</td>
-                                <td className="font-bold tabular-nums">{entry && !entry.isDayOff ? `${fmtHours(entry.workedMinutes)} giờ` : '—'}</td>
+                                <td className="font-bold tabular-nums">{entry && !entry.isDayOff ? <>{fmtHours(entry.workedMinutes)} giờ{entry.isInvigilation && <span className="ml-1.5 inline-flex whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800" title={`Ca trông thi: tính ${fmtHours(creditedMinutesOf(entry))} giờ`}>Trông thi x2</span>}</> : '—'}</td>
                                 <td>{entry && !entry.isDayOff ? <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-bold ${entry.workMode === 'online' ? 'bg-violet-100 text-violet-700' : 'bg-emerald-100 text-emerald-700'}`}>{modeLabel(entry.workMode)}</span> : '—'}</td>
                                 {index === 0 && <td rowSpan={rowSpan} className="align-top text-xs leading-5 text-slate-600">
                                   {logs.map(log => (
@@ -627,7 +652,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                       const hasEntries = originalEntries.length > 0;
                       const defaultDayOff = isEffectiveDayOff(dateStr);
                       const markedDayOff = hasDayOff || (!hasEntries && defaultDayOff);
-                      const dayTotal = originalEntries.reduce((total, entry) => total + (entry.isDayOff ? 0 : entry.workedMinutes), 0);
+                      const dayTotal = originalEntries.reduce((total, entry) => total + creditedMinutesOf(entry), 0);
                       const isPast = dateStr < todayIso();
                       const isFuture = dateStr > todayIso();
                       const logs = editLogsByDate.get(dateStr) || [];
@@ -696,6 +721,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                                     <span className="font-bold text-slate-700 dark:text-slate-300">Ca {entry.shiftNumber}:</span>{' '}
                                     <span className="tabular-nums font-semibold text-slate-900 dark:text-slate-100">{entry.shiftStart} – {entry.shiftEnd}</span>
                                     <span className="ml-2 tabular-nums text-slate-500 dark:text-slate-400 font-medium">({fmtHours(entry.workedMinutes)}h)</span>
+                                    {entry.isInvigilation && <span className="ml-1.5 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">Trông thi x2</span>}
                                   </div>
                                   <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-bold ${entry.workMode === 'online' ? 'bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border border-violet-200/60 dark:border-violet-800/40' : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/60 dark:border-emerald-800/40'}`}>
                                     {modeLabel(entry.workMode)}
@@ -763,6 +789,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                     <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-emerald-100 text-emerald-700"><Clock className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.totalMinutes)} giờ</p><p className="text-xs text-slate-500">Tổng giờ làm</p></div></div>
                     <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-blue-100 text-blue-700"><MapPin className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.offlineMinutes)} giờ</p><p className="text-xs text-slate-500">Trực tiếp</p></div></div>
                     <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-violet-100 text-violet-700"><Laptop className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.onlineMinutes)} giờ</p><p className="text-xs text-slate-500">Online</p></div></div>
+                    {summary.invigilationShifts > 0 && <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-amber-700"><ClipboardCheck className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.invigilationCreditedMinutes)} giờ</p><p className="text-xs text-slate-500">Trông thi cuối tuần (x2): {summary.invigilationShifts} ca, thực tế {fmtHours(summary.invigilationMinutes)} giờ, đã tính trong Tổng giờ và Trực tiếp</p></div></div>}
                     {trainingSummary && <>
                       <div className="border-t border-slate-100 pt-5"><div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-cyan-100 text-cyan-700"><Users className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{trainingSummary.instructorSessions}</p><p className="text-xs text-slate-500">Số buổi tập huấn (Giảng viên)</p></div></div></div>
                       <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-amber-700"><UserCheck className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{trainingSummary.supportSessions}</p><p className="text-xs text-slate-500">Số buổi hỗ trợ tập huấn (Nhân viên hỗ trợ)</p></div></div>
@@ -819,10 +846,25 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                       </div>
                       <div className="col-span-2 min-w-0 sm:col-span-1">
                         <span className="mb-1 block text-xs font-bold text-slate-500">Hình thức</span>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className={`grid gap-1.5 ${isWeekend(popupDate) ? 'grid-cols-3' : 'grid-cols-2'}`}>
                           <button type="button" onClick={() => updateShift(idx, 'workMode', 'direct')} className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-bold transition ${shift.workMode === 'direct' ? 'border-emerald-300 bg-emerald-100 text-emerald-800' : 'border-slate-200 bg-white text-slate-500 hover:border-emerald-200'}`}><MapPin className="h-3 w-3" />Trực tiếp</button>
                           <button type="button" onClick={() => updateShift(idx, 'workMode', 'online')} className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-bold transition ${shift.workMode === 'online' ? 'border-blue-300 bg-blue-100 text-blue-800' : 'border-slate-200 bg-white text-slate-500 hover:border-blue-200'}`}><Globe className="h-3 w-3" />Online</button>
+                          {isWeekend(popupDate) && (
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={Boolean(shift.invigilation)}
+                              disabled={shift.workMode !== 'direct'}
+                              onClick={() => updateShift(idx, 'invigilation', !shift.invigilation)}
+                              title={shift.workMode === 'direct' ? 'Ca trông thi cuối tuần: tính x2 giờ' : 'Chỉ áp dụng cho ca trực tiếp'}
+                              className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${shift.invigilation ? 'border-amber-300 bg-amber-100 text-amber-800' : 'border-slate-200 bg-white text-slate-500 hover:border-amber-200'}`}
+                            >
+                              <span className={`grid h-3.5 w-3.5 shrink-0 place-items-center rounded border ${shift.invigilation ? 'border-amber-600 bg-amber-600 text-white' : 'border-slate-300 bg-white'}`} aria-hidden="true">{shift.invigilation && <svg viewBox="0 0 12 12" className="h-2.5 w-2.5"><path d="M2.5 6.5l2.2 2.2 4.8-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>}</span>
+                              Ca trông thi
+                            </button>
+                          )}
                         </div>
+                        {isWeekend(popupDate) && shift.invigilation && <p className="mt-1 text-[11px] font-semibold text-amber-700">Tính x2: {fmtHours(shiftMinutes(shift) * INVIGILATION_MULTIPLIER)} giờ</p>}
                       </div>
                       <div className="flex items-end pb-1">
                         {shifts.length > 1 && <button type="button" onClick={() => removeShift(idx)} className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-4 w-4" /></button>}

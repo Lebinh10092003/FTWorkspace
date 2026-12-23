@@ -47,8 +47,12 @@ class TimesheetEntry(models.Model):
     is_day_off = models.BooleanField(default=False)
     notes = models.CharField(max_length=500, blank=True, default="")
     worked_minutes = models.PositiveIntegerField(default=0)
+    # Ca trông thi trực tiếp vào thứ Bảy/Chủ nhật: tính 200% giờ (chốt 23/12/2026).
+    is_invigilation = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    INVIGILATION_MULTIPLIER = 2
 
     class Meta:
         ordering = ["-work_date", "shift_number"]
@@ -59,7 +63,29 @@ class TimesheetEntry(models.Model):
             models.Index(fields=["employee", "work_date"], name="timesheet_employee_date_idx"),
         ]
 
+    @staticmethod
+    def invigilation_allowed(work_date, work_mode):
+        """Only direct shifts on Saturday/Sunday can be marked as exam invigilation."""
+        if isinstance(work_date, str):
+            from datetime import date
+            try:
+                work_date = date.fromisoformat(work_date)
+            except ValueError:
+                return False
+        return work_mode == "direct" and work_date.weekday() in (5, 6)
+
+    @property
+    def credited_minutes(self):
+        """Minutes counted in the summary: invigilation shifts count double."""
+        if self.is_day_off:
+            return 0
+        if self.is_invigilation:
+            return self.worked_minutes * self.INVIGILATION_MULTIPLIER
+        return self.worked_minutes
+
     def save(self, *args, **kwargs):
+        if self.is_day_off or not self.invigilation_allowed(self.work_date, self.work_mode):
+            self.is_invigilation = False
         if self.is_day_off:
             self.worked_minutes = 0
         else:

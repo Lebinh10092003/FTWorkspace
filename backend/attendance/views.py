@@ -156,6 +156,12 @@ def _parse_time(raw):
     return None
 
 
+def _parse_flag(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _is_privileged(request):
     """Admin or accounting department (incl. probation) → full access."""
     role = getattr(request, "user_role", "EMPLOYEE")
@@ -194,6 +200,8 @@ def _entry_payload(entry, include_employee=False):
         "isDayOff": entry.is_day_off,
         "notes": entry.notes,
         "workedMinutes": entry.worked_minutes,
+        "isInvigilation": entry.is_invigilation,
+        "creditedMinutes": entry.credited_minutes,
     }
     if include_employee:
         payload["employee"] = {
@@ -228,6 +236,7 @@ def _snapshot_entries(entries):
             "end": e.shift_end.isoformat(timespec="minutes"),
             "mode": e.work_mode,
             "dayOff": e.is_day_off,
+            "invigilation": e.is_invigilation,
             "notes": e.notes,
         }
         for e in entries
@@ -282,9 +291,13 @@ def timesheet_list(request):
     # Summaries only cover completed days: everything up to the end of yesterday.
     cutoff = _summary_cutoff_exclusive()
     counted = [e for e in own_entries if e.work_date < cutoff and not e.is_day_off]
-    total_minutes = sum(e.worked_minutes for e in counted)
-    online_minutes = sum(e.worked_minutes for e in counted if e.work_mode == "online")
-    offline_minutes = sum(e.worked_minutes for e in counted if e.work_mode == "direct")
+    # Ca trông thi cuối tuần được tính x2 trong tổng giờ và giờ trực tiếp.
+    total_minutes = sum(e.credited_minutes for e in counted)
+    online_minutes = sum(e.credited_minutes for e in counted if e.work_mode == "online")
+    offline_minutes = sum(e.credited_minutes for e in counted if e.work_mode == "direct")
+    invigilation_entries = [e for e in counted if e.is_invigilation]
+    invigilation_minutes = sum(e.worked_minutes for e in invigilation_entries)
+    invigilation_credited = sum(e.credited_minutes for e in invigilation_entries)
     summary_cutoff = min(cutoff, end) - timedelta(days=1)
 
     # Edit logs for this month
@@ -326,6 +339,9 @@ def timesheet_list(request):
             "totalMinutes": total_minutes,
             "onlineMinutes": online_minutes,
             "offlineMinutes": offline_minutes,
+            "invigilationShifts": len(invigilation_entries),
+            "invigilationMinutes": invigilation_minutes,
+            "invigilationCreditedMinutes": invigilation_credited,
         },
         "editLogs": [_log_payload(lg) for lg in logs],
         "employees": employees,
@@ -413,6 +429,8 @@ def timesheet_save(request):
                 "shift_end": end_time,
                 "work_mode": work_mode,
                 "notes": notes,
+                # None = client không gửi cờ (màn hình cũ): giữ cờ của ca cũ cùng số thứ tự.
+                "is_invigilation": _parse_flag(shift.get("invigilation")) if "invigilation" in shift else None,
             })
 
     with transaction.atomic():
@@ -434,7 +452,10 @@ def timesheet_save(request):
                 is_day_off=True,
             )
         else:
+            previous_flags = {e.shift_number: e.is_invigilation for e in existing if not e.is_day_off}
             for shift_data in parsed_shifts:
+                if shift_data["is_invigilation"] is None:
+                    shift_data["is_invigilation"] = previous_flags.get(shift_data["shift_number"], False)
                 TimesheetEntry.objects.create(
                     employee=target_user,
                     work_date=work_date,
@@ -606,6 +627,7 @@ def timesheet_range(request):
             "shiftEnd": e.shift_end.isoformat(timespec="minutes"),
             "workMode": e.work_mode,
             "isDayOff": e.is_day_off,
+            "isInvigilation": e.is_invigilation,
         })
 
     return Response({"dates": by_date})
