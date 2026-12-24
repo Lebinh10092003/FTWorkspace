@@ -200,7 +200,7 @@ def _entry_payload(entry, include_employee=False):
         "isDayOff": entry.is_day_off,
         "notes": entry.notes,
         "workedMinutes": entry.worked_minutes,
-        "isInvigilation": entry.is_invigilation,
+        "isInvigilation": entry.counts_as_invigilation,
         "creditedMinutes": entry.credited_minutes,
     }
     if include_employee:
@@ -291,11 +291,11 @@ def timesheet_list(request):
     # Summaries only cover completed days: everything up to the end of yesterday.
     cutoff = _summary_cutoff_exclusive()
     counted = [e for e in own_entries if e.work_date < cutoff and not e.is_day_off]
-    # Ca trông thi cuối tuần được tính x2 trong tổng giờ và giờ trực tiếp.
+    # Ca trông thi Chủ nhật được tính x2 trong tổng giờ và giờ trực tiếp.
     total_minutes = sum(e.credited_minutes for e in counted)
     online_minutes = sum(e.credited_minutes for e in counted if e.work_mode == "online")
     offline_minutes = sum(e.credited_minutes for e in counted if e.work_mode == "direct")
-    invigilation_entries = [e for e in counted if e.is_invigilation]
+    invigilation_entries = [e for e in counted if e.counts_as_invigilation]
     invigilation_minutes = sum(e.worked_minutes for e in invigilation_entries)
     invigilation_credited = sum(e.credited_minutes for e in invigilation_entries)
     summary_cutoff = min(cutoff, end) - timedelta(days=1)
@@ -627,7 +627,7 @@ def timesheet_range(request):
             "shiftEnd": e.shift_end.isoformat(timespec="minutes"),
             "workMode": e.work_mode,
             "isDayOff": e.is_day_off,
-            "isInvigilation": e.is_invigilation,
+            "isInvigilation": e.counts_as_invigilation,
         })
 
     return Response({"dates": by_date})

@@ -233,7 +233,7 @@ class AttendanceApiTests(TestCase):
         today = timezone.localdate()
         return today - timedelta(days=(today.weekday() + 1) % 7 or 7)
 
-    def test_weekend_invigilation_shift_counts_double_in_summary(self):
+    def test_sunday_invigilation_shift_counts_double_in_summary(self):
         sunday = self._past_sunday()
         response = self.request("post", "/api/attendance/timesheet/save", {
             "workDate": sunday.isoformat(),
@@ -254,7 +254,7 @@ class AttendanceApiTests(TestCase):
         self.assertEqual(summary["invigilationMinutes"], 4 * 60)
         self.assertEqual(summary["invigilationCreditedMinutes"], 4 * 60 * 2)
 
-    def test_invigilation_flag_is_ignored_on_weekdays_and_online_shifts(self):
+    def test_invigilation_flag_is_ignored_on_saturday_weekdays_and_online_shifts(self):
         monday = self._past_sunday() - timedelta(days=6)
         weekday = self.request("post", "/api/attendance/timesheet/save", {
             "workDate": monday.isoformat(),
@@ -264,6 +264,14 @@ class AttendanceApiTests(TestCase):
         self.assertEqual(weekday.status_code, 200, weekday.content)
         self.assertFalse(weekday.json()["entries"][0]["isInvigilation"])
 
+        saturday = self.request("post", "/api/attendance/timesheet/save", {
+            "workDate": (self._past_sunday() - timedelta(days=1)).isoformat(),
+            "isDayOff": False,
+            "shifts": [{"start": "08:00", "end": "12:00", "workMode": "direct", "invigilation": True}],
+        })
+        self.assertEqual(saturday.status_code, 200, saturday.content)
+        self.assertFalse(saturday.json()["entries"][0]["isInvigilation"])
+
         online = self.request("post", "/api/attendance/timesheet/save", {
             "workDate": self._past_sunday().isoformat(),
             "isDayOff": False,
@@ -272,6 +280,17 @@ class AttendanceApiTests(TestCase):
         self.assertEqual(online.status_code, 200, online.content)
         self.assertFalse(online.json()["entries"][0]["isInvigilation"])
         self.assertEqual(online.json()["entries"][0]["creditedMinutes"], 4 * 60)
+
+    def test_saturday_flag_saved_before_sunday_rule_no_longer_counts(self):
+        saturday = self._past_sunday() - timedelta(days=1)
+        entry = TimesheetEntry.objects.create(
+            employee=self.profile, work_date=saturday, shift_number=1,
+            shift_start=time(8, 0), shift_end=time(12, 0), work_mode="direct",
+        )
+        TimesheetEntry.objects.filter(pk=entry.pk).update(is_invigilation=True)
+        entry.refresh_from_db()
+        self.assertFalse(entry.counts_as_invigilation)
+        self.assertEqual(entry.credited_minutes, 4 * 60)
 
     def test_save_without_invigilation_key_keeps_existing_flag(self):
         sunday = self._past_sunday().isoformat()
