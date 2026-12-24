@@ -9,7 +9,7 @@ from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from authentication.models import UserProfile
+from authentication.models import UserProfile, exclude_bot_accounts
 from authentication.permissions import IsAuthenticated
 
 from .models import AttendanceRecord, TimesheetEditLog, TimesheetEntry, is_examination_member
@@ -311,9 +311,9 @@ def timesheet_list(request):
     # Employee list for privileged users
     employees = []
     if scope == "all" and privileged:
-        all_employees = UserProfile.objects.filter(
+        all_employees = exclude_bot_accounts(UserProfile.objects.filter(
             employment_status="ACTIVE",
-        ).select_related("department").prefetch_related("departments").order_by("name")
+        )).select_related("department").prefetch_related("departments").order_by("name")
         employees = [
             {
                 "email": emp.email,

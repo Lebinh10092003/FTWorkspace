@@ -13,7 +13,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from authentication.models import UserProfile
+from authentication.models import UserProfile, exclude_bot_accounts
 from authentication.monthly_sheets import get_monthly_sheet_links
 from authentication.permissions import IsAuthenticated
 
@@ -192,7 +192,7 @@ def _profiles(emails, field_label):
     if not isinstance(emails, list):
         return None, Response({"error": f"{field_label} không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
     clean = list(dict.fromkeys(str(value or "").strip().lower() for value in emails if str(value or "").strip()))
-    profiles = list(UserProfile.objects.filter(email__in=clean, employment_status="ACTIVE"))
+    profiles = list(exclude_bot_accounts(UserProfile.objects.filter(email__in=clean, employment_status="ACTIVE")))
     if len(profiles) != len(clean):
         return None, Response({"error": f"Có {field_label.lower()} không tồn tại hoặc đã ngừng hoạt động."}, status=status.HTTP_400_BAD_REQUEST)
     return profiles, None
@@ -337,7 +337,7 @@ def work_items(request):
             executor_emails = list(dict.fromkeys(str(value or "").strip().lower() for value in raw_executor_emails if str(value or "").strip()))
             if not executor_emails or len(executor_emails) > 100:
                 return Response({"error": "Vui lòng chọn từ 1 đến 100 nhân viên nhận việc."}, status=status.HTTP_400_BAD_REQUEST)
-            allowed_profiles = UserProfile.objects.filter(email__in=executor_emails, employment_status="ACTIVE")
+            allowed_profiles = exclude_bot_accounts(UserProfile.objects.filter(email__in=executor_emails, employment_status="ACTIVE"))
             if request.user_role != "ADMIN":
                 allowed_profiles = allowed_profiles.filter(manager=request.user)
             if set(allowed_profiles.values_list("email", flat=True)) != set(executor_emails):
@@ -387,7 +387,7 @@ def work_items(request):
 def work_team(request):
     retention_start = retained_from()
     purge_expired_work_schedule()
-    rows = UserProfile.objects.filter(employment_status="ACTIVE")
+    rows = exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE"))
     if request.user_role != "ADMIN":
         rows = rows.filter(manager=request.user)
     rows = rows.select_related("department", "job_title").order_by("name", "email")

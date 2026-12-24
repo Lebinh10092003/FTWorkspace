@@ -448,6 +448,30 @@ class EmployeeDirectoryTests(TestCase):
             "service@example.com", "Bot.legacy@example.com",
         ])
 
+    def test_bot_accounts_stay_out_of_schedule_timesheet_and_staff_pickers(self):
+        UserProfile.objects.create(email="bot.fb.writer@fermat.vn", name="AI Soạn thảo bài viết", role="BOT", employment_status="ACTIVE")
+        UserProfile.objects.create(email="bot.legacy@example.com", name="AI Cũ", role="EMPLOYEE", employment_status="ACTIVE")
+        UserProfile.objects.create(email="nhanvien@example.com", name="Nhân Viên Thật", role="EMPLOYEE", employment_status="ACTIVE")
+        bots = {"bot.fb.writer@fermat.vn", "bot.legacy@example.com"}
+
+        staff = {row["email"] for row in self.request("get", "/api/auth/assignable-staff").json()}
+        self.assertIn("nhanvien@example.com", staff)
+        self.assertFalse(staff & bots)
+
+        team = {row["email"] for row in self.request("get", "/api/work-schedule/team").json()["members"]}
+        self.assertIn("nhanvien@example.com", team)
+        self.assertFalse(team & bots)
+
+        timesheet = self.request("get", "/api/attendance/timesheet?scope=all").json()
+        employees = {row["email"] for row in timesheet["employees"]}
+        self.assertIn("nhanvien@example.com", employees)
+        self.assertFalse(employees & bots)
+
+        assign = self.request("post", "/api/work-schedule/items", {
+            "title": "Việc giao cho bot", "date": "2026-12-28", "executorEmails": ["bot.fb.writer@fermat.vn"],
+        })
+        self.assertGreaterEqual(assign.status_code, 400)
+
     def test_employee_create_with_start_date_returns_success_and_default_tools(self):
         response = self.request("post", "/api/auth/users", {
             "name": "Nhân viên có ngày bắt đầu",
