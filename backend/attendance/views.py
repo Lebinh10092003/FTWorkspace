@@ -12,7 +12,7 @@ from rest_framework.response import Response
 from authentication.models import UserProfile
 from authentication.permissions import IsAuthenticated
 
-from .models import AttendanceRecord, TimesheetEditLog, TimesheetEntry
+from .models import AttendanceRecord, TimesheetEditLog, TimesheetEntry, is_examination_member
 
 
 # ---------------------------------------------------------------------------
@@ -275,7 +275,7 @@ def timesheet_list(request):
     privileged = _is_privileged(request)
 
     scope = str(request.query_params.get("scope") or "mine").lower()
-    queryset = TimesheetEntry.objects.select_related("employee", "employee__department").filter(
+    queryset = TimesheetEntry.objects.select_related("employee", "employee__department").prefetch_related("employee__departments").filter(
         work_date__gte=start, work_date__lt=end,
     )
 
@@ -593,6 +593,7 @@ def timesheet_prefill(request):
         "defaultDayOff": default_day_off,
         "existing": [_entry_payload(e) for e in existing],
         "canEdit": _can_edit_date(request, target_date),
+        "canMarkInvigilation": is_examination_member(target_user),
         "isPrivileged": privileged,
         "editLogs": [_log_payload(lg) for lg in edit_logs],
     })

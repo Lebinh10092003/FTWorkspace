@@ -3,7 +3,7 @@ from unittest import mock
 
 from django.test import TestCase
 
-from authentication.models import SystemConfig, UserProfile
+from authentication.models import Department, SystemConfig, UserProfile
 from digital_training.models import TrainingSession
 
 from .models import TimesheetEntry
@@ -207,3 +207,81 @@ class AttendanceSheetSyncTests(TestCase):
         self.assertEqual([item["date"] for item in result["skipped"]], ["2026-09-30"])
         self.assertEqual(result["groups"], 1)
         service.spreadsheets.return_value.values.return_value.batchUpdate.assert_called_once()
+
+
+class AttendanceSheetInvigilationTests(TestCase):
+    """Cột 200%: giờ gốc của ca trông thi Chủ nhật, chỉ team Khảo thí."""
+
+    SUNDAY = date(2026, 9, 6)
+
+    def setUp(self):
+        self.profile = UserProfile.objects.create(email="kt@example.com", name="Người Khảo Thí", role="EMPLOYEE")
+        examination = Department.objects.create(name="Khảo thí", code="EXAMINATION")
+        self.profile.departments.add(examination)
+        SystemConfig.objects.update_or_create(key="monthly_sheet_links", defaults={"data": {"links": {
+            "attendance": {"2026-09": f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/edit"}}}})
+
+    def service(self, header=None, formulas=None):
+        service = mock.Mock()
+        sheets = service.spreadsheets.return_value
+        values = sheets.values.return_value
+        sheets.get.return_value.execute.return_value = {"sheets": [{"properties": {
+            "sheetId": 7, "title": self.profile.name, "gridProperties": {"rowCount": 1000, "columnCount": 32}}}]}
+        header = header if header is not None else [[], [], [], [], [], [], ["Thứ", "Ngày"] + [""] * 15 + ["Ghi chú", "Giờ làm 200%"]]
+        values.batchGet.return_value.execute.return_value = {"valueRanges": [
+            {"values": [["9", "2026"]]},
+            {"values": [["Bảy", "5"], ["CN", "6"], ["Hai", "7"]]},
+            {"values": header},
+        ]}
+        values.get.return_value.execute.return_value = {"values": formulas or []}
+        values.batchUpdate.return_value.execute.return_value = {}
+        sheets.batchUpdate.return_value.execute.return_value = {}
+        return service
+
+    def shift(self, number, start, end, invigilation=True, mode="direct"):
+        entry = TimesheetEntry.objects.create(employee=self.profile, work_date=self.SUNDAY, shift_number=number,
+            shift_start=start, shift_end=end, work_mode=mode, is_invigilation=invigilation)
+        return entry
+
+    def writes(self, service):
+        return service.spreadsheets.return_value.values.return_value.batchUpdate.call_args.kwargs["body"]["data"]
+
+    def test_original_hours_go_to_the_200_percent_column_of_the_sunday_row(self):
+        self.shift(1, time(8, 0), time(12, 0))
+        self.shift(2, time(13, 30), time(15, 0))
+        self.shift(3, time(16, 0), time(17, 0), invigilation=False)
+        service = self.service()
+
+        result = push_groups_to_attendance_sheet(service, {(self.profile.email, self.SUNDAY)})
+
+        self.assertEqual(result["skipped"], [])
+        # "Giờ làm 200%" là cột S (chỉ số 18); ngày 6 ở dòng 10. Ghi giờ gốc 5.5, không nhân đôi.
+        self.assertIn({"range": "'Người Khảo Thí'!S10", "values": [[5.5]]}, self.writes(service))
+
+    def test_formula_cell_in_200_percent_column_is_never_overwritten(self):
+        self.shift(1, time(8, 0), time(12, 0))
+        service = self.service(formulas=[[""], ["=SUM(C10:K10)"]])
+
+        result = push_groups_to_attendance_sheet(service, {(self.profile.email, self.SUNDAY)})
+
+        self.assertFalse(any(item["range"].endswith("!S10") for item in self.writes(service)))
+        self.assertIn("công thức", result["skipped"][0]["reason"])
+
+    def test_tab_without_200_percent_header_writes_shifts_and_logs(self):
+        self.shift(1, time(8, 0), time(12, 0))
+        service = self.service(header=[["Thứ", "Ngày"]])
+
+        result = push_groups_to_attendance_sheet(service, {(self.profile.email, self.SUNDAY)})
+
+        ranges = [item["range"] for item in self.writes(service)]
+        self.assertIn("'Người Khảo Thí'!C10:E10", ranges)
+        self.assertIn("200%", result["skipped"][0]["reason"])
+
+    def test_non_examination_member_never_touches_the_200_percent_column(self):
+        self.profile.departments.clear()
+        self.shift(1, time(8, 0), time(12, 0))
+        service = self.service()
+
+        push_groups_to_attendance_sheet(service, {(self.profile.email, self.SUNDAY)})
+
+        self.assertFalse(any(item["range"].endswith("!S10") for item in self.writes(service)))

@@ -69,6 +69,7 @@ type PrefillData = {
   defaultDayOff: boolean;
   existing: TimesheetEntry[];
   canEdit: boolean;
+  canMarkInvigilation?: boolean;
   isPrivileged: boolean;
   editLogs: EditLog[];
 };
@@ -429,7 +430,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
       const payload: any = { workDate: popupDate, isDayOff };
       if (selectedEmployee) payload.employeeEmail = selectedEmployee;
       if (!isDayOff) {
-        const allowInvigilation = isSunday(popupDate);
+        const allowInvigilation = invigilationAvailable;
         payload.shifts = shifts.map(s => ({ start: s.start, end: s.end, workMode: s.workMode, invigilation: allowInvigilation && s.workMode === 'direct' && Boolean(s.invigilation) }));
       }
       const res = await fetch('/api/attendance/timesheet/save', {
@@ -466,6 +467,8 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
     setShifts(prev => [...prev, { start: '13:30', end: '17:30', workMode: mode }]);
   };
 
+  /** Nút Ca trông thi: chỉ ngày Chủ nhật và chỉ thành viên team Khảo thí. */
+  const invigilationAvailable = isSunday(popupDate) && Boolean(prefill?.canMarkInvigilation);
   const isPrivileged = data?.isPrivileged ?? false;
   const isAdmin = data?.isAdmin ?? false;
   const navItems = useMemo(() => filterModuleNav(ATTENDANCE_NAV, { admin: isAdmin }), [isAdmin]);
@@ -787,13 +790,13 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                   <h2 className="mt-1 text-xl font-extrabold">Tháng {fmtMonthLabel(month)}</h2>
                   <p className="mt-1 text-sm font-semibold text-slate-500">Tính đến hết {weekdayLongName(summaryCutoff)}, ngày {fmtDate(summaryCutoff)}</p>
                   <div className="mt-5 space-y-5">
-                    <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-emerald-100 text-emerald-700"><Clock className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.totalMinutes)} giờ</p><p className="text-xs text-slate-500">Tổng giờ làm</p></div></div>
-                    <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-blue-100 text-blue-700"><MapPin className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.offlineMinutes)} giờ</p><p className="text-xs text-slate-500">Trực tiếp</p></div></div>
-                    <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-violet-100 text-violet-700"><Laptop className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.onlineMinutes)} giờ</p><p className="text-xs text-slate-500">Online</p></div></div>
-                    {summary.invigilationShifts > 0 && <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-amber-700"><ClipboardCheck className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.invigilationCreditedMinutes)} giờ</p><p className="text-xs text-slate-500">Trông thi Chủ nhật (x2): {summary.invigilationShifts} ca, thực tế {fmtHours(summary.invigilationMinutes)} giờ, đã tính trong Tổng giờ và Trực tiếp</p></div></div>}
+                    <div className="flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-700"><Clock className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.totalMinutes)} giờ</p><p className="text-xs text-slate-500">Tổng giờ làm</p></div></div>
+                    <div className="flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-blue-100 text-blue-700"><MapPin className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.offlineMinutes)} giờ</p><p className="text-xs text-slate-500">Trực tiếp</p></div></div>
+                    <div className="flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-violet-100 text-violet-700"><Laptop className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{fmtHours(summary.onlineMinutes)} giờ</p><p className="text-xs text-slate-500">Online</p></div></div>
+                    {summary.invigilationShifts > 0 && <div className="flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700"><ClipboardCheck className="h-5 w-5" /></div><div className="min-w-0"><p className="text-2xl font-extrabold">{fmtHours(summary.invigilationCreditedMinutes)} giờ</p><p className="text-xs text-slate-500">Trông thi Chủ nhật (x2)</p><p className="text-[11px] text-slate-400">{summary.invigilationShifts} ca · thực tế {fmtHours(summary.invigilationMinutes)} giờ · đã cộng vào Tổng giờ</p></div></div>}
                     {trainingSummary && <>
-                      <div className="border-t border-slate-100 pt-5"><div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-cyan-100 text-cyan-700"><Users className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{trainingSummary.instructorSessions}</p><p className="text-xs text-slate-500">Số buổi tập huấn (Giảng viên)</p></div></div></div>
-                      <div className="flex items-center gap-3"><div className="grid h-11 w-11 place-items-center rounded-xl bg-amber-100 text-amber-700"><UserCheck className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{trainingSummary.supportSessions}</p><p className="text-xs text-slate-500">Số buổi hỗ trợ tập huấn (Nhân viên hỗ trợ)</p></div></div>
+                      <div className="border-t border-slate-100 pt-5"><div className="flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-cyan-100 text-cyan-700"><Users className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{trainingSummary.instructorSessions}</p><p className="text-xs text-slate-500">Số buổi tập huấn (Giảng viên)</p></div></div></div>
+                      <div className="flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-700"><UserCheck className="h-5 w-5" /></div><div><p className="text-2xl font-extrabold">{trainingSummary.supportSessions}</p><p className="text-xs text-slate-500">Số buổi hỗ trợ tập huấn (Nhân viên hỗ trợ)</p></div></div>
                     </>}
                   </div>
                 </aside>
@@ -847,10 +850,10 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                       </div>
                       <div className="col-span-2 min-w-0 sm:col-span-1">
                         <span className="mb-1 block text-xs font-bold text-slate-500">Hình thức</span>
-                        <div className={`grid gap-1.5 ${isSunday(popupDate) ? 'grid-cols-3' : 'grid-cols-2'}`}>
+                        <div className={`grid gap-1.5 ${invigilationAvailable ? 'grid-cols-3' : 'grid-cols-2'}`}>
                           <button type="button" onClick={() => updateShift(idx, 'workMode', 'direct')} className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-bold transition ${shift.workMode === 'direct' ? 'border-emerald-300 bg-emerald-100 text-emerald-800' : 'border-slate-200 bg-white text-slate-500 hover:border-emerald-200'}`}><MapPin className="h-3 w-3" />Trực tiếp</button>
                           <button type="button" onClick={() => updateShift(idx, 'workMode', 'online')} className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-2 text-xs font-bold transition ${shift.workMode === 'online' ? 'border-blue-300 bg-blue-100 text-blue-800' : 'border-slate-200 bg-white text-slate-500 hover:border-blue-200'}`}><Globe className="h-3 w-3" />Online</button>
-                          {isSunday(popupDate) && (
+                          {invigilationAvailable && (
                             <button
                               type="button"
                               role="checkbox"
@@ -865,7 +868,7 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                             </button>
                           )}
                         </div>
-                        {isSunday(popupDate) && shift.invigilation && <p className="mt-1 text-[11px] font-semibold text-amber-700">Tính x2: {fmtHours(shiftMinutes(shift) * INVIGILATION_MULTIPLIER)} giờ</p>}
+                        {invigilationAvailable && shift.invigilation && <p className="mt-1 text-[11px] font-semibold text-amber-700">Tính x2: {fmtHours(shiftMinutes(shift) * INVIGILATION_MULTIPLIER)} giờ</p>}
                       </div>
                       <div className="flex items-end pb-1">
                         {shifts.length > 1 && <button type="button" onClick={() => removeShift(idx)} className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-50 hover:text-rose-600"><Trash2 className="h-4 w-4" /></button>}

@@ -233,7 +233,28 @@ class AttendanceApiTests(TestCase):
         today = timezone.localdate()
         return today - timedelta(days=(today.weekday() + 1) % 7 or 7)
 
+    def _join_examination(self):
+        examination, _ = Department.objects.get_or_create(name="Khảo thí", defaults={"code": "EXAMINATION"})
+        self.profile.departments.add(examination)
+
+    def test_invigilation_is_only_for_examination_team(self):
+        sunday = self._past_sunday().isoformat()
+        payload = {
+            "workDate": sunday,
+            "isDayOff": False,
+            "shifts": [{"start": "08:00", "end": "12:00", "workMode": "direct", "invigilation": True}],
+        }
+        outsider = self.request("post", "/api/attendance/timesheet/save", payload)
+        self.assertFalse(outsider.json()["entries"][0]["isInvigilation"])
+        self.assertFalse(self.request("get", f"/api/attendance/timesheet/prefill?date={sunday}").json()["canMarkInvigilation"])
+
+        self._join_examination()
+        member = self.request("post", "/api/attendance/timesheet/save", payload)
+        self.assertTrue(member.json()["entries"][0]["isInvigilation"])
+        self.assertTrue(self.request("get", f"/api/attendance/timesheet/prefill?date={sunday}").json()["canMarkInvigilation"])
+
     def test_sunday_invigilation_shift_counts_double_in_summary(self):
+        self._join_examination()
         sunday = self._past_sunday()
         response = self.request("post", "/api/attendance/timesheet/save", {
             "workDate": sunday.isoformat(),
@@ -255,6 +276,7 @@ class AttendanceApiTests(TestCase):
         self.assertEqual(summary["invigilationCreditedMinutes"], 4 * 60 * 2)
 
     def test_invigilation_flag_is_ignored_on_saturday_weekdays_and_online_shifts(self):
+        self._join_examination()
         monday = self._past_sunday() - timedelta(days=6)
         weekday = self.request("post", "/api/attendance/timesheet/save", {
             "workDate": monday.isoformat(),
@@ -282,6 +304,7 @@ class AttendanceApiTests(TestCase):
         self.assertEqual(online.json()["entries"][0]["creditedMinutes"], 4 * 60)
 
     def test_saturday_flag_saved_before_sunday_rule_no_longer_counts(self):
+        self._join_examination()
         saturday = self._past_sunday() - timedelta(days=1)
         entry = TimesheetEntry.objects.create(
             employee=self.profile, work_date=saturday, shift_number=1,
@@ -293,6 +316,7 @@ class AttendanceApiTests(TestCase):
         self.assertEqual(entry.credited_minutes, 4 * 60)
 
     def test_save_without_invigilation_key_keeps_existing_flag(self):
+        self._join_examination()
         sunday = self._past_sunday().isoformat()
         self.request("post", "/api/attendance/timesheet/save", {
             "workDate": sunday,

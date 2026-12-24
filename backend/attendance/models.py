@@ -32,6 +32,32 @@ class AttendanceRecord(models.Model):
         return f"{self.employee_id} · {self.work_date} · {self.shift_name}"
 
 
+def _plain_label(value):
+    import unicodedata
+    text = unicodedata.normalize("NFD", str(value or "").strip().lower().replace("đ", "d"))
+    return " ".join("".join(ch for ch in text if unicodedata.category(ch) != "Mn").split())
+
+
+def is_examination_member(profile):
+    """Ca trông thi x2 tạm thời chỉ áp dụng cho thành viên phòng Khảo thí (chốt 24/12/2026)."""
+    if profile is None:
+        return False
+    cached = getattr(profile, "_ft_examination_member", None)
+    if cached is not None:
+        return cached
+    departments = []
+    if getattr(profile, "department", None):
+        departments.append(profile.department)
+    if getattr(profile, "pk", None):
+        departments.extend(profile.departments.all())
+    result = any(
+        str(item.code or "").upper() == "EXAMINATION" or "khao thi" in _plain_label(item.name)
+        for item in departments
+    )
+    profile._ft_examination_member = result
+    return result
+
+
 class TimesheetEntry(models.Model):
     WORK_MODE_CHOICES = [
         ("direct", "Trực tiếp"),
@@ -47,7 +73,8 @@ class TimesheetEntry(models.Model):
     is_day_off = models.BooleanField(default=False)
     notes = models.CharField(max_length=500, blank=True, default="")
     worked_minutes = models.PositiveIntegerField(default=0)
-    # Ca trông thi trực tiếp vào Chủ nhật: tính 200% giờ (chốt 24/12/2026, chỉ Chủ nhật).
+    # Ca trông thi trực tiếp vào Chủ nhật của thành viên Khảo thí: tính 200% giờ
+    # (chốt 24/12/2026: chỉ Chủ nhật, chỉ team Khảo thí).
     is_invigilation = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -81,6 +108,7 @@ class TimesheetEntry(models.Model):
             self.is_invigilation
             and not self.is_day_off
             and self.invigilation_allowed(self.work_date, self.work_mode)
+            and is_examination_member(self.employee)
         )
 
     @property
@@ -93,7 +121,11 @@ class TimesheetEntry(models.Model):
         return self.worked_minutes
 
     def save(self, *args, **kwargs):
-        if self.is_day_off or not self.invigilation_allowed(self.work_date, self.work_mode):
+        if self.is_invigilation and (
+            self.is_day_off
+            or not self.invigilation_allowed(self.work_date, self.work_mode)
+            or not is_examination_member(self.employee)
+        ):
             self.is_invigilation = False
         if self.is_day_off:
             self.worked_minutes = 0
