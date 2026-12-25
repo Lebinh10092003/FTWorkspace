@@ -4,7 +4,7 @@ from datetime import date, time
 
 from django.utils import timezone
 
-from authentication.models import UserProfile
+from authentication.models import UserProfile, exclude_bot_accounts
 from authentication.notifications import notify_workspace
 
 
@@ -26,7 +26,7 @@ def _emails(*values):
     if not requested:
         return []
     matches = []
-    for profile in UserProfile.objects.filter(employment_status="ACTIVE"):
+    for profile in exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")):
         if _normalise(profile.name) in requested or _normalise(profile.email) in requested:
             matches.append(profile.email.lower())
     return sorted(set(matches))

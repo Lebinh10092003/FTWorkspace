@@ -467,6 +467,13 @@ class EmployeeDirectoryTests(TestCase):
         self.assertIn("nhanvien@example.com", employees)
         self.assertFalse(employees & bots)
 
+        exam_department, _ = Department.objects.get_or_create(name="Khảo thí", defaults={"code": "EXAMINATION"})
+        UserProfile.objects.get(email="hr-admin@example.com").departments.add(exam_department)
+        invigilation = self.request("get", "/api/examination/invigilation/shifts").json()
+        invigilators = {row["email"] for row in invigilation["staff"]}
+        self.assertIn("nhanvien@example.com", invigilators)
+        self.assertFalse(invigilators & bots)
+
         assign = self.request("post", "/api/work-schedule/items", {
             "title": "Việc giao cho bot", "date": "2026-12-28", "executorEmails": ["bot.fb.writer@fermat.vn"],
         })

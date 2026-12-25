@@ -24,7 +24,7 @@ from io import BytesIO
 
 from django.utils import timezone
 
-from authentication.models import SystemConfig, UserProfile
+from authentication.models import SystemConfig, UserProfile, exclude_bot_accounts
 from authentication.notifications import notify_workspace
 
 from .filename_utils import sanitize_docx_filename
@@ -262,7 +262,7 @@ def save_report_to_drive(report, *, service=None, context=None):
     if "folders" not in context:
         context["folders"] = visible_week_folders(service, parent_id)
     if "profiles" not in context:
-        context["profiles"] = list(UserProfile.objects.filter(employment_status="ACTIVE").only("email", "name"))
+        context["profiles"] = list(exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")).only("email", "name"))
     if "slots" not in context:
         context["slots"] = learn_employee_slots(service, context["folders"], report.completed_week, context["profiles"])
     folders, profiles = context["folders"], context["profiles"]
@@ -325,7 +325,7 @@ def archive_week_reports(completed_week, *, service=None, skip_saved=False):
     context = {}
     context["parent_id"] = parent_folder_id()
     context["folders"] = visible_week_folders(service, context["parent_id"])
-    context["profiles"] = list(UserProfile.objects.filter(employment_status="ACTIVE").only("email", "name"))
+    context["profiles"] = list(exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")).only("email", "name"))
     context["slots"] = learn_employee_slots(service, context["folders"], completed_week, context["profiles"])
     result = {"saved": [], "skipped": [], "failed": []}
     # Week numbers repeat every year; only reports made in the last few weeks count.
