@@ -23,6 +23,10 @@ def env_list(name: str, default: str = "") -> list[str]:
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "django-insecure-local-development-only")
 DEBUG = env_bool("DJANGO_DEBUG", True)
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
+# Địa chỉ tạm khi DNS fermat.vn hỏng (sslip.io trỏ thẳng vào IP VPS).
+TEMP_SSLIP_HOST = "workspace.103.142.27.69.sslip.io"
+if TEMP_SSLIP_HOST not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(TEMP_SSLIP_HOST)
 
 INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
@@ -169,6 +173,8 @@ CSRF_TRUSTED_ORIGINS = env_list(
     "CSRF_TRUSTED_ORIGINS",
     "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173",
 )
+if f"https://{TEMP_SSLIP_HOST}" not in CSRF_TRUSTED_ORIGINS:
+    CSRF_TRUSTED_ORIGINS.append(f"https://{TEMP_SSLIP_HOST}")
 
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "config.api_errors.exception_handler",
