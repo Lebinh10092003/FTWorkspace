@@ -12,7 +12,7 @@ from django.db import models, transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from authentication.models import SystemConfig, UserProfile
+from authentication.models import SystemConfig, UserProfile, exclude_bot_accounts
 from authentication.monthly_sheets import get_monthly_sheet_links
 from attendance.models import TimesheetEntry
 from attendance.sheet_sync import push_groups_to_attendance_sheet
@@ -239,7 +239,7 @@ def _active_profile_by_sheet_identity(identity):
     raw = str(identity or "").strip()
     if not raw:
         return None
-    profiles = UserProfile.objects.filter(employment_status="ACTIVE")
+    profiles = exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE"))
     if "@" in raw:
         return profiles.filter(email__iexact=raw).first()
     by_code = profiles.filter(employee_code__iexact=raw).first()
@@ -261,7 +261,7 @@ def _active_profile_by_sheet_identity(identity):
 def _sheet_name_email_map():
     """Build one ambiguity-safe name resolver per sync instead of querying per row."""
     candidates = defaultdict(set)
-    for profile in UserProfile.objects.filter(employment_status="ACTIVE").only("email", "name"):
+    for profile in exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")).only("email", "name"):
         parts = _normalise_staff_name(profile.name).split()
         for length in range(1, len(parts) + 1):
             candidates[" ".join(parts[-length:])].add(profile.email)

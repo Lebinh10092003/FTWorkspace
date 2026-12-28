@@ -9,10 +9,10 @@ from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from authentication.models import UserProfile
+from authentication.models import UserProfile, exclude_bot_accounts
 from authentication.permissions import IsAuthenticated
 
-from .models import AttendanceRecord, TimesheetEditLog, TimesheetEntry
+from .models import AttendanceRecord, TimesheetEditLog, TimesheetEntry, is_examination_member
 
 
 # ---------------------------------------------------------------------------
@@ -156,6 +156,12 @@ def _parse_time(raw):
     return None
 
 
+def _parse_flag(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
 def _is_privileged(request):
     """Admin or accounting department (incl. probation) → full access."""
     role = getattr(request, "user_role", "EMPLOYEE")
@@ -194,6 +200,8 @@ def _entry_payload(entry, include_employee=False):
         "isDayOff": entry.is_day_off,
         "notes": entry.notes,
         "workedMinutes": entry.worked_minutes,
+        "isInvigilation": entry.counts_as_invigilation,
+        "creditedMinutes": entry.credited_minutes,
     }
     if include_employee:
         payload["employee"] = {
@@ -228,6 +236,7 @@ def _snapshot_entries(entries):
             "end": e.shift_end.isoformat(timespec="minutes"),
             "mode": e.work_mode,
             "dayOff": e.is_day_off,
+            "invigilation": e.is_invigilation,
             "notes": e.notes,
         }
         for e in entries
@@ -266,7 +275,7 @@ def timesheet_list(request):
     privileged = _is_privileged(request)
 
     scope = str(request.query_params.get("scope") or "mine").lower()
-    queryset = TimesheetEntry.objects.select_related("employee", "employee__department").filter(
+    queryset = TimesheetEntry.objects.select_related("employee", "employee__department").prefetch_related("employee__departments").filter(
         work_date__gte=start, work_date__lt=end,
     )
 
@@ -282,9 +291,13 @@ def timesheet_list(request):
     # Summaries only cover completed days: everything up to the end of yesterday.
     cutoff = _summary_cutoff_exclusive()
     counted = [e for e in own_entries if e.work_date < cutoff and not e.is_day_off]
-    total_minutes = sum(e.worked_minutes for e in counted)
-    online_minutes = sum(e.worked_minutes for e in counted if e.work_mode == "online")
-    offline_minutes = sum(e.worked_minutes for e in counted if e.work_mode == "direct")
+    # Ca trông thi Chủ nhật được tính x2 trong tổng giờ và giờ trực tiếp.
+    total_minutes = sum(e.credited_minutes for e in counted)
+    online_minutes = sum(e.credited_minutes for e in counted if e.work_mode == "online")
+    offline_minutes = sum(e.credited_minutes for e in counted if e.work_mode == "direct")
+    invigilation_entries = [e for e in counted if e.counts_as_invigilation]
+    invigilation_minutes = sum(e.worked_minutes for e in invigilation_entries)
+    invigilation_credited = sum(e.credited_minutes for e in invigilation_entries)
     summary_cutoff = min(cutoff, end) - timedelta(days=1)
 
     # Edit logs for this month
@@ -298,9 +311,9 @@ def timesheet_list(request):
     # Employee list for privileged users
     employees = []
     if scope == "all" and privileged:
-        all_employees = UserProfile.objects.filter(
+        all_employees = exclude_bot_accounts(UserProfile.objects.filter(
             employment_status="ACTIVE",
-        ).select_related("department").prefetch_related("departments").order_by("name")
+        )).select_related("department").prefetch_related("departments").order_by("name")
         employees = [
             {
                 "email": emp.email,
@@ -326,6 +339,9 @@ def timesheet_list(request):
             "totalMinutes": total_minutes,
             "onlineMinutes": online_minutes,
             "offlineMinutes": offline_minutes,
+            "invigilationShifts": len(invigilation_entries),
+            "invigilationMinutes": invigilation_minutes,
+            "invigilationCreditedMinutes": invigilation_credited,
         },
         "editLogs": [_log_payload(lg) for lg in logs],
         "employees": employees,
@@ -413,6 +429,8 @@ def timesheet_save(request):
                 "shift_end": end_time,
                 "work_mode": work_mode,
                 "notes": notes,
+                # None = client không gửi cờ (màn hình cũ): giữ cờ của ca cũ cùng số thứ tự.
+                "is_invigilation": _parse_flag(shift.get("invigilation")) if "invigilation" in shift else None,
             })
 
     with transaction.atomic():
@@ -434,7 +452,10 @@ def timesheet_save(request):
                 is_day_off=True,
             )
         else:
+            previous_flags = {e.shift_number: e.is_invigilation for e in existing if not e.is_day_off}
             for shift_data in parsed_shifts:
+                if shift_data["is_invigilation"] is None:
+                    shift_data["is_invigilation"] = previous_flags.get(shift_data["shift_number"], False)
                 TimesheetEntry.objects.create(
                     employee=target_user,
                     work_date=work_date,
@@ -572,6 +593,7 @@ def timesheet_prefill(request):
         "defaultDayOff": default_day_off,
         "existing": [_entry_payload(e) for e in existing],
         "canEdit": _can_edit_date(request, target_date),
+        "canMarkInvigilation": is_examination_member(target_user),
         "isPrivileged": privileged,
         "editLogs": [_log_payload(lg) for lg in edit_logs],
     })
@@ -606,6 +628,7 @@ def timesheet_range(request):
             "shiftEnd": e.shift_end.isoformat(timespec="minutes"),
             "workMode": e.work_mode,
             "isDayOff": e.is_day_off,
+            "isInvigilation": e.counts_as_invigilation,
         })
 
     return Response({"dates": by_date})

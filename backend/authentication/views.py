@@ -35,6 +35,7 @@ from .auth import get_admin_emails
 from . import login_throttle
 from .models import (
     Department, JobTitle, SystemConfig, UserLogin, UserProfile,
+    bot_accounts_q, exclude_bot_accounts,
     WorkspaceNotification, WorkspaceNotificationRead,
 )
 from .notifications import (
@@ -742,7 +743,7 @@ def _category_payload(item):
 
 def _employee_filters(request):
     rows = UserProfile.objects.select_related("department", "job_title", "manager").prefetch_related("departments").all().order_by("name", "email")
-    bot_accounts = Q(role="BOT") | Q(email__istartswith="bot.")
+    bot_accounts = bot_accounts_q()
     if request.query_params.get("account_type") == "bot":
         rows = rows.filter(bot_accounts)
     else:
@@ -923,7 +924,7 @@ def _write_employee(request, profile=None):
 @permission_classes([IsAuthenticated])
 def assignable_staff(request):
     """Active employees available for assigning work-calendar roles."""
-    rows = UserProfile.objects.filter(employment_status="ACTIVE").order_by("name", "email")
+    rows = exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")).order_by("name", "email")
     return Response([
         {"name": profile.name or profile.email.split("@", 1)[0], "email": profile.email}
         for profile in rows

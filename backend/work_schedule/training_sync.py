@@ -5,7 +5,7 @@ from datetime import datetime, time, timedelta
 from django.conf import settings
 from django.db.models import Max
 
-from authentication.models import UserProfile
+from authentication.models import UserProfile, exclude_bot_accounts
 from digital_training.models import TrainingSession
 
 from .models import WorkItem
@@ -59,7 +59,7 @@ def _matching_profile(value, fallback=None):
         if profile:
             return profile
     tokens = [part for part in source.split() if part not in {"mr", "mrs", "ms", "giang", "vien", "ho", "tro"}]
-    profiles = list(UserProfile.objects.filter(employment_status="ACTIVE"))
+    profiles = list(exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")))
     exact = [profile for profile in profiles if _normalise(profile.name) == " ".join(tokens)]
     if len(exact) == 1:
         return exact[0]

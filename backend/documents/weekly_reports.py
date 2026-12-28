@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from django.conf import settings
 from django.utils import timezone
 
-from authentication.models import SystemConfig, UserProfile
+from authentication.models import SystemConfig, UserProfile, exclude_bot_accounts
 from authentication.notifications import notify_workspace
 from integrations.google_sheets import build_docs_service, build_sheets_service
 from work_schedule.models import WorkItem
@@ -303,7 +303,7 @@ def build_schedule_reports(*, today=None, report_week_start=None, employee_email
     # A report tab is useful even for someone who has no row this fortnight: it
     # gives the AI a stable employee surface and makes the "no scheduled work"
     # state explicit instead of silently omitting that employee.
-    employees = UserProfile.objects.filter(employment_status="ACTIVE")
+    employees = exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE"))
     if employee_email:
         employees = employees.filter(email=str(employee_email).strip().lower())
     employees = employees.order_by("name", "email")
@@ -566,7 +566,7 @@ def _profile_for_report_name(name):
     target = _identity(name)
     if not target:
         return None
-    profiles = list(UserProfile.objects.filter(employment_status="ACTIVE").only("email", "name"))
+    profiles = list(exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")).only("email", "name"))
     exact = [profile for profile in profiles if _identity(profile.name) == target]
     if len(exact) == 1:
         return exact[0]

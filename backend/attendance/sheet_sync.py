@@ -10,7 +10,7 @@ from digital_training.models import TrainingSession
 from django.utils import timezone
 from integrations.google_sheets import extract_spreadsheet_id
 
-from .models import TimesheetEntry
+from .models import TimesheetEntry, is_examination_member
 
 
 FIRST_DATA_ROW = 9
@@ -19,6 +19,38 @@ SHIFT_COLUMNS_PER_ROW = 3
 YELLOW = {"red": 1, "green": 1, "blue": 0}
 WEEKDAY_LABELS = {"hai", "ba", "tu", "nam", "sau", "bay", "cn"}
 WEEKDAY_TEXT = ["Hai", "Ba", "Tư", "Năm", "Sáu", "Bảy", "CN"]
+
+
+HEADER_SCAN_RANGE = "A1:AF8"
+OVERTIME_200_HEADER = re.compile(r"200\s*%")
+
+
+def _column_letter(index):
+    """0-based column index → A1 letters (0 → A, 26 → AA)."""
+    letters = ""
+    index += 1
+    while index:
+        index, remainder = divmod(index - 1, 26)
+        letters = chr(ord("A") + remainder) + letters
+    return letters
+
+
+def _overtime_200_column(header_rows):
+    """Column (0-based) whose header holds "200%", or None when the tab has none.
+
+    Only columns after K are considered: C:K are the shift cells written above.
+    """
+    for row in header_rows:
+        for index, cell in enumerate(row):
+            if index > 10 and OVERTIME_200_HEADER.search(str(cell or "")):
+                return index
+    return None
+
+
+def _invigilation_hours(entries):
+    minutes = sum(entry.worked_minutes for entry in entries if entry.counts_as_invigilation)
+    hours = minutes / 60
+    return int(hours) if hours == int(hours) else round(hours, 2)
 
 
 def _quote_sheet_name(value):
@@ -125,13 +157,30 @@ def _read_tab(service, spreadsheet_id, title):
     quoted = _quote_sheet_name(title)
     response = service.spreadsheets().values().batchGet(
         spreadsheetId=spreadsheet_id,
-        ranges=[f"{quoted}!M4:N4", f"{quoted}!A{FIRST_DATA_ROW}:B{MAX_SCAN_ROW}"],
+        ranges=[f"{quoted}!M4:N4", f"{quoted}!A{FIRST_DATA_ROW}:B{MAX_SCAN_ROW}", f"{quoted}!{HEADER_SCAN_RANGE}"],
         valueRenderOption="FORMATTED_VALUE",
     ).execute()
     ranges = response.get("valueRanges", [])
     month_year = (ranges[0].get("values") or [[]])[0] if ranges else []
     rows = ranges[1].get("values", []) if len(ranges) > 1 else []
-    return month_year, rows
+    header_rows = ranges[2].get("values", []) if len(ranges) > 2 else []
+    return month_year, rows, header_rows
+
+
+def _formula_rows(service, spreadsheet_id, title, column):
+    """Data rows of `column` that hold a formula: the web never overwrites them."""
+    quoted = _quote_sheet_name(title)
+    letter = _column_letter(column)
+    response = service.spreadsheets().values().get(
+        spreadsheetId=spreadsheet_id,
+        range=f"{quoted}!{letter}{FIRST_DATA_ROW}:{letter}{MAX_SCAN_ROW}",
+        valueRenderOption="FORMULA",
+    ).execute()
+    return {
+        FIRST_DATA_ROW + offset
+        for offset, row in enumerate(response.get("values", []))
+        if row and str(row[0]).startswith("=")
+    }
 
 
 def _validate_month(title, month_year, work_date):
@@ -264,7 +313,8 @@ def _append_missing_days(service, spreadsheet_id, sheet_id, title, rows_by_day, 
 def push_groups_to_attendance_sheet(service, groups):
     """Write web timesheets to the configured monthly attendance workbook.
 
-    Value writes are deliberately restricted to C:K and R. When a day needs
+    Value writes are deliberately restricted to C:K, R and the "200%" column
+    (found by header; Sunday invigilation hours of Khảo thí members only). When a day needs
     more than three shifts, a copied structural row is inserted immediately
     below that date so the workbook's formulas and formatting remain intact.
     """
@@ -303,7 +353,9 @@ def push_groups_to_attendance_sheet(service, groups):
                 skip(group[0], group[1], missing_tabs[group[0]])
         spreadsheet_groups = {group for group in spreadsheet_groups if group[0] not in missing_tabs}
         entries_by_group = defaultdict(list)
-        entries = TimesheetEntry.objects.filter(
+        entries = TimesheetEntry.objects.select_related("employee", "employee__department").prefetch_related(
+            "employee__departments",
+        ).filter(
             employee_id__in=emails,
             work_date__in={work_date for _, work_date in spreadsheet_groups},
         ).order_by("shift_number", "pk")
@@ -319,7 +371,8 @@ def push_groups_to_attendance_sheet(service, groups):
         spreadsheet_format_requests = []
         for title, tab_groups in groups_by_tab.items():
             properties = sheet_by_email[tab_groups[0][0]]
-            month_year, visible_rows = _read_tab(service, spreadsheet_id, title)
+            month_year, visible_rows, header_rows = _read_tab(service, spreadsheet_id, title)
+            overtime_column = _overtime_200_column(header_rows)
             rows_by_day = _date_rows(visible_rows)
             # Insert overflow rows first. When an insertion shifts later dates,
             # update the cached row map before composing the batched writes.
@@ -363,6 +416,32 @@ def push_groups_to_attendance_sheet(service, groups):
                     )
                     rows_by_day[work_date.day].sort()
                     inserted_rows += missing
+
+            # Cột 200%: giờ gốc của ca trông thi Chủ nhật (team Khảo thí), ghi ở
+            # dòng đầu của ngày. Ô đang có công thức thì không ghi.
+            overtime_writes = []
+            for email, work_date in placeable:
+                if work_date.weekday() != 6 or not is_examination_member(profiles.get(email)):
+                    continue
+                hours = _invigilation_hours(entries_by_group[(email, work_date)])
+                overtime_writes.append((email, work_date, rows_by_day[work_date.day][0], hours))
+            if overtime_writes and overtime_column is None:
+                for email, work_date, _row, hours in overtime_writes:
+                    if hours:
+                        skip(email, work_date, f"Tab {title} không có cột tiêu đề 200%, chưa ghi giờ trông thi.")
+                overtime_writes = []
+            protected_rows = (
+                _formula_rows(service, spreadsheet_id, title, overtime_column) if overtime_writes else set()
+            )
+            for email, work_date, row_number, hours in overtime_writes:
+                if row_number in protected_rows:
+                    if hours:
+                        skip(email, work_date, f"Ô 200% dòng {row_number} tab {title} là công thức, không ghi đè.")
+                    continue
+                spreadsheet_value_updates.append({
+                    "range": f"{_quote_sheet_name(title)}!{_column_letter(overtime_column)}{row_number}",
+                    "values": [[hours or ""]],
+                })
 
             for email, work_date in sorted(placeable, key=lambda item: item[1]):
                 matching_rows = rows_by_day[work_date.day]

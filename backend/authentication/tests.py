@@ -448,6 +448,37 @@ class EmployeeDirectoryTests(TestCase):
             "service@example.com", "Bot.legacy@example.com",
         ])
 
+    def test_bot_accounts_stay_out_of_schedule_timesheet_and_staff_pickers(self):
+        UserProfile.objects.create(email="bot.fb.writer@fermat.vn", name="AI Soạn thảo bài viết", role="BOT", employment_status="ACTIVE")
+        UserProfile.objects.create(email="bot.legacy@example.com", name="AI Cũ", role="EMPLOYEE", employment_status="ACTIVE")
+        UserProfile.objects.create(email="nhanvien@example.com", name="Nhân Viên Thật", role="EMPLOYEE", employment_status="ACTIVE")
+        bots = {"bot.fb.writer@fermat.vn", "bot.legacy@example.com"}
+
+        staff = {row["email"] for row in self.request("get", "/api/auth/assignable-staff").json()}
+        self.assertIn("nhanvien@example.com", staff)
+        self.assertFalse(staff & bots)
+
+        team = {row["email"] for row in self.request("get", "/api/work-schedule/team").json()["members"]}
+        self.assertIn("nhanvien@example.com", team)
+        self.assertFalse(team & bots)
+
+        timesheet = self.request("get", "/api/attendance/timesheet?scope=all").json()
+        employees = {row["email"] for row in timesheet["employees"]}
+        self.assertIn("nhanvien@example.com", employees)
+        self.assertFalse(employees & bots)
+
+        exam_department, _ = Department.objects.get_or_create(name="Khảo thí", defaults={"code": "EXAMINATION"})
+        UserProfile.objects.get(email="hr-admin@example.com").departments.add(exam_department)
+        invigilation = self.request("get", "/api/examination/invigilation/shifts").json()
+        invigilators = {row["email"] for row in invigilation["staff"]}
+        self.assertIn("nhanvien@example.com", invigilators)
+        self.assertFalse(invigilators & bots)
+
+        assign = self.request("post", "/api/work-schedule/items", {
+            "title": "Việc giao cho bot", "date": "2026-12-28", "executorEmails": ["bot.fb.writer@fermat.vn"],
+        })
+        self.assertGreaterEqual(assign.status_code, 400)
+
     def test_employee_create_with_start_date_returns_success_and_default_tools(self):
         response = self.request("post", "/api/auth/users", {
             "name": "Nhân viên có ngày bắt đầu",
@@ -592,3 +623,27 @@ class LoginThrottleTests(TestCase):
         self.assertEqual(client_ip(request), "9.9.9.9")
         request = RequestFactory().post("/", HTTP_X_REAL_IP="5.5.5.5", HTTP_X_FORWARDED_FOR="1.2.3.4")
         self.assertEqual(client_ip(request), "5.5.5.5")
+
+
+class LeadershipAdminMigrationTests(TestCase):
+    def test_hoangnx_is_admin_in_leadership_and_needs_password_reset(self):
+        profile = UserProfile.objects.get(email="hoangnx@fermat.edu.vn")
+        self.assertEqual(profile.name, "Nguyễn Xuân Hoàng")
+        self.assertEqual(profile.role, "ADMIN")
+        self.assertEqual(profile.employment_status, "ACTIVE")
+        self.assertEqual(profile.department.name, "Ban lãnh đạo")
+        self.assertIn("Ban lãnh đạo", [item.name for item in profile.departments.all()])
+        django_user = get_user_model().objects.get(username="hoangnx@fermat.edu.vn")
+        self.assertFalse(django_user.has_usable_password())
+        self.assertEqual(self.client.post("/api/auth/login", {"email": "hoangnx@fermat.edu.vn", "password": ""}, content_type="application/json").status_code, 400)
+
+        admin = get_user_model().objects.create_user(username="boss@example.com", email="boss@example.com", password="StrongPassword9921")
+        UserProfile.objects.create(email="boss@example.com", name="Boss", role="ADMIN")
+        token = Token.objects.create(user=admin).key
+        reset = self.client.post(
+            "/api/auth/users/hoangnx@fermat.edu.vn/reset-password", {"password": "MatKhauMoi2026"},
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        self.assertEqual(reset.status_code, 200)
+        login = self.client.post("/api/auth/login", {"email": "hoangnx@fermat.edu.vn", "password": "MatKhauMoi2026"}, content_type="application/json")
+        self.assertEqual(login.status_code, 200)

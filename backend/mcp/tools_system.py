@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict
-from authentication.models import UserProfile, Department
+from authentication.models import UserProfile, Department, exclude_bot_accounts
 from .registry import register_tool
 
 
@@ -163,7 +163,7 @@ def system_get_executive_dashboard(ctx: Dict[str, Any], **_kwargs) -> Dict[str, 
     tasks_todo = tasks_today.filter(status=WorkItem.STATUS_TODO).count()
 
     # 3. Chấm công hôm nay
-    active_staff_count = UserProfile.objects.filter(employment_status="ACTIVE").count()
+    active_staff_count = exclude_bot_accounts(UserProfile.objects.filter(employment_status="ACTIVE")).count()
     clocked_in_count = AttendanceRecord.objects.filter(work_date=today).count()
     attendance_rate = round((clocked_in_count / active_staff_count * 100), 1) if active_staff_count > 0 else 0
 

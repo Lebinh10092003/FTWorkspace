@@ -13,7 +13,7 @@ from django.utils.dateparse import parse_datetime
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
-from authentication.models import SystemConfig, UserProfile
+from authentication.models import SystemConfig, UserProfile, exclude_bot_accounts
 from authentication.notifications import notify_workspace
 from authentication.permissions import IsWorkspaceAuthenticated, has_module_access, request_role
 from integrations.google_sheets import build_sheets_service, extract_spreadsheet_id
@@ -319,7 +319,7 @@ def shifts(request):
     staff, rooms = [], []
     if can_manage(request):
         staff = [{'email': u.email, 'name': u.name or u.email, 'employeeCode': u.employee_code or ''}
-                 for u in UserProfile.objects.filter(employment_status='ACTIVE').order_by('name', 'email')]
+                 for u in exclude_bot_accounts(UserProfile.objects.filter(employment_status='ACTIVE')).order_by('name', 'email')]
         if session_id:
             rooms = [{'id': str(room.pk), 'label': room.label, 'roomNumber': room.room_number, 'roundName': room.round_name,
                       'occurrenceId': room.occurrence_id or room.round_id, 'link': room.exam_link or room.link,

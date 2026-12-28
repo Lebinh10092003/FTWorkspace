@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Bold, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDot, ClipboardCheck, ExternalLink, FileSpreadsheet, Italic, ListChecks, Plus, RefreshCw, Search, Tag, Trash2, UserCheck, X } from "lucide-react";
+import { Bold, CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDot, ClipboardCheck, ExternalLink, FileSpreadsheet, Hourglass, Italic, ListChecks, Plus, RefreshCw, Search, Tag, Trash2, UserCheck, X } from "lucide-react";
 import { appDialog } from "./AppDialog";
 import Time24Input from "./Time24Input";
 import MonthlySheetLinkEditor from "./MonthlySheetLinkEditor";
@@ -964,7 +964,7 @@ export default function WorkSchedule({ idToken, onBackToWorkspace, onAccountClic
             </section>
           )}
           {view === "board" && (
-            <section className="mb-4 grid grid-cols-2 gap-2 sm:gap-3 xl:grid-cols-4">
+            <section className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-5">
               <div className="ws-stat">
                 <span className="ws-stat-icon bg-blue-50 text-blue-700">
                   <ListChecks />
@@ -972,6 +972,15 @@ export default function WorkSchedule({ idToken, onBackToWorkspace, onAccountClic
                 <div className="min-w-0 flex-1">
                   <span className="truncate">Công việc trong ngày</span>
                   <b>{dailyTasks.length}</b>
+                </div>
+              </div>
+              <div className="ws-stat">
+                <span className="ws-stat-icon bg-rose-50 text-rose-700">
+                  <Hourglass />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <span className="truncate">Chưa hoàn thành</span>
+                  <b>{dailyTasks.length - completedCount}</b>
                 </div>
               </div>
               <div className="ws-stat">
@@ -1253,8 +1262,9 @@ function TeamView({ members, tasks, userEmail, setEditing }: { members: TeamMemb
             )}
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           <div className="ws-stat"><span className="ws-stat-icon bg-blue-50 text-blue-700"><ListChecks /></span><div><span>Tổng việc trong tuần</span><b>{rows.length}</b></div></div>
+          <div className="ws-stat"><span className="ws-stat-icon bg-rose-50 text-rose-700"><Hourglass /></span><div><span>Chưa hoàn thành</span><b>{rows.length - completed}</b></div></div>
           <div className="ws-stat"><span className="ws-stat-icon bg-sky-50 text-sky-700"><CircleDot /></span><div><span>Đang thực hiện</span><b>{rows.filter((task) => task.status === "doing").length}</b></div></div>
           <div className="ws-stat"><span className="ws-stat-icon bg-amber-50 text-amber-700"><ClipboardCheck /></span><div><span>Chờ quản lý review</span><b>{pending}</b></div></div>
           <div className="ws-stat"><span className="ws-stat-icon bg-violet-50 text-violet-700"><CheckCircle2 /></span><div><span>Đã review</span><b>{reviewed}</b><small className="text-[11px] font-semibold text-violet-600">{rows.length ? Math.round((completed / rows.length) * 100) : 0}% hoàn thành</small></div></div>
@@ -1313,8 +1323,9 @@ function TeamSpreadsheetView({ members, tasks, userEmail, setEditing, saveInline
   if (!members.length) return <section className="grid min-h-[420px] place-items-center border border-dashed border-slate-300 bg-white p-8 text-center"><div><UserCheck className="mx-auto h-10 w-10 text-slate-300" /><h2 className="mt-4 text-lg font-extrabold text-[#001e40]">Chưa có nhân sự trực tiếp</h2><p className="mt-2 text-sm text-slate-500">Danh sách xuất hiện khi quản trị viên thiết lập người quản lý cho nhân viên trong hệ thống.</p></div></section>;
 
   return <div className="space-y-4">
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
       <div className="ws-stat"><span className="ws-stat-icon bg-blue-50 text-blue-700"><ListChecks /></span><div><span>Tổng công việc</span><b>{rows.length}</b></div></div>
+      <div className="ws-stat"><span className="ws-stat-icon bg-rose-50 text-rose-700"><Hourglass /></span><div><span>Chưa hoàn thành</span><b>{rows.length - completed}</b></div></div>
       <div className="ws-stat"><span className="ws-stat-icon bg-sky-50 text-sky-700"><CircleDot /></span><div><span>Đang thực hiện</span><b>{rows.filter((task) => task.status === "doing").length}</b></div></div>
       <div className="ws-stat"><span className="ws-stat-icon bg-amber-50 text-amber-700"><ClipboardCheck /></span><div><span>Chờ quản lý review</span><b>{pending}</b></div></div>
       <div className="ws-stat"><span className="ws-stat-icon bg-violet-50 text-violet-700"><CheckCircle2 /></span><div><span>Đã review</span><b>{reviewed}</b><small className="text-[11px] font-semibold text-violet-600">{rows.length ? Math.round((completed / rows.length) * 100) : 0}% hoàn thành</small></div></div>

@@ -129,3 +129,13 @@ class UserSignature(models.Model):
 
     def __str__(self):
         return f'Signature of {self.user_id}'
+
+
+def bot_accounts_q():
+    """AI/bot accounts (the Facebook content bots): role BOT or a ``bot.`` email."""
+    return models.Q(role='BOT') | models.Q(email__istartswith='bot.')
+
+
+def exclude_bot_accounts(queryset):
+    """Keep bot accounts out of staff lists: work schedule, timesheets, pickers."""
+    return queryset.exclude(bot_accounts_q())
