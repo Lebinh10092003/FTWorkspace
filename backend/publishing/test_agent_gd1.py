@@ -103,6 +103,7 @@ class PageGroupAndVariablesTests(AgentGd1Base):
         self.assertNotIn("password", json.dumps(ch.get_config()).lower())
 
     def test_variables_are_read_from_system_config_and_not_hardcoded(self):
+        self.client.force_authenticate(user=self.admin)
         res = self.client.put("/api/publishing/variables/", {
             "hotline": "1900 1234",
             "zalo_link": "https://zalo.me/fermat-test",
@@ -301,13 +302,15 @@ class DraftApprovalWorkflowTests(AgentGd1Base):
         self.assertEqual(plan.status, PostPlan.STATUS_PENDING_APPROVAL)
         self.assertEqual(variant.status, PostVariant.STATUS_PENDING_APPROVAL)
 
-        # Approver approves
+        # Approver approves (must not be the author; admin/manager allowed)
+        self.client.force_authenticate(user=self.admin)
         res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         plan.refresh_from_db(); variant.refresh_from_db()
         self.assertEqual(plan.status, PostPlan.STATUS_APPROVED)
-        self.assertEqual(plan.approved_by, self.user)
+        self.assertEqual(plan.approved_by, self.admin)
         self.assertEqual(variant.status, PostVariant.STATUS_APPROVED)
+        self.client.force_authenticate(user=self.user)
 
         # Edit after approval -> back to pending_approval
         res = self.client.put(f"/api/publishing/variants/{variant.id}/", {
@@ -326,7 +329,9 @@ class DraftApprovalWorkflowTests(AgentGd1Base):
         self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
 
         # Approve again then mark published with pasted link
+        self.client.force_authenticate(user=self.admin)
         self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.client.force_authenticate(user=self.user)
         res = self.client.post(f"/api/publishing/drafts/{plan.id}/mark-published/", {
             "url": "https://facebook.com/post/9",
         }, format="json")
@@ -471,3 +476,324 @@ class InboxSummaryTests(AgentGd1Base):
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertEqual(len(res.json()), 1)
         self.assertEqual(res.json()[0]["flag_labels"], ["Khen"])
+
+
+class ReviewerHardeningTests(AgentGd1Base):
+    def _make_plan(
+        self,
+        *,
+        status=PostPlan.STATUS_DRAFT,
+        draft_type="reel",
+        base_content="Caption gốc",
+        reel_script="Hook",
+        variant_status=None,
+        variant_content="Caption gốc",
+    ):
+        plan = PostPlan.objects.create(
+            title="Bản nháp",
+            base_content=base_content,
+            draft_type=draft_type,
+            reel_script=reel_script,
+            creator=self.user,
+            status=status,
+        )
+        if variant_status is None:
+            variant_status = (
+                PostVariant.STATUS_PENDING_APPROVAL
+                if status == PostPlan.STATUS_PENDING_APPROVAL
+                else PostVariant.STATUS_DRAFT
+            )
+        variant = PostVariant.objects.create(
+            plan=plan,
+            channel=self.channel,
+            title="Bản nháp",
+            content=variant_content,
+            status=variant_status,
+        )
+        return plan, variant
+
+    @patch("publishing.views.dispatch_variant")
+    def test_patch_draft_type_cannot_bypass_and_variant_publish_now_blocks(self, mock_dispatch):
+        plan, variant = self._make_plan()
+        res = self.client.patch(
+            f"/api/publishing/plans/{plan.id}/",
+            {"draftType": "", "draft_type": ""},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()["draftType"], "reel")
+        plan.refresh_from_db()
+        self.assertEqual(plan.draft_type, "reel")
+
+        res2 = self.client.post(f"/api/publishing/variants/{variant.id}/publish-now/")
+        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
+        mock_dispatch.assert_not_called()
+        variant.refresh_from_db()
+        self.assertEqual(variant.status, PostVariant.STATUS_DRAFT)
+
+    def test_write_endpoints_reject_other_user(self):
+        plan, variant = self._make_plan(status=PostPlan.STATUS_DRAFT)
+        self.client.force_authenticate(user=self.other_user)
+
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/submit/")
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        res = self.client.put("/api/publishing/variables/", {"hotline": "1900"}, format="json")
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        with patch("publishing.agent.execute_ai_command", return_value=json.dumps({"summary": "s", "flags": []})):
+            res = self.client.post(
+                "/api/publishing/inbox/",
+                {"channelId": self.channel.id, "text": "Bình luận"},
+                format="json",
+            )
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        res = self.client.post(
+            "/api/publishing/voice-notes/",
+            {"channelId": self.channel.id, "content": "Ghi chú"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        plan.status = PostPlan.STATUS_APPROVED
+        plan.save(update_fields=["status"])
+        variant.status = PostVariant.STATUS_APPROVED
+        variant.save(update_fields=["status"])
+        res = self.client.post(
+            f"/api/publishing/drafts/{plan.id}/mark-published/",
+            {"url": "https://facebook.com/post/1"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        res = self.client.post(
+            f"/api/publishing/variants/{variant.id}/mark-published/",
+            {"url": "https://facebook.com/post/1"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_author_cannot_self_approve_and_only_pending_can_be_approved(self):
+        plan, _ = self._make_plan(
+            status=PostPlan.STATUS_PENDING_APPROVAL,
+            variant_status=PostVariant.STATUS_PENDING_APPROVAL,
+        )
+        # Employee creator (even though channel owner) cannot approve own draft
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+
+        # Admin can approve pending
+        self.client.force_authenticate(user=self.admin)
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+        for blocked_status in (
+            PostPlan.STATUS_DRAFT,
+            PostPlan.STATUS_CANCELLED,
+            PostPlan.STATUS_PUBLISHED,
+        ):
+            plan.status = blocked_status
+            plan.save(update_fields=["status"])
+            res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+            self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Admin/manager who is also the author may self-approve
+        admin_plan = PostPlan.objects.create(
+            title="Admin draft",
+            base_content="Nội dung",
+            draft_type="caption",
+            creator=self.admin,
+            status=PostPlan.STATUS_PENDING_APPROVAL,
+        )
+        PostVariant.objects.create(
+            plan=admin_plan,
+            channel=self.channel,
+            title="Admin draft",
+            content="Nội dung",
+            status=PostVariant.STATUS_PENDING_APPROVAL,
+        )
+        res = self.client.post(f"/api/publishing/drafts/{admin_plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+    def test_mark_published_rejects_cancelled_and_non_http_urls(self):
+        plan, variant = self._make_plan(
+            status=PostPlan.STATUS_APPROVED,
+            variant_status=PostVariant.STATUS_CANCELLED,
+        )
+        res = self.client.post(
+            f"/api/publishing/variants/{variant.id}/mark-published/",
+            {"url": "https://facebook.com/post/1"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        res = self.client.post(
+            f"/api/publishing/drafts/{plan.id}/mark-published/",
+            {"url": "https://facebook.com/post/1"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        plan2, variant2 = self._make_plan(
+            status=PostPlan.STATUS_APPROVED,
+            variant_status=PostVariant.STATUS_APPROVED,
+        )
+        res = self.client.post(
+            f"/api/publishing/variants/{variant2.id}/mark-published/",
+            {"url": "javascript:alert(1)"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        variant2.refresh_from_db()
+        self.assertEqual(variant2.status, PostVariant.STATUS_APPROVED)
+        self.assertEqual(variant2.external_post_url, "")
+
+        res = self.client.post(
+            f"/api/publishing/drafts/{plan2.id}/mark-published/",
+            {"url": "javascript:alert(1)"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res = self.client.patch(
+            f"/api/publishing/variants/{variant2.id}/",
+            {"linkUrl": "javascript:alert(1)"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        res = self.client.patch(
+            f"/api/publishing/channels/{self.channel.id}/",
+            {"linkUrl": "javascript:alert(1)"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        res = self.client.post(
+            "/api/publishing/channels/",
+            {"name": "Kênh xấu", "kind": PublishChannel.KIND_MANUAL_OTHER, "linkUrl": "javascript:alert(1)"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        res = self.client.patch(
+            f"/api/publishing/channels/{self.channel.id}/",
+            {"linkUrl": "https://facebook.com/fermat"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+    def test_approve_blocks_unfilled_variables_and_one_lesson_cta(self):
+        self.client.force_authenticate(user=self.admin)
+        plan, variant = self._make_plan(
+            status=PostPlan.STATUS_PENDING_APPROVAL,
+            variant_status=PostVariant.STATUS_PENDING_APPROVAL,
+            base_content="Hotline {{hotline}}",
+            variant_content="Hotline {{hotline}}",
+        )
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("{{hotline}}", res.json()["error"])
+
+        plan.base_content = "Nội dung ổn"
+        variant.content = "Đăng ký qua {{form_link}}"
+        plan.save(update_fields=["base_content"])
+        variant.save(update_fields=["content"])
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("{{form_link}}", res.json()["error"])
+
+        set_content_variables({
+            "hotline": "1900 1234",
+            "zalo_link": "https://zalo.me/fermat-test",
+            "form_link": "https://form.fermat.vn/dk",
+            "exam_date": "15/01/2027",
+        })
+        plan.draft_type = PostPlan.DRAFT_TYPE_ONE_LESSON
+        plan.base_content = "Hãy đăng ký ngay để nhận tài liệu"
+        plan.reel_script = "Hãy đăng ký ngay"
+        variant.content = "Hãy đăng ký ngay"
+        plan.save()
+        variant.save()
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("One Lesson a Day", res.json()["error"])
+
+        plan.base_content = "Xem https://form.fermat.vn/dk"
+        plan.reel_script = ""
+        variant.content = "Xem https://form.fermat.vn/dk"
+        plan.save()
+        variant.save()
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        plan.base_content = "Nhắc con ngủ đủ giấc và vận động mỗi ngày."
+        variant.content = "Nhắc con ngủ đủ giấc và vận động mỗi ngày."
+        plan.save()
+        variant.save()
+        res = self.client.post(f"/api/publishing/drafts/{plan.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+
+    def test_reel_script_edit_saves_edit_voice_note(self):
+        plan, _ = self._make_plan(reel_script="Hook cũ")
+        res = self.client.patch(
+            f"/api/publishing/plans/{plan.id}/",
+            {"reelScript": "Hook mới\nBước 1"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        note = VoiceNote.objects.filter(kind=VoiceNote.KIND_EDIT).first()
+        self.assertIsNotNone(note)
+        self.assertEqual(note.original_text, "Hook cũ")
+        self.assertEqual(note.edited_text, "Hook mới\nBước 1")
+        self.assertEqual(note.channel_id, self.channel.id)
+
+    def test_null_fields_not_none_and_invalid_last_posted_at_rejected(self):
+        res = self.client.post(
+            "/api/publishing/channels/",
+            {
+                "name": "Kênh Null",
+                "kind": PublishChannel.KIND_MANUAL_OTHER,
+                "linkUrl": None,
+                "contentBrief": None,
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        data = res.json()
+        self.assertEqual(data["linkUrl"], "")
+        self.assertEqual(data["contentBrief"], "")
+
+        ch_id = data["id"]
+        res = self.client.patch(
+            f"/api/publishing/channels/{ch_id}/",
+            {
+                "linkUrl": None,
+                "contentBrief": None,
+                "lastPostedAt": "2026-12-20T08:30:00+07:00",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()["linkUrl"], "")
+        self.assertEqual(res.json()["contentBrief"], "")
+        ch = PublishChannel.objects.get(pk=ch_id)
+        old_dt = ch.last_posted_at
+        self.assertIsNotNone(old_dt)
+
+        res = self.client.patch(
+            f"/api/publishing/channels/{ch_id}/",
+            {"lastPostedAt": "not-a-date"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        ch.refresh_from_db()
+        self.assertEqual(ch.last_posted_at, old_dt)
+
+        res = self.client.post(
+            "/api/publishing/channels/",
+            {
+                "name": "Kênh Bad Date",
+                "kind": PublishChannel.KIND_MANUAL_OTHER,
+                "lastPostedAt": "không-phải-ngày",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)

@@ -53,6 +53,39 @@ def missing_content_variables(variables: Dict[str, str]) -> List[str]:
     return [key for key in CONTENT_VARIABLE_KEYS if not str(variables.get(key) or "").strip()]
 
 
+def approval_content_issues(plan: PostPlan) -> List[str]:
+    """Return reasons a GĐ1 draft must not be approved yet (unfilled variables, One Lesson CTA)."""
+    texts = [plan.base_content or "", plan.reel_script or ""]
+    for variant in plan.variants.all():
+        texts.extend([variant.title or "", variant.content or ""])
+    combined = "\n".join(texts)
+    lowered = combined.lower()
+    issues: List[str] = []
+
+    missing_placeholders = [
+        "{{" + key + "}}" for key in CONTENT_VARIABLE_KEYS if "{{" + key + "}}" in lowered
+    ]
+    if missing_placeholders:
+        issues.append(
+            "Nội dung còn biến chưa điền: " + ", ".join(missing_placeholders)
+            + ". Vui lòng cấu hình biến nội dung hoặc sửa bản nháp trước khi duyệt."
+        )
+
+    if plan.draft_type == PostPlan.DRAFT_TYPE_ONE_LESSON:
+        form_link = str(get_content_variables().get("form_link") or "").strip().lower()
+        if form_link and form_link in lowered:
+            issues.append(
+                "Bản nháp One Lesson a Day còn link form đăng ký. "
+                "Vui lòng bỏ link/kêu gọi đăng ký trước khi duyệt."
+            )
+        elif any(keyword in lowered for keyword in ("đăng ký", "đăng kí", "form_link", "link form")):
+            issues.append(
+                "Bản nháp One Lesson a Day còn lời kêu gọi đăng ký / link form. "
+                "Vui lòng bỏ nội dung đăng ký trước khi duyệt."
+            )
+    return issues
+
+
 def get_voice_notes_for_channel(channel: Optional[PublishChannel], limit: int = 20) -> List[VoiceNote]:
     """Return recent voice notes relevant to a channel (its own + global notes), oldest first."""
     qs = VoiceNote.objects.all()
