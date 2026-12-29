@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Calendar,
   List,
+  Globe,
   Radio,
   Plus,
   Share2,
@@ -30,6 +31,7 @@ import FbBotTeamStudio from './FbBotTeamStudio';
 import { TechDiscoveryStudio } from './TechDiscoveryStudio';
 import NewsPostCenter from '../news-posts/NewsPostCenter';
 import { SiteArticleStudio } from './SiteArticleStudio';
+import CommunicationAgentPanel from './CommunicationAgentPanel';
 import { appDialog } from '../AppDialog';
 
 interface PublishingCenterProps {
@@ -40,7 +42,7 @@ interface PublishingCenterProps {
   photoURL?: string | null;
   initialNewsPost?: { id: number; title: string; content: string } | null;
   onClearInitialNewsPost?: () => void;
-  defaultSubTab?: 'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery';
+  defaultSubTab?: 'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent';
 }
 
 export default function PublishingCenter({
@@ -54,7 +56,7 @@ export default function PublishingCenter({
   defaultSubTab,
 }: PublishingCenterProps) {
   // Navigation sub-tabs inside PublishingCenter
-  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery'>(
+  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent'>(
     defaultSubTab || 'calendar'
   );
 
@@ -233,6 +235,18 @@ export default function PublishingCenter({
         <div className="flex flex-wrap items-center gap-2">
           {/* Sub-nav Buttons */}
           <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-700/60 rounded-2xl">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('agent')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                activeSubTab === 'agent'
+                  ? 'bg-white dark:bg-slate-800 text-[#0B72CE] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>Agent truyền thông</span>
+            </button>
             <button
               type="button"
               onClick={() => setActiveSubTab('calendar')}
@@ -440,6 +454,8 @@ export default function PublishingCenter({
           onSelectPlan={handleOpenEditPlan}
           onNewPlanForDate={handleOpenCreatePlan}
         />
+      ) : activeSubTab === 'agent' ? (
+        <CommunicationAgentPanel idToken={idToken} userRole={userRole} />
       ) : activeSubTab === 'site-articles' ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-xs">
           <SiteArticleStudio idToken={idToken} userRole={userRole} />

@@ -1,0 +1,327 @@
+"""GĐ1 — Agent truyền thông: soạn nháp theo Page/Group, ghi chú giọng văn,
+lịch cảnh báo sớm và khu bình luận/tin nhắn (chỉ báo, không tự trả lời)."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, time, timedelta
+from typing import Any, Dict, List, Optional, Tuple
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from authentication.models import SystemConfig, UserProfile
+from authentication.notifications import notify_workspace
+from documents.ai_service import execute_ai_command
+
+from .models import PostPlan, PostVariant, PublishChannel, SocialInboxItem, VoiceNote
+from .prompts import (
+    CONTENT_VARIABLE_KEYS,
+    VALID_DRAFT_TYPES,
+    build_inbox_summary_prompt,
+    build_page_draft_prompt,
+    parse_inbox_summary_output,
+    parse_page_draft_output,
+)
+
+logger = logging.getLogger(__name__)
+
+VARIABLES_CONFIG_KEY = "publishing_content_variables"
+
+
+def get_content_variables() -> Dict[str, str]:
+    """Read hotline/Zalo/form link/exam date variables from SystemConfig (never hardcoded)."""
+    config = SystemConfig.objects.filter(key=VARIABLES_CONFIG_KEY).first()
+    raw = config.data if config and isinstance(config.data, dict) else {}
+    return {key: str(raw.get(key) or "").strip() for key in CONTENT_VARIABLE_KEYS}
+
+
+def set_content_variables(payload: Dict[str, Any]) -> Dict[str, str]:
+    """Persist content variables into SystemConfig under a dedicated key."""
+    data = get_content_variables()
+    for key in CONTENT_VARIABLE_KEYS:
+        if key in payload:
+            data[key] = str(payload.get(key) or "").strip()
+    config, _ = SystemConfig.objects.get_or_create(key=VARIABLES_CONFIG_KEY)
+    config.data = data
+    config.save(update_fields=["data"])
+    return data
+
+
+def missing_content_variables(variables: Dict[str, str]) -> List[str]:
+    return [key for key in CONTENT_VARIABLE_KEYS if not str(variables.get(key) or "").strip()]
+
+
+def get_voice_notes_for_channel(channel: Optional[PublishChannel], limit: int = 20) -> List[VoiceNote]:
+    """Return recent voice notes relevant to a channel (its own + global notes), oldest first."""
+    qs = VoiceNote.objects.all()
+    if channel is not None:
+        qs = qs.filter(Q(channel=channel) | Q(channel__isnull=True))
+    notes = list(qs.select_related("channel").order_by("-created_at", "-id")[:limit])
+    notes.reverse()
+    return notes
+
+
+def record_voice_note(
+    channel: Optional[PublishChannel],
+    user: Optional[UserProfile],
+    *,
+    content: str = "",
+    kind: str = VoiceNote.KIND_NOTE,
+    original_text: str = "",
+    edited_text: str = "",
+) -> VoiceNote:
+    """Save a voice note or an edit made by the approver."""
+    return VoiceNote.objects.create(
+        channel=channel,
+        created_by=user,
+        kind=kind,
+        content=str(content or "").strip(),
+        original_text=str(original_text or ""),
+        edited_text=str(edited_text or ""),
+    )
+
+
+def record_edit_voice_note(
+    channel: Optional[PublishChannel],
+    user: Optional[UserProfile],
+    original_text: str,
+    edited_text: str,
+) -> Optional[VoiceNote]:
+    """Record an edit only when the text actually changed."""
+    if str(original_text or "") == str(edited_text or ""):
+        return None
+    if not str(original_text or "").strip() and not str(edited_text or "").strip():
+        return None
+    return record_voice_note(
+        channel,
+        user,
+        kind=VoiceNote.KIND_EDIT,
+        original_text=original_text,
+        edited_text=edited_text,
+    )
+
+
+def generate_page_draft(
+    channel: PublishChannel,
+    user: UserProfile,
+    draft_type: str,
+    *,
+    topic: str = "",
+    scheduled_at: Optional[datetime] = None,
+    extra_context: str = "",
+) -> Tuple[PostPlan, List[str]]:
+    """Call the AI once to draft content for one page/group and store it as a PostPlan draft."""
+    if draft_type not in VALID_DRAFT_TYPES:
+        raise ValueError("Loại bản nháp không hợp lệ. Chọn reel, caption hoặc one_lesson_a_day.")
+    if not channel.is_active:
+        raise ValueError("Page/Group này đang tắt, không thể soạn nháp.")
+
+    variables = get_content_variables()
+    notes = get_voice_notes_for_channel(channel)
+    prompt = build_page_draft_prompt(
+        channel,
+        draft_type,
+        topic=topic,
+        variables=variables,
+        voice_notes=notes,
+        extra_context=extra_context,
+    )
+    raw_output = execute_ai_command(prompt)
+    parsed = parse_page_draft_output(raw_output, draft_type)
+
+    with transaction.atomic():
+        plan = PostPlan.objects.create(
+            title=parsed["title"],
+            base_content=parsed["caption"],
+            reel_script=parsed["reel_script"],
+            draft_type=draft_type,
+            creator=user,
+            scheduled_at=scheduled_at,
+            status=PostPlan.STATUS_DRAFT,
+        )
+        PostVariant.objects.create(
+            plan=plan,
+            channel=channel,
+            title=parsed["title"],
+            content=parsed["caption"],
+            scheduled_at=scheduled_at,
+            status=PostVariant.STATUS_DRAFT,
+        )
+
+    warnings = [
+        f"Chưa cấu hình biến nội dung: {key} (bản nháp giữ nguyên {{{{{key}}}}})"
+        for key in missing_content_variables(variables)
+    ]
+    if draft_type == "one_lesson_a_day":
+        combined = f"{parsed['caption']} {parsed['reel_script']}".lower()
+        if "đăng ký" in combined or "form_link" in combined or str(variables.get("form_link") or "").lower() in combined:
+            warnings.append("Bản nháp One Lesson a Day có nội dung liên quan đăng ký — chị kiểm tra lại trước khi duyệt.")
+    return plan, warnings
+
+
+def analyze_inbox_item(
+    channel: Optional[PublishChannel],
+    user: Optional[UserProfile],
+    raw_text: str,
+) -> SocialInboxItem:
+    """Summarize pasted comments/messages and flag them. Never drafts or sends replies."""
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ValueError("Vui lòng dán nội dung bình luận/tin nhắn cần xem.")
+    summary = ""
+    flags: List[str] = []
+    error = ""
+    try:
+        prompt = build_inbox_summary_prompt(text, channel)
+        raw_output = execute_ai_command(prompt)
+        summary, flags = parse_inbox_summary_output(raw_output)
+    except Exception as exc:  # keep the pasted text even if AI fails
+        logger.warning("Không tóm tắt được bình luận/tin nhắn: %s", exc)
+        error = str(exc)
+
+    return SocialInboxItem.objects.create(
+        channel=channel,
+        raw_text=text,
+        summary=summary,
+        flags=flags,
+        analysis_error=error,
+        created_by=user,
+    )
+
+
+def _week_bounds(now: datetime) -> Tuple[datetime, datetime, datetime]:
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now, timezone.get_current_timezone())
+    local_now = timezone.localtime(now)
+    tz = timezone.get_current_timezone()
+    monday = local_now.date() - timedelta(days=local_now.weekday())
+    start = timezone.make_aware(datetime.combine(monday, time.min), tz)
+    end = start + timedelta(days=7)
+    return start, end, local_now
+
+
+def channel_schedule_status(
+    channel: PublishChannel,
+    *,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Compute weekly target progress and the 'sắp trễ/sót' flag for one channel."""
+    now = now or timezone.now()
+    if timezone.is_naive(now):
+        now = timezone.make_aware(now, timezone.get_current_timezone())
+    week_start, week_end, local_now = _week_bounds(now)
+
+    published_qs = PostVariant.objects.filter(channel=channel, status=PostVariant.STATUS_PUBLISHED)
+    posts_this_week = published_qs.filter(
+        published_at__gte=week_start,
+        published_at__lt=week_end,
+    ).count()
+
+    latest_published = (
+        published_qs.filter(published_at__isnull=False)
+        .order_by("-published_at")
+        .values_list("published_at", flat=True)
+        .first()
+    )
+    last_posted = channel.last_posted_at or latest_published
+
+    if channel.last_posted_at and week_start <= channel.last_posted_at < week_end:
+        posts_this_week = max(posts_this_week, 1)
+
+    target = int(channel.target_per_week or 0)
+    remaining = max(target - posts_this_week, 0)
+    days_left = 7 - local_now.weekday()  # includes today (Mon=7 ... Sun=1)
+
+    stale_before = now - timedelta(days=7)
+    if target <= 0:
+        status_code = "no_target"
+        flag = ""
+        message = "Chưa đặt tần suất đăng cho nơi này."
+    elif remaining == 0:
+        status_code = "ok"
+        flag = ""
+        message = f"Đủ chỉ tiêu tuần ({posts_this_week}/{target} bài)."
+    elif last_posted is None or last_posted < stale_before:
+        status_code = "overdue"
+        flag = "sót"
+        message = f"Sót bài: đã {posts_this_week}/{target} bài tuần này, quá 7 ngày chưa có bài mới."
+    elif days_left <= 1:
+        status_code = "overdue"
+        flag = "sót"
+        message = f"Sót bài: còn {remaining} bài nhưng tuần này chỉ còn {days_left} ngày."
+    elif remaining >= days_left or days_left <= 2:
+        status_code = "due_soon"
+        flag = "sắp trễ"
+        message = f"Sắp trễ: còn {remaining} bài trong {days_left} ngày của tuần."
+    else:
+        status_code = "on_track"
+        flag = ""
+        message = f"Đang đúng nhịp: đã {posts_this_week}/{target} bài tuần này."
+
+    return {
+        "channelId": channel.id,
+        "channel_id": channel.id,
+        "channelName": channel.name,
+        "channel_name": channel.name,
+        "kind": channel.kind,
+        "kindDisplay": channel.get_kind_display(),
+        "linkUrl": channel.link_url,
+        "link_url": channel.link_url,
+        "contentBrief": channel.content_brief,
+        "content_brief": channel.content_brief,
+        "targetPerWeek": target,
+        "target_per_week": target,
+        "postsThisWeek": posts_this_week,
+        "posts_this_week": posts_this_week,
+        "remaining": remaining,
+        "daysLeftInWeek": days_left,
+        "days_left_in_week": days_left,
+        "lastPostedAt": last_posted.isoformat() if last_posted else None,
+        "last_posted_at": last_posted.isoformat() if last_posted else None,
+        "status": status_code,
+        "flag": flag,
+        "message": message,
+    }
+
+
+def channel_schedule_rows(*, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    channels = PublishChannel.objects.filter(is_active=True).select_related("owner").order_by("name", "id")
+    return [channel_schedule_status(channel, now=now) for channel in channels]
+
+
+def check_schedule_alerts(*, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Send notify_workspace reminders for channels that are due soon or overdue."""
+    now = now or timezone.now()
+    week_start, _, _ = _week_bounds(now)
+    iso_year, iso_week, _ = week_start.date().isocalendar()
+    alerts: List[Dict[str, Any]] = []
+    channels = PublishChannel.objects.filter(is_active=True).select_related("owner").order_by("name", "id")
+    for channel in channels:
+        row = channel_schedule_status(channel, now=now)
+        if row["status"] not in {"overdue", "due_soon"}:
+            continue
+        severity = "warning" if row["status"] == "due_soon" else "urgent"
+        title = (
+            f"Sắp trễ lịch đăng: {channel.name}"
+            if row["status"] == "due_soon"
+            else f"Sót lịch đăng: {channel.name}"
+        )
+        target_emails = [channel.owner.email] if channel.owner and channel.owner.email else []
+        notification, created = notify_workspace(
+            event_key=f"publishing_schedule_{channel.id}_{iso_year}-W{iso_week}",
+            title=title,
+            message=row["message"],
+            severity=severity,
+            category="publishing",
+            action_url="/communication-tools/publishing?tab=agent&agentTab=schedule",
+            target_emails=target_emails,
+            target_roles=[] if target_emails else ["ADMIN", "MANAGER"],
+        )
+        alerts.append({
+            **row,
+            "notificationId": notification.id,
+            "notificationCreated": created,
+        })
+    return alerts
