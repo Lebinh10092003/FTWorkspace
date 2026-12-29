@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ClipboardCheck, Clock, Edit3, FileText, Globe, Laptop, Loader2, MapPin, Moon, Plus, Save, Trash2, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
+import { CalendarDays, ClipboardCheck, Clock, Edit3, FileText, Globe, Laptop, Loader2, MapPin, Moon, Plus, Save, Trash2, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
 import Time24Input from './Time24Input';
 import { appDialog } from './AppDialog';
 import MonthlySheetLinkEditor from './MonthlySheetLinkEditor';
@@ -280,6 +280,54 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
 
   /* ---------- All dates in the month ---------- */
   const allDates = useMemo(() => monthDates(month), [month]);
+  const today = todayIso();
+  const todayMonth = today.slice(0, 7);
+
+  /* ---------- "Hôm nay" scroll target ---------- */
+  const [todayHighlighted, setTodayHighlighted] = useState(false);
+  const [pendingTodayScroll, setPendingTodayScroll] = useState(false);
+  const desktopTodayRowRef = useRef<HTMLTableRowElement | null>(null);
+  const mobileTodayCardRef = useRef<HTMLDivElement | null>(null);
+  const todayHighlightTimerRef = useRef<number | null>(null);
+
+  const scrollToTodayRow = useCallback(() => {
+    // Only one of the two layouts (desktop table / mobile cards) is visible at a time.
+    const candidates: Array<HTMLElement | null> = [desktopTodayRowRef.current, mobileTodayCardRef.current];
+    const target = candidates.find(el => el !== null && el.getClientRects().length > 0) || null;
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTodayHighlighted(true);
+    if (todayHighlightTimerRef.current) window.clearTimeout(todayHighlightTimerRef.current);
+    todayHighlightTimerRef.current = window.setTimeout(() => setTodayHighlighted(false), 2200);
+  }, []);
+
+  useEffect(() => () => {
+    if (todayHighlightTimerRef.current) window.clearTimeout(todayHighlightTimerRef.current);
+  }, []);
+
+  const handleTodayClick = () => {
+    if (month !== todayMonth) {
+      setPendingTodayScroll(true);
+      setMonth(todayMonth);
+      return;
+    }
+    if (loading || data?.month !== month) {
+      setPendingTodayScroll(true);
+      return;
+    }
+    scrollToTodayRow();
+  };
+
+  useEffect(() => {
+    if (!pendingTodayScroll) return;
+    if (error) { setPendingTodayScroll(false); return; }
+    if (loading || month !== todayMonth || data?.month !== month) return;
+    const frame = window.requestAnimationFrame(() => {
+      setPendingTodayScroll(false);
+      scrollToTodayRow();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [pendingTodayScroll, error, loading, month, todayMonth, data?.month, scrollToTodayRow]);
 
   /* ---------- Edit logs for selected person ---------- */
   const viewEditLogs = useMemo(() => {
@@ -558,7 +606,18 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                     <p className="text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">Bảng công{selectedEmpName ? ` — ${selectedEmpName}` : ''}</p>
                     <h2 className="mt-1 text-xl font-extrabold">Tháng {fmtMonthLabel(month)}</h2>
                   </div>
-                  <label><span className="sr-only">Chọn tháng</span><input type="month" value={month} onChange={e => setMonth(e.target.value)} className="ft-input" /></label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleTodayClick}
+                      className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-bold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100 cursor-pointer"
+                      title="Cuộn tới ngày hôm nay"
+                    >
+                      <CalendarDays className="h-4 w-4" />
+                      Hôm nay
+                    </button>
+                    <label><span className="sr-only">Chọn tháng</span><input type="month" value={month} onChange={e => setMonth(e.target.value)} className="ft-input" /></label>
+                  </div>
                 </div>
 
                 <div className="mt-5 hidden md:block overflow-x-auto rounded-xl border">
@@ -595,7 +654,12 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                         return (
                           <React.Fragment key={dateStr}>
                             {entries.map((entry, index) => (
-                              <tr key={`${dateStr}-${entry?.id || 'empty'}`} className={`${defaultDayOff ? 'bg-slate-50' : ''} ${!hasEntries && isPast && !defaultDayOff ? 'bg-amber-50/40' : ''} hover:bg-blue-50/50`}>
+                              <tr
+                                key={`${dateStr}-${entry?.id || 'empty'}`}
+                                ref={index === 0 && dateStr === today ? desktopTodayRowRef : undefined}
+                                style={index === 0 && dateStr === today && todayHighlighted ? { backgroundColor: 'rgba(125, 211, 252, 0.28)' } : undefined}
+                                className={`${defaultDayOff ? 'bg-slate-50' : ''} ${!hasEntries && isPast && !defaultDayOff ? 'bg-amber-50/40' : ''} hover:bg-blue-50/50 transition-colors duration-500`}
+                              >
                                 {index === 0 && <td rowSpan={rowSpan} className={`align-top text-base font-extrabold ${weekend ? 'text-rose-500' : ''}`}>{weekdayName(dateStr)}</td>}
                                 {index === 0 && <td rowSpan={rowSpan} className="align-top">
                                   <div className="flex items-start justify-between gap-2">
@@ -664,6 +728,8 @@ export default function Attendance({ idToken, userName, userEmail, userRole, pho
                       return (
                         <div
                           key={`mobile-${dateStr}`}
+                          ref={dateStr === today ? mobileTodayCardRef : undefined}
+                          style={dateStr === today && todayHighlighted ? { backgroundColor: 'rgba(224, 242, 254, 0.9)', boxShadow: '0 0 0 2px rgba(56, 189, 248, 0.6)' } : undefined}
                           className={`rounded-2xl border p-4 transition-all shadow-xs ${
                             markedDayOff
                               ? 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50'
