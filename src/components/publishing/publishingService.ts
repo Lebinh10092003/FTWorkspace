@@ -1,4 +1,4 @@
-import type { PostPlan, PublishChannel, PostVariant, TechTopicSuggestion } from './publishingTypes';
+import type { PostPlan, PublishChannel, PostVariant, TechTopicSuggestion, AgentDraftType, PublishingVariables, VoiceNote, InboxItem, ScheduleRow } from './publishingTypes';
 
 const API_BASE = '/api/publishing';
 
@@ -26,6 +26,10 @@ const normalizeChannel = (item: any): PublishChannel => ({
   ...item,
   is_active: item.is_active !== undefined ? Boolean(item.is_active) : (item.isActive !== undefined ? Boolean(item.isActive) : true),
   is_shared: item.is_shared !== undefined ? Boolean(item.is_shared) : (item.isShared !== undefined ? Boolean(item.isShared) : false),
+  link_url: item.link_url ?? item.linkUrl ?? '',
+  target_per_week: item.target_per_week ?? item.targetPerWeek ?? 3,
+  content_brief: item.content_brief ?? item.contentBrief ?? '',
+  last_posted_at: item.last_posted_at ?? item.lastPostedAt ?? null,
   masked_config: item.masked_config || item.config || {},
   config: item.config || item.masked_config || {},
 });
@@ -55,6 +59,8 @@ const normalizePlan = (item: any): PostPlan => ({
   id: item.id,
   title: item.title ?? '',
   base_content: item.base_content ?? item.baseContent ?? '',
+  draft_type: item.draft_type ?? item.draftType ?? '',
+  reel_script: item.reel_script ?? item.reelScript ?? '',
   news_post_id: item.news_post_id ?? item.newsPostId ?? null,
   news_post_title: item.news_post_title ?? item.newsPostTitle,
   created_by_email: item.created_by_email ?? item.creatorEmail ?? '',
@@ -80,6 +86,10 @@ export const publishingService = {
     kind: string;
     is_shared?: boolean;
     is_active?: boolean;
+    link_url?: string;
+    target_per_week?: number;
+    content_brief?: string;
+    last_posted_at?: string | null;
     config: Record<string, any>;
   }): Promise<PublishChannel> {
     const data = await request<any>(`${API_BASE}/channels/`, idToken, {
@@ -97,6 +107,10 @@ export const publishingService = {
     name?: string;
     is_shared?: boolean;
     is_active?: boolean;
+    link_url?: string;
+    target_per_week?: number;
+    content_brief?: string;
+    last_posted_at?: string | null;
     config?: Record<string, any>;
   }): Promise<PublishChannel> {
     const data = await request<any>(`${API_BASE}/channels/${id}/`, idToken, {
@@ -156,6 +170,8 @@ export const publishingService = {
   async updatePlan(idToken: string, id: number, payload: {
     title?: string;
     base_content?: string;
+    reel_script?: string;
+    draft_type?: string;
     scheduled_at?: string | null;
     channel_ids?: number[];
     submit_for_approval?: boolean;
@@ -327,6 +343,98 @@ export const publishingService = {
         body: JSON.stringify(data || {}),
       }
     );
+  },
+};
+
+// ---- GĐ1 Agent truyền thông ----
+
+export const agentService = {
+  async getVariables(idToken: string): Promise<PublishingVariables> {
+    const data = await request<any>(`${API_BASE}/variables/`, idToken);
+    const v = data?.variables || {};
+    return {
+      hotline: v.hotline || '',
+      zalo_link: v.zalo_link || '',
+      form_link: v.form_link || '',
+      exam_date: v.exam_date || '',
+    };
+  },
+
+  async updateVariables(idToken: string, variables: Partial<PublishingVariables>): Promise<PublishingVariables> {
+    const data = await request<any>(`${API_BASE}/variables/`, idToken, {
+      method: 'PUT',
+      body: JSON.stringify({ variables }),
+    });
+    return data?.variables || {};
+  },
+
+  async generateDraft(
+    idToken: string,
+    channelId: number,
+    payload: { draftType: AgentDraftType; topic?: string; scheduledAt?: string | null },
+  ): Promise<{ plan: PostPlan; warnings: string[] }> {
+    const data = await request<any>(`${API_BASE}/channels/${channelId}/draft/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return {
+      plan: normalizePlan(data.plan),
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
+    };
+  },
+
+  async submitDraft(idToken: string, planId: number): Promise<PostPlan> {
+    const data = await request<any>(`${API_BASE}/drafts/${planId}/submit/`, idToken, { method: 'POST' });
+    return normalizePlan(data?.plan || data);
+  },
+
+  async approveDraft(idToken: string, planId: number): Promise<PostPlan> {
+    const data = await request<any>(`${API_BASE}/drafts/${planId}/approve/`, idToken, { method: 'POST' });
+    return normalizePlan(data?.plan || data);
+  },
+
+  async markDraftPublished(idToken: string, planId: number, url: string): Promise<PostPlan> {
+    const data = await request<any>(`${API_BASE}/drafts/${planId}/mark-published/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+    return normalizePlan(data?.plan || data);
+  },
+
+  async getVoiceNotes(idToken: string, channelId?: number): Promise<VoiceNote[]> {
+    const qs = channelId ? `?channel_id=${channelId}` : '';
+    return await request<VoiceNote[]>(`${API_BASE}/voice-notes/${qs}`, idToken);
+  },
+
+  async createVoiceNote(idToken: string, payload: { channelId?: number | null; content: string }): Promise<VoiceNote> {
+    return await request<VoiceNote>(`${API_BASE}/voice-notes/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getSchedule(idToken: string): Promise<ScheduleRow[]> {
+    const data = await request<any>(`${API_BASE}/schedule/`, idToken);
+    return Array.isArray(data?.rows) ? data.rows : [];
+  },
+
+  async checkScheduleAlerts(idToken: string): Promise<{ alerts: any[]; count: number }> {
+    return await request<any>(`${API_BASE}/schedule/check-alerts/`, idToken, { method: 'POST' });
+  },
+
+  async getInboxItems(idToken: string): Promise<InboxItem[]> {
+    return await request<InboxItem[]>(`${API_BASE}/inbox/`, idToken);
+  },
+
+  async createInboxItem(idToken: string, payload: { channelId?: number | null; text: string }): Promise<InboxItem> {
+    return await request<InboxItem>(`${API_BASE}/inbox/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async markInboxHandled(idToken: string, id: number): Promise<InboxItem> {
+    return await request<InboxItem>(`${API_BASE}/inbox/${id}/mark-handled/`, idToken, { method: 'POST' });
   },
 };
 

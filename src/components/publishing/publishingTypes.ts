@@ -36,6 +36,10 @@ export interface PublishChannel {
   kind: ChannelKind;
   is_active: boolean;
   is_shared: boolean;
+  link_url: string;
+  target_per_week: number;
+  content_brief: string;
+  last_posted_at: string | null;
   created_by_email: string;
   masked_config: Record<string, string>;
   created_at: string;
@@ -94,6 +98,8 @@ export interface PostPlan {
   id: number;
   title: string;
   base_content: string;
+  draft_type: string;
+  reel_script: string;
   news_post_id: number | null;
   news_post_title?: string;
   created_by_email: string;
@@ -245,3 +251,63 @@ export const VARIANT_STATUS_MAP: Record<VariantStatus, { label: string; color: s
     color: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400',
   },
 };
+
+
+// ---- GĐ1 Agent truyền thông ----
+
+export type AgentDraftType = 'reel' | 'caption' | 'one_lesson_a_day';
+
+export interface PublishingVariables {
+  hotline: string;
+  zalo_link: string;
+  form_link: string;
+  exam_date: string;
+}
+
+export interface VoiceNote {
+  id: number;
+  channelId: number | null;
+  channelName: string | null;
+  kind: 'note' | 'edit';
+  kindDisplay: string;
+  content: string;
+  originalText: string;
+  editedText: string;
+  createdByEmail: string;
+  createdAt: string;
+}
+
+export type InboxFlag = 'needs_action' | 'praise' | 'complaint';
+
+export interface InboxItem {
+  id: number;
+  channelId: number | null;
+  channelName: string | null;
+  rawText: string;
+  summary: string;
+  flags: InboxFlag[];
+  flagLabels: string[];
+  analysisError: string;
+  status: 'open' | 'handled';
+  statusDisplay: string;
+  createdByEmail: string;
+  createdAt: string;
+  handledAt: string | null;
+}
+
+export interface ScheduleRow {
+  channelId: number;
+  channelName: string;
+  kind: string;
+  kindDisplay: string;
+  linkUrl: string;
+  contentBrief: string;
+  targetPerWeek: number;
+  postsThisWeek: number;
+  remaining: number;
+  daysLeftInWeek: number;
+  lastPostedAt: string | null;
+  status: 'no_target' | 'ok' | 'on_track' | 'due_soon' | 'overdue';
+  flag: '' | 'sắp trễ' | 'sót';
+  message: string;
+}

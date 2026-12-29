@@ -59,6 +59,26 @@ class PublishChannel(models.Model):
     )
     name = models.CharField(max_length=255)
     kind = models.CharField(max_length=50, choices=KIND_CHOICES, db_index=True)
+    link_url = models.CharField(
+        max_length=1000,
+        blank=True,
+        default="",
+        help_text="Link tới Fanpage/Nhóm để chị mở nhanh khi đăng thủ công.",
+    )
+    target_per_week = models.PositiveIntegerField(
+        default=3,
+        help_text="Số bài mong muốn mỗi tuần cho page/group này (0 = không đặt chỉ tiêu).",
+    )
+    content_brief = models.TextField(
+        blank=True,
+        default="",
+        help_text="Mô tả nội dung/định hướng riêng của từng nơi đăng.",
+    )
+    last_posted_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="Lần đăng gần nhất được ghi nhận trên Workspace.",
+    )
     encrypted_config = models.TextField(blank=True, default="")
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -112,11 +132,35 @@ class PostPlan(models.Model):
         (STATUS_CANCELLED, "Đã hủy"),
     ]
 
+    DRAFT_TYPE_GENERAL = ""
+    DRAFT_TYPE_REEL = "reel"
+    DRAFT_TYPE_CAPTION = "caption"
+    DRAFT_TYPE_ONE_LESSON = "one_lesson_a_day"
+
+    DRAFT_TYPE_CHOICES = [
+        (DRAFT_TYPE_GENERAL, "Bài thường"),
+        (DRAFT_TYPE_REEL, "Reel 20-30s + caption"),
+        (DRAFT_TYPE_CAPTION, "Caption"),
+        (DRAFT_TYPE_ONE_LESSON, "One Lesson a Day"),
+    ]
+
     title = models.CharField(max_length=255)
     base_content = models.TextField(
         blank=True,
         default="",
         help_text="Nội dung gốc hoặc ý chính ban đầu.",
+    )
+    draft_type = models.CharField(
+        max_length=30,
+        choices=DRAFT_TYPE_CHOICES,
+        default=DRAFT_TYPE_GENERAL,
+        blank=True,
+        help_text="Loại bản nháp do agent truyền thông soạn (GĐ1).",
+    )
+    reel_script = models.TextField(
+        blank=True,
+        default="",
+        help_text="Lời thoại/kịch bản reel do agent soạn (GĐ1).",
     )
     news_post = models.ForeignKey(
         NewsPost,
@@ -351,3 +395,103 @@ class TechTopicSuggestion(models.Model):
     def __str__(self) -> str:
         return f"[{self.get_source_display()}] {self.title[:80]}"
 
+
+
+class VoiceNote(models.Model):
+    """Ghi chú giọng văn / chỉnh sửa của người duyệt, dùng lại trong các lần soạn sau."""
+
+    KIND_NOTE = "note"
+    KIND_EDIT = "edit"
+    KIND_CHOICES = [
+        (KIND_NOTE, "Ghi chú giọng văn"),
+        (KIND_EDIT, "Sửa bản nháp"),
+    ]
+
+    channel = models.ForeignKey(
+        PublishChannel,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="voice_notes",
+    )
+    created_by = models.ForeignKey(
+        UserProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="publishing_voice_notes",
+    )
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_NOTE, db_index=True)
+    content = models.TextField(blank=True, default="", help_text="Nội dung ghi chú (với kind=note).")
+    original_text = models.TextField(blank=True, default="")
+    edited_text = models.TextField(blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["channel", "created_at"], name="pub_voice_channel_created"),
+        ]
+
+    def __str__(self) -> str:
+        return f"VoiceNote #{self.pk} · {self.kind} · channel={self.channel_id}"
+
+    def prompt_line(self) -> str:
+        if self.kind == self.KIND_EDIT:
+            before = (self.original_text or "").strip()
+            after = (self.edited_text or "").strip()
+            if before or after:
+                return f"Người duyệt đã sửa bản nháp:\n- Trước: {before}\n- Sau: {after}"
+        return (self.content or "").strip()
+
+
+class SocialInboxItem(models.Model):
+    """Bình luận/tin nhắn chị dán vào để agent tóm tắt và gắn cờ (không tự trả lời)."""
+
+    FLAG_NEEDS_ACTION = "needs_action"
+    FLAG_PRAISE = "praise"
+    FLAG_COMPLAINT = "complaint"
+    VALID_FLAGS = (FLAG_NEEDS_ACTION, FLAG_PRAISE, FLAG_COMPLAINT)
+    FLAG_LABELS = {
+        FLAG_NEEDS_ACTION: "Cần xử lý",
+        FLAG_PRAISE: "Khen",
+        FLAG_COMPLAINT: "Khiếu nại",
+    }
+
+    STATUS_OPEN = "open"
+    STATUS_HANDLED = "handled"
+    STATUS_CHOICES = [
+        (STATUS_OPEN, "Chờ chị xem"),
+        (STATUS_HANDLED, "Đã xem"),
+    ]
+
+    channel = models.ForeignKey(
+        PublishChannel,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inbox_items",
+    )
+    raw_text = models.TextField(help_text="Nội dung bình luận/tin nhắn hoặc số liệu chị dán vào.")
+    summary = models.TextField(blank=True, default="")
+    flags = models.JSONField(default=list, blank=True)
+    analysis_error = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_OPEN, db_index=True)
+    created_by = models.ForeignKey(
+        UserProfile,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="publishing_inbox_items",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    handled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["status", "created_at"], name="pub_inbox_status_created"),
+        ]
+
+    def __str__(self) -> str:
+        return f"SocialInboxItem #{self.pk} · {self.status}"

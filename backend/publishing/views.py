@@ -6,6 +6,7 @@ import io
 import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 import zipfile
 
 from django.conf import settings
@@ -20,7 +21,27 @@ from rest_framework.response import Response
 from authentication.permissions import IsWorkspaceAuthenticated
 from news_posts.models import NewsPost
 from .adapters import dispatch_variant, test_channel_connection
-from .models import PostPlan, PostVariant, PublishAiJob, PublishChannel, TechTopicSuggestion
+from .agent import (
+    analyze_inbox_item,
+    approval_content_issues,
+    channel_schedule_rows,
+    check_schedule_alerts,
+    generate_page_draft,
+    get_content_variables,
+    record_edit_voice_note,
+    record_voice_note,
+    set_content_variables,
+)
+from .models import (
+    PostPlan,
+    PostVariant,
+    PublishAiJob,
+    PublishChannel,
+    SocialInboxItem,
+    TechTopicSuggestion,
+    VoiceNote,
+)
+from .prompts import CONTENT_VARIABLE_KEYS, VALID_DRAFT_TYPES
 from .security import mask_config_for_display
 from .service import (
     cancel_publish_ai_job,
@@ -37,6 +58,68 @@ def _is_manager_or_admin(request) -> bool:
     return role in {"ADMIN", "MANAGER"}
 
 
+def _can_access_channel(request, channel) -> bool:
+    """Channel owner, manager/admin, or any employee for shared channels (module convention)."""
+    if _is_manager_or_admin(request):
+        return True
+    if channel is None:
+        return False
+    return channel.owner_id == getattr(request.user, "pk", None) or bool(channel.is_shared)
+
+
+def _owns_channel_for_approval(request, channel) -> bool:
+    """Strict owner check used for approvals (shared is not enough to approve)."""
+    return channel is not None and channel.owner_id == getattr(request.user, "pk", None)
+
+
+def _can_manage_plan(request, plan) -> bool:
+    if _is_manager_or_admin(request):
+        return True
+    if plan.creator_id == getattr(request.user, "pk", None):
+        return True
+    return any(_can_access_channel(request, v.channel) for v in plan.variants.all())
+
+
+def _payload_text(payload: Dict[str, Any], camel: str, snake: str) -> Optional[str]:
+    """Extract a text field, treating JSON null as empty string (never 'None')."""
+    if camel in payload:
+        value = payload.get(camel)
+    elif snake in payload:
+        value = payload.get(snake)
+    else:
+        return None
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _is_valid_http_url(value: str) -> bool:
+    parsed = urlparse(str(value or "").strip())
+    return parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc)
+
+
+def _url_error(value: str, field_label: str = "link") -> Optional[str]:
+    if value and not _is_valid_http_url(value):
+        return f"{field_label} không hợp lệ: chỉ chấp nhận link http:// hoặc https://."
+    return None
+
+
+def _parse_datetime_strict(value):
+    """Return (datetime_or_None, error_message_or_None); invalid input never clears old data."""
+    if value is None or str(value).strip() == "":
+        return None, None
+    if isinstance(value, timezone.datetime):
+        parsed = value
+    else:
+        try:
+            parsed = timezone.datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            return None, "Thời gian 'lastPostedAt' không đúng định dạng ISO 8601."
+    if timezone.is_naive(parsed):
+        parsed = timezone.make_aware(parsed, timezone.get_current_timezone())
+    return parsed, None
+
+
 def _serialize_channel(channel: PublishChannel) -> Dict[str, Any]:
     return {
         "id": channel.id,
@@ -50,6 +133,14 @@ def _serialize_channel(channel: PublishChannel) -> Dict[str, Any]:
         "ownerEmail": channel.owner.email if channel.owner else None,
         "created_by_email": channel.owner.email if channel.owner else None,
         "ownerName": channel.owner.name if channel.owner else None,
+        "linkUrl": channel.link_url,
+        "link_url": channel.link_url,
+        "targetPerWeek": channel.target_per_week,
+        "target_per_week": channel.target_per_week,
+        "contentBrief": channel.content_brief,
+        "content_brief": channel.content_brief,
+        "lastPostedAt": channel.last_posted_at.isoformat() if channel.last_posted_at else None,
+        "last_posted_at": channel.last_posted_at.isoformat() if channel.last_posted_at else None,
         "config": channel.get_masked_config(),
         "masked_config": channel.get_masked_config(),
         "createdAt": channel.created_at.isoformat(),
@@ -127,6 +218,10 @@ def _serialize_plan(plan: PostPlan) -> Dict[str, Any]:
         "title": plan.title,
         "baseContent": plan.base_content,
         "base_content": plan.base_content,
+        "draftType": plan.draft_type,
+        "draft_type": plan.draft_type,
+        "reelScript": plan.reel_script,
+        "reel_script": plan.reel_script,
         "newsPostId": plan.news_post_id,
         "news_post_id": plan.news_post_id,
         "newsPostTitle": news_post.title if news_post else None,
@@ -190,12 +285,25 @@ def channels_list_create(request):
     if is_shared and not is_admin:
         is_shared = False
 
+    link_url_value = (_payload_text(payload, "linkUrl", "link_url") or "")[:1000]
+    url_err = _url_error(link_url_value, "Link kênh")
+    if url_err:
+        return Response({"error": url_err}, status=status.HTTP_400_BAD_REQUEST)
+    last_posted_raw = payload.get("lastPostedAt") if "lastPostedAt" in payload else payload.get("last_posted_at")
+    last_posted_at, dt_err = _parse_datetime_strict(last_posted_raw)
+    if dt_err:
+        return Response({"error": dt_err}, status=status.HTTP_400_BAD_REQUEST)
+
     channel = PublishChannel(
         name=name,
         kind=kind,
         owner=request.user,
         is_shared=is_shared,
         is_active=bool(payload.get("isActive") if "isActive" in payload else payload.get("is_active", True)),
+        link_url=link_url_value,
+        target_per_week=_parse_int(payload.get("targetPerWeek") if "targetPerWeek" in payload else payload.get("target_per_week"), default=3),
+        content_brief=_payload_text(payload, "contentBrief", "content_brief") or "",
+        last_posted_at=last_posted_at,
     )
     if isinstance(raw_config, dict):
         channel.set_config(raw_config)
@@ -225,6 +333,19 @@ def channel_detail(request, pk: int):
 
     # PUT/PATCH update
     payload = request.data or {}
+    new_link_url = None
+    if "linkUrl" in payload or "link_url" in payload:
+        new_link_url = (_payload_text(payload, "linkUrl", "link_url") or "")[:1000]
+        url_err = _url_error(new_link_url, "Link kênh")
+        if url_err:
+            return Response({"error": url_err}, status=status.HTTP_400_BAD_REQUEST)
+    new_last_posted_at = None
+    has_last_posted = "lastPostedAt" in payload or "last_posted_at" in payload
+    if has_last_posted:
+        last_posted_raw = payload.get("lastPostedAt") if "lastPostedAt" in payload else payload.get("last_posted_at")
+        new_last_posted_at, dt_err = _parse_datetime_strict(last_posted_raw)
+        if dt_err:
+            return Response({"error": dt_err}, status=status.HTTP_400_BAD_REQUEST)
     if "name" in payload:
         channel.name = str(payload["name"]).strip()
     if "kind" in payload:
@@ -234,6 +355,17 @@ def channel_detail(request, pk: int):
             channel.is_shared = bool(payload.get("isShared") or payload.get("is_shared"))
     if "isActive" in payload or "is_active" in payload:
         channel.is_active = bool(payload.get("isActive") if "isActive" in payload else payload.get("is_active"))
+    if new_link_url is not None:
+        channel.link_url = new_link_url
+    if "targetPerWeek" in payload or "target_per_week" in payload:
+        channel.target_per_week = _parse_int(
+            payload.get("targetPerWeek") if "targetPerWeek" in payload else payload.get("target_per_week"),
+            default=channel.target_per_week,
+        )
+    if "contentBrief" in payload or "content_brief" in payload:
+        channel.content_brief = _payload_text(payload, "contentBrief", "content_brief") or ""
+    if has_last_posted:
+        channel.last_posted_at = new_last_posted_at
 
     # Config update with mask protection
     if "config" in payload and isinstance(payload["config"], dict):
@@ -393,6 +525,18 @@ def post_plan_detail(request, pk: int):
     if "metaNotes" in payload or "meta_notes" in payload:
         plan.meta_notes = str(payload.get("metaNotes") or payload.get("meta_notes") or "")
 
+    old_reel_script = plan.reel_script
+    reel_changed = False
+    if "reelScript" in payload or "reel_script" in payload:
+        new_reel = str(payload.get("reelScript") if "reelScript" in payload else payload.get("reel_script") or "").strip()
+        if new_reel != plan.reel_script:
+            plan.reel_script = new_reel
+            modified_content = True
+            reel_changed = True
+
+    # draft_type/draftType is server-controlled (set when generating a GĐ1 draft);
+    # clients must not be able to clear it to bypass the approval guard.
+
     # Status transitions: user requesting approval
     if "status" in payload:
         req_status = str(payload["status"]).strip()
@@ -409,6 +553,15 @@ def post_plan_detail(request, pk: int):
         )
 
     plan.save()
+    if reel_changed:
+        channels = {
+            v.channel_id: v.channel for v in plan.variants.select_related("channel").all() if v.channel
+        }
+        if channels:
+            for channel in channels.values():
+                record_edit_voice_note(channel, request.user, old_reel_script, plan.reel_script)
+        else:
+            record_edit_voice_note(None, request.user, old_reel_script, plan.reel_script)
     return Response(_serialize_plan(plan))
 
 
@@ -423,6 +576,18 @@ def post_plan_approve(request, pk: int):
         )
 
     plan = get_object_or_404(PostPlan, pk=pk)
+
+    # Bản nháp Agent truyền thông (GĐ1) chỉ duyệt từ trạng thái Chờ duyệt và không còn
+    # biến chưa điền / nội dung cấm của One Lesson a Day.
+    if plan.draft_type in VALID_DRAFT_TYPES:
+        if plan.status != PostPlan.STATUS_PENDING_APPROVAL:
+            return Response(
+                {"error": "Chỉ duyệt được bản nháp đang ở trạng thái Chờ duyệt."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        issues = approval_content_issues(plan)
+        if issues:
+            return Response({"error": " ".join(issues)}, status=status.HTTP_400_BAD_REQUEST)
 
     with transaction.atomic():
         new_status = PostPlan.STATUS_SCHEDULED if plan.scheduled_at else PostPlan.STATUS_APPROVED
@@ -470,6 +635,13 @@ def post_plan_publish_now(request, pk: int):
     plan = get_object_or_404(PostPlan.objects.prefetch_related("variants__channel"), pk=pk)
 
     republish = bool(request.data.get('republish') or request.data.get('force') or request.query_params.get('republish') in ['true', '1', True])
+
+    # GĐ1 Agent truyền thông: bản nháp phải được duyệt tường minh, không tự duyệt khi bấm đăng.
+    if plan.draft_type in VALID_DRAFT_TYPES and plan.status in [PostPlan.STATUS_DRAFT, PostPlan.STATUS_PENDING_APPROVAL]:
+        return Response(
+            {"error": "Bản nháp Agent truyền thông phải được duyệt trước khi xuất bản."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # Auto-approve draft or pending plans when direct publish is triggered by creator or manager/admin
     if plan.status in [PostPlan.STATUS_DRAFT, PostPlan.STATUS_PENDING_APPROVAL]:
@@ -548,6 +720,20 @@ def post_plan_publish_now(request, pk: int):
 @permission_classes([IsWorkspaceAuthenticated])
 def post_variant_publish_now(request, pk: int):
     variant = get_object_or_404(PostVariant.objects.select_related('plan', 'channel'), pk=pk)
+    plan = variant.plan
+    if plan.draft_type in VALID_DRAFT_TYPES and (
+        plan.status in [PostPlan.STATUS_DRAFT, PostPlan.STATUS_PENDING_APPROVAL]
+        or variant.status in [PostVariant.STATUS_DRAFT, PostVariant.STATUS_PENDING_APPROVAL]
+    ):
+        return Response(
+            {"error": "Bản nháp Agent truyền thông phải được duyệt trước khi xuất bản."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if variant.status == PostVariant.STATUS_CANCELLED:
+        return Response(
+            {"error": "Kênh đã hủy, không thể xuất bản."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     try:
         res = dispatch_variant(variant)
         variant.status = res['status']
@@ -587,6 +773,7 @@ def post_variant_detail(request, pk: int):
 
     payload = request.data or {}
     modified = False
+    old_content = variant.content
 
     if "title" in payload:
         variant.title = str(payload["title"]).strip()
@@ -595,7 +782,11 @@ def post_variant_detail(request, pk: int):
         variant.content = str(payload["content"]).strip()
         modified = True
     if "linkUrl" in payload or "link_url" in payload:
-        variant.link_url = str(payload.get("linkUrl") if "linkUrl" in payload else payload.get("link_url") or "").strip()
+        new_link_url = (_payload_text(payload, "linkUrl", "link_url") or "")[:1000]
+        url_err = _url_error(new_link_url, "Link bài đăng")
+        if url_err:
+            return Response({"error": url_err}, status=status.HTTP_400_BAD_REQUEST)
+        variant.link_url = new_link_url
         modified = True
     if "scheduledAt" in payload or "scheduled_at" in payload:
         sched_val = payload.get("scheduledAt") if "scheduledAt" in payload else payload.get("scheduled_at")
@@ -615,20 +806,67 @@ def post_variant_detail(request, pk: int):
             variant.plan.save(update_fields=["status", "approved_by", "approved_at", "updated_at"])
 
     variant.save()
+    if "content" in payload and variant.content != old_content:
+        record_edit_voice_note(variant.channel, request.user, old_content, variant.content)
     return Response(_serialize_variant(variant))
 
 
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
 def post_variant_mark_published(request, pk: int):
-    """Mark a manual variant (e.g. Facebook group / Zalo group) as published by the user."""
-    variant = get_object_or_404(PostVariant.objects.select_related("plan", "channel"), pk=pk)
-    variant.status = PostVariant.STATUS_PUBLISHED
-    variant.published_at = timezone.now()
-    variant.error_message = ""
-    variant.save(update_fields=["status", "published_at", "error_message", "updated_at"])
+    """Mark a manual variant (e.g. Facebook group / Zalo group) as published by the user.
 
-    update_plan_overall_status(variant.plan)
+    Hard rule: never mark an unapproved draft as published.
+    """
+    variant = get_object_or_404(PostVariant.objects.select_related("plan", "channel"), pk=pk)
+    plan = variant.plan
+
+    if not _can_manage_plan(request, plan):
+        return Response(
+            {"error": "Bạn không có quyền đánh dấu bài đăng của kênh này."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+
+    if plan.status not in [
+        PostPlan.STATUS_APPROVED,
+        PostPlan.STATUS_SCHEDULED,
+        PostPlan.STATUS_PARTIAL,
+        PostPlan.STATUS_PUBLISHED,
+    ] or variant.status in [
+        PostVariant.STATUS_DRAFT,
+        PostVariant.STATUS_PENDING_APPROVAL,
+        PostVariant.STATUS_CANCELLED,
+    ]:
+        if variant.status == PostVariant.STATUS_CANCELLED:
+            return Response(
+                {"error": "Kênh đã hủy, không thể đánh dấu đã đăng."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {"error": "Bài chưa được duyệt, không thể đánh dấu đã đăng."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    payload = request.data or {}
+    posted_url = _payload_text(payload, "externalPostUrl", "external_post_url")
+    if posted_url is None:
+        posted_url = _payload_text(payload, "url", "url") or ""
+    url_err = _url_error(posted_url, "Link bài đăng")
+    if url_err:
+        return Response({"error": url_err}, status=status.HTTP_400_BAD_REQUEST)
+    now = timezone.now()
+    variant.status = PostVariant.STATUS_PUBLISHED
+    variant.published_at = now
+    variant.error_message = ""
+    if posted_url:
+        variant.external_post_url = posted_url[:1000]
+    variant.save(update_fields=["status", "published_at", "error_message", "external_post_url", "updated_at"])
+
+    if variant.channel:
+        variant.channel.last_posted_at = now
+        variant.channel.save(update_fields=["last_posted_at", "updated_at"])
+
+    update_plan_overall_status(plan)
     return Response({"success": True, "variant": _serialize_variant(variant)})
 
 
@@ -660,7 +898,7 @@ def publish_job_status(request, pk: int):
 
 
 # Helper import for Q lookup
-from django.db.models import Q as models_Q
+from django.db.models import Q, Q as models_Q
 
 
 @api_view(['GET'])
@@ -783,6 +1021,395 @@ def tech_discovery_create_plan(request, topic_id: int):
     except Exception as exc:
         logger.exception("Lỗi khi tạo PostPlan từ chủ đề #%d: %s", topic_id, exc)
         return Response({"error": f"Không thể tạo kế hoạch bài viết: {exc}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+
+
+# ==============================================================================
+# GĐ1 — Agent truyền thông
+# ==============================================================================
+
+def _parse_int(value, default: int = 0) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
+def _parse_datetime(value) -> Optional[timezone.datetime]:
+    if not value:
+        return None
+    if isinstance(value, timezone.datetime):
+        return value if not timezone.is_naive(value) else timezone.make_aware(value, timezone.get_current_timezone())
+    try:
+        parsed = timezone.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if timezone.is_naive(parsed):
+        parsed = timezone.make_aware(parsed, timezone.get_current_timezone())
+    return parsed
+
+
+def _serialize_voice_note(note: VoiceNote) -> Dict[str, Any]:
+    return {
+        "id": note.id,
+        "channelId": note.channel_id,
+        "channel_id": note.channel_id,
+        "channelName": note.channel.name if note.channel else None,
+        "channel_name": note.channel.name if note.channel else None,
+        "kind": note.kind,
+        "kindDisplay": note.get_kind_display(),
+        "content": note.content,
+        "originalText": note.original_text,
+        "original_text": note.original_text,
+        "editedText": note.edited_text,
+        "edited_text": note.edited_text,
+        "createdByEmail": note.created_by.email if note.created_by else "",
+        "created_by_email": note.created_by.email if note.created_by else "",
+        "createdAt": note.created_at.isoformat(),
+        "created_at": note.created_at.isoformat(),
+    }
+
+
+def _serialize_inbox_item(item: SocialInboxItem) -> Dict[str, Any]:
+    flag_labels = SocialInboxItem.FLAG_LABELS
+    return {
+        "id": item.id,
+        "channelId": item.channel_id,
+        "channel_id": item.channel_id,
+        "channelName": item.channel.name if item.channel else None,
+        "channel_name": item.channel.name if item.channel else None,
+        "rawText": item.raw_text,
+        "raw_text": item.raw_text,
+        "summary": item.summary,
+        "flags": item.flags or [],
+        "flagLabels": [flag_labels.get(f, f) for f in (item.flags or [])],
+        "flag_labels": [flag_labels.get(f, f) for f in (item.flags or [])],
+        "analysisError": item.analysis_error,
+        "analysis_error": item.analysis_error,
+        "status": item.status,
+        "statusDisplay": item.get_status_display(),
+        "createdByEmail": item.created_by.email if item.created_by else "",
+        "createdAt": item.created_at.isoformat(),
+        "created_at": item.created_at.isoformat(),
+        "handledAt": item.handled_at.isoformat() if item.handled_at else None,
+        "handled_at": item.handled_at.isoformat() if item.handled_at else None,
+    }
+
+
+@api_view(["GET", "PUT", "PATCH"])
+@permission_classes([IsWorkspaceAuthenticated])
+def publishing_variables(request):
+    """Read or update content variables (hotline, Zalo, form link, exam date) in SystemConfig."""
+    if request.method == "GET":
+        return Response({"variables": get_content_variables(), "keys": list(CONTENT_VARIABLE_KEYS)})
+    if not _is_manager_or_admin(request):
+        return Response(
+            {"error": "Chỉ Quản lý hoặc Quản trị viên mới có quyền sửa biến nội dung."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    payload = request.data if isinstance(request.data, dict) else {}
+    if "variables" in payload and isinstance(payload["variables"], dict):
+        payload = payload["variables"]
+    saved = set_content_variables(payload)
+    return Response({"variables": saved, "keys": list(CONTENT_VARIABLE_KEYS)})
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def channel_generate_draft(request, pk: int):
+    """Generate a draft (reel+caption / caption / One Lesson a Day) for one page/group."""
+    channel = get_object_or_404(PublishChannel.objects.select_related("owner"), pk=pk)
+    is_admin = _is_manager_or_admin(request)
+    if not is_admin and not channel.is_shared and channel.owner_id != request.user.pk:
+        return Response({"error": "Bạn không có quyền soạn nháp cho kênh này."}, status=status.HTTP_403_FORBIDDEN)
+
+    payload = request.data or {}
+    draft_type = str(payload.get("draftType") or payload.get("draft_type") or payload.get("format") or "reel").strip()
+    if draft_type not in VALID_DRAFT_TYPES:
+        return Response(
+            {"error": "Loại bản nháp không hợp lệ (reel, caption, one_lesson_a_day)."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    topic = str(payload.get("topic") or "").strip()
+    extra_context = str(payload.get("extraContext") or payload.get("extra_context") or "").strip()
+    scheduled_at = _parse_datetime(payload.get("scheduledAt") or payload.get("scheduled_at"))
+
+    try:
+        plan, warnings = generate_page_draft(
+            channel,
+            request.user,
+            draft_type,
+            topic=topic,
+            scheduled_at=scheduled_at,
+            extra_context=extra_context,
+        )
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception as exc:
+        logger.exception("Lỗi khi soạn nháp cho kênh #%d: %s", channel.id, exc)
+        return Response({"error": f"Không thể soạn nháp: {exc}"}, status=status.HTTP_502_BAD_GATEWAY)
+
+    plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=plan.pk)
+    return Response(
+        {"plan": _serialize_plan(plan), "warnings": warnings},
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def draft_submit(request, pk: int):
+    """Chuyển bản nháp sang trạng thái chờ duyệt."""
+    plan = get_object_or_404(PostPlan, pk=pk)
+    if not _can_manage_plan(request, plan):
+        return Response(
+            {"error": "Bạn không có quyền gửi duyệt bản nháp này."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if plan.status in [PostPlan.STATUS_PUBLISHED, PostPlan.STATUS_CANCELLED]:
+        return Response({"error": "Bài này không thể gửi duyệt nữa."}, status=status.HTTP_400_BAD_REQUEST)
+    plan.status = PostPlan.STATUS_PENDING_APPROVAL
+    plan.save(update_fields=["status", "updated_at"])
+    plan.variants.exclude(status=PostVariant.STATUS_PUBLISHED).update(
+        status=PostVariant.STATUS_PENDING_APPROVAL,
+        updated_at=timezone.now(),
+    )
+    plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=plan.pk)
+    return Response(_serialize_plan(plan))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def draft_approve(request, pk: int):
+    """Người phụ trách duyệt bản nháp (creator của bản nháp, chủ kênh hoặc quản lý/admin)."""
+    plan = get_object_or_404(
+        PostPlan.objects.select_related("creator").prefetch_related("variants__channel__owner"),
+        pk=pk,
+    )
+    is_admin = _is_manager_or_admin(request)
+    owns_channel = any(
+        _owns_channel_for_approval(request, v.channel)
+        for v in plan.variants.all()
+    )
+    # Người soạn không tự duyệt bản của mình (trừ ADMIN/MANAGER);
+    # người duyệt phải là chủ kênh.
+    if not is_admin and (plan.creator_id == request.user.pk or not owns_channel):
+        return Response(
+            {"error": "Chỉ chủ kênh hoặc Quản lý/Quản trị viên (không phải người soạn) mới có quyền duyệt bản nháp này."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if plan.status != PostPlan.STATUS_PENDING_APPROVAL:
+        return Response(
+            {"error": "Chỉ duyệt được bản nháp đang ở trạng thái Chờ duyệt."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    issues = approval_content_issues(plan)
+    if issues:
+        return Response({"error": " ".join(issues)}, status=status.HTTP_400_BAD_REQUEST)
+
+    with transaction.atomic():
+        plan.status = PostPlan.STATUS_APPROVED
+        plan.approved_by = request.user
+        plan.approved_at = timezone.now()
+        plan.save(update_fields=["status", "approved_by", "approved_at", "updated_at"])
+        plan.variants.exclude(status=PostVariant.STATUS_PUBLISHED).update(
+            status=PostVariant.STATUS_APPROVED,
+            updated_at=timezone.now(),
+        )
+    plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=plan.pk)
+    return Response(_serialize_plan(plan))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def draft_mark_published(request, pk: int):
+    """Chị tự đánh dấu đã đăng kèm link bài đăng. Chặn cứng bản chưa duyệt."""
+    plan = get_object_or_404(
+        PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel"),
+        pk=pk,
+    )
+    if not _can_manage_plan(request, plan):
+        return Response(
+            {"error": "Bạn không có quyền đánh dấu bài đăng của kênh này."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    if plan.status not in [PostPlan.STATUS_APPROVED, PostPlan.STATUS_SCHEDULED]:
+        return Response(
+            {"error": "Bản nháp chưa được duyệt, không thể đánh dấu đã đăng."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    payload = request.data or {}
+    posted_url = _payload_text(payload, "externalPostUrl", "external_post_url")
+    if posted_url is None:
+        posted_url = _payload_text(payload, "url", "url") or ""
+    url_err = _url_error(posted_url, "Link bài đăng")
+    if url_err:
+        return Response({"error": url_err}, status=status.HTTP_400_BAD_REQUEST)
+    now = timezone.now()
+    variants = list(plan.variants.all())
+    if not variants:
+        return Response({"error": "Bài không có kênh nào để ghi nhận."}, status=status.HTTP_400_BAD_REQUEST)
+    if any(v.status == PostVariant.STATUS_CANCELLED for v in variants):
+        return Response(
+            {"error": "Bài đăng có kênh đã hủy, không thể đánh dấu đã đăng."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    with transaction.atomic():
+        for variant in variants:
+            if variant.status == PostVariant.STATUS_PUBLISHED:
+                continue
+            variant.status = PostVariant.STATUS_PUBLISHED
+            variant.published_at = now
+            variant.error_message = ""
+            if posted_url:
+                variant.external_post_url = posted_url[:1000]
+            variant.save(update_fields=["status", "published_at", "error_message", "external_post_url", "updated_at"])
+            if variant.channel:
+                variant.channel.last_posted_at = now
+                variant.channel.save(update_fields=["last_posted_at", "updated_at"])
+        plan.status = PostPlan.STATUS_PUBLISHED
+        plan.save(update_fields=["status", "updated_at"])
+    plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=plan.pk)
+    return Response({"success": True, "plan": _serialize_plan(plan)})
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def voice_notes_list_create(request):
+    """Danh sách / thêm ghi chú giọng văn để dùng lại trong prompt."""
+    if request.method == "GET":
+        qs = VoiceNote.objects.select_related("channel", "created_by")
+        channel_id = request.query_params.get("channel_id") or request.query_params.get("channelId")
+        if channel_id and str(channel_id).isdigit():
+            channel = PublishChannel.objects.filter(pk=int(channel_id)).first()
+            if channel and not _can_access_channel(request, channel):
+                return Response(
+                    {"error": "Bạn không có quyền xem ghi chú của kênh này."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            qs = qs.filter(Q(channel_id=int(channel_id)) | Q(channel__isnull=True))
+        elif not _is_manager_or_admin(request):
+            qs = qs.filter(
+                Q(channel__isnull=True)
+                | Q(channel__is_shared=True)
+                | Q(channel__owner=request.user)
+                | Q(created_by=request.user)
+            )
+        notes = list(qs[:100])
+        return Response([_serialize_voice_note(n) for n in notes])
+
+    payload = request.data or {}
+    content = str(payload.get("content") or payload.get("note") or "").strip()
+    edited_text = str(payload.get("editedText") or payload.get("edited_text") or "").strip()
+    original_text = str(payload.get("originalText") or payload.get("original_text") or "").strip()
+    if not content and not edited_text:
+        return Response({"error": "Vui lòng nhập ghi chú giọng văn."}, status=status.HTTP_400_BAD_REQUEST)
+    channel = None
+    channel_id = payload.get("channelId") or payload.get("channel_id")
+    if channel_id:
+        channel = PublishChannel.objects.filter(pk=channel_id).first()
+        if not channel:
+            return Response({"error": "Không tìm thấy kênh."}, status=status.HTTP_400_BAD_REQUEST)
+        if not _can_access_channel(request, channel):
+            return Response(
+                {"error": "Bạn không có quyền ghi chú giọng văn cho kênh này."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+    kind = VoiceNote.KIND_EDIT if edited_text else VoiceNote.KIND_NOTE
+    note = record_voice_note(
+        channel,
+        request.user,
+        content=content,
+        kind=kind,
+        original_text=original_text,
+        edited_text=edited_text,
+    )
+    return Response(_serialize_voice_note(note), status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def publishing_schedule(request):
+    """Bảng lịch theo page: bài cuối, mục tiêu tuần, cờ sắp trễ/sót."""
+    return Response({"rows": channel_schedule_rows()})
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def publishing_schedule_check_alerts(request):
+    """Chạy kiểm tra lịch và gửi nhắc qua notify_workspace."""
+    alerts = check_schedule_alerts()
+    return Response({"alerts": alerts, "count": len(alerts)})
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def inbox_list_create(request):
+    """Khu ghi nhận bình luận/tin nhắn: dán vào để agent tóm tắt + gắn cờ."""
+    if request.method == "GET":
+        qs = SocialInboxItem.objects.select_related("channel", "created_by")
+        status_filter = request.query_params.get("status")
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        channel_id = request.query_params.get("channel_id") or request.query_params.get("channelId")
+        if channel_id and str(channel_id).isdigit():
+            channel = PublishChannel.objects.filter(pk=int(channel_id)).first()
+            if channel and not _can_access_channel(request, channel):
+                return Response(
+                    {"error": "Bạn không có quyền xem hộp thư của kênh này."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            qs = qs.filter(channel_id=int(channel_id))
+        elif not _is_manager_or_admin(request):
+            qs = qs.filter(
+                Q(channel__isnull=True)
+                | Q(channel__is_shared=True)
+                | Q(channel__owner=request.user)
+                | Q(created_by=request.user)
+            )
+        return Response([_serialize_inbox_item(item) for item in qs[:100]])
+
+    payload = request.data or {}
+    raw_text = str(payload.get("text") or payload.get("rawText") or payload.get("raw_text") or payload.get("content") or "").strip()
+    if not raw_text:
+        return Response({"error": "Vui lòng dán nội dung bình luận/tin nhắn."}, status=status.HTTP_400_BAD_REQUEST)
+    channel = None
+    channel_id = payload.get("channelId") or payload.get("channel_id")
+    if channel_id:
+        channel = PublishChannel.objects.filter(pk=channel_id).first()
+        if not channel:
+            return Response({"error": "Không tìm thấy kênh."}, status=status.HTTP_400_BAD_REQUEST)
+        if not _can_access_channel(request, channel):
+            return Response(
+                {"error": "Bạn không có quyền ghi nhận bình luận/tin nhắn cho kênh này."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+    try:
+        item = analyze_inbox_item(channel, request.user, raw_text)
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response(_serialize_inbox_item(item), status=status.HTTP_201_CREATED)
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def inbox_mark_handled(request, pk: int):
+    item = get_object_or_404(SocialInboxItem, pk=pk)
+    if not (
+        _is_manager_or_admin(request)
+        or item.created_by_id == request.user.pk
+        or (item.channel_id and _can_access_channel(request, item.channel))
+    ):
+        return Response(
+            {"error": "Bạn không có quyền đánh dấu mục này."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
+    item.status = SocialInboxItem.STATUS_HANDLED
+    item.handled_at = timezone.now()
+    item.save(update_fields=["status", "handled_at"])
+    return Response(_serialize_inbox_item(item))
 
 
 @api_view(["GET"])
