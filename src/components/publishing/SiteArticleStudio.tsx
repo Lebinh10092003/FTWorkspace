@@ -22,7 +22,31 @@ const CATEGORIES: Array<[string, string]> = [
   ['tuyen-sinh', 'Tuyển sinh - Đào tạo'], ['bao-chi', 'Báo chí'], ['cuoc-thi', 'Cuộc thi'], ['cong-nghe', 'Công nghệ'], ['khac', 'Khác'],
 ];
 
-const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('vi-VN') : '—');
+const ICT_TIME_ZONE = 'Asia/Ho_Chi_Minh';
+const fmt = (iso?: string | null) => (iso ? new Date(iso).toLocaleString('vi-VN', { timeZone: ICT_TIME_ZONE }) : '—');
+
+/** Ngày dd/MM/yyyy theo múi giờ Asia/Ho_Chi_Minh. */
+const fmtDate = (iso?: string | null): string => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: ICT_TIME_ZONE, day: '2-digit', month: '2-digit', year: 'numeric',
+  }).formatToParts(d);
+  const part = (type: string) => parts.find(p => p.type === type)?.value || '';
+  return `${part('day')}/${part('month')}/${part('year')}`;
+};
+
+/** Bài mới nhất lên đầu theo ngày đăng (hoặc ngày tạo nếu chưa đăng), ngày rỗng cuối, phụ id giảm dần. */
+const articleDate = (a: SiteArticle): string | null => a.publishedAt || a.createdAt || null;
+const sortArticles = (list: SiteArticle[]): SiteArticle[] => [...list].sort((a, b) => {
+  const ta = articleDate(a) ? Date.parse(articleDate(a) as string) : NaN;
+  const tb = articleDate(b) ? Date.parse(articleDate(b) as string) : NaN;
+  const ha = Number.isNaN(ta), hb = Number.isNaN(tb);
+  if (ha !== hb) return ha ? 1 : -1;
+  if (!ha && ta !== tb) return tb - ta;
+  return b.id - a.id;
+});
 
 interface FormState {
   title: string; slug: string; excerpt: string; category: string; tags: string; authorName: string;
@@ -51,7 +75,7 @@ export function SiteArticleStudio({ idToken }: Props) {
       const data = await siteArticleService.list(idToken, {
         status: statusFilter === 'all' ? '' : statusFilter, q: q.trim(), limit: 100,
       });
-      setItems(data.items || []); setTotal(data.count || 0);
+      setItems(sortArticles(data.items || [])); setTotal(data.count || 0);
     } catch (e: any) {
       setError(e?.message || 'Không tải được danh sách bài viết.');
     } finally { setLoading(false); }
@@ -109,7 +133,9 @@ export function SiteArticleStudio({ idToken }: Props) {
                   <div className="w-16 h-12 rounded-lg bg-slate-100 dark:bg-slate-700 grid place-items-center shrink-0"><ImageIcon className="w-5 h-5 text-slate-400" /></div>}
                 <div className="min-w-0 flex-1">
                   <div className="text-sm font-bold text-slate-900 dark:text-white truncate">{a.title}</div>
-                  <div className="text-[11px] text-slate-500 truncate">/bai/{a.slug}/ · {a.ownerName || ''} · sửa {fmt(a.updatedAt)}</div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {a.publishedAt ? 'Đăng' : 'Tạo'} {fmtDate(articleDate(a))} · /bai/{a.slug}/ · {a.ownerName || ''}
+                  </div>
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${st.cls}`}>{st.label}</span>
@@ -182,13 +208,23 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
   };
 
   const publish = async () => {
-    const saved = await save(true);
-    if (!saved) return;
+    if (!form.title.trim()) { setError('Cần nhập tiêu đề.'); return; }
+    setError(''); setNotice('');
+    let target: SiteArticle | null = current;
+    if (current?.status !== 'published') {
+      target = await save(true);
+      if (!target) return;
+    }
     setBusy('publish');
     try {
       const when = publishAt ? new Date(publishAt).toISOString() : undefined;
-      const res = await siteArticleService.publish(idToken, saved.id, when);
+      // Bài đã đăng: gửi kèm nội dung để backend lưu và đăng lại trong một bước.
+      const res = current?.status === 'published'
+        ? await siteArticleService.publish(idToken, current.id, when, { ...payload(), isShared: form.isShared } as Partial<SiteArticle>)
+        : await siteArticleService.publish(idToken, target!.id, when);
       setCurrent(res);
+      setDirty(false);
+      setForm(f => ({ ...f, slug: res.slug }));
       setNotice(res.status === 'scheduled' ? `Đã hẹn giờ đăng lúc ${fmt(res.publishedAt)}.` : 'Đã xuất bản. Trang tin.fermat.vn sẽ cập nhật trong khoảng 5 phút.');
     } catch (e: any) { setError(e?.message || 'Không xuất bản được.'); }
     finally { setBusy(''); }
@@ -407,9 +443,11 @@ function ArticleEditor({ idToken, article, onBack }: { idToken: string; article:
             <label className={labelCls}>Hẹn giờ đăng (để trống = đăng ngay)</label>
             <input type="datetime-local" value={publishAt} onChange={e => setPublishAt(e.target.value)} className={inputCls} />
             <div className="flex flex-wrap gap-2 pt-1">
-              <button type="button" onClick={() => save()} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-100 cursor-pointer disabled:opacity-60">
-                <Save className="w-4 h-4" /> {busy === 'save' ? 'Đang lưu...' : 'Lưu nháp'}
-              </button>
+              {current?.status !== 'published' && (
+                <button type="button" onClick={() => save()} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-100 cursor-pointer disabled:opacity-60">
+                  <Save className="w-4 h-4" /> {busy === 'save' ? 'Đang lưu...' : 'Lưu nháp'}
+                </button>
+              )}
               <button type="button" onClick={publish} disabled={!!busy} className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B72CE] text-white text-xs font-bold cursor-pointer disabled:opacity-60">
                 <Send className="w-4 h-4" /> {busy === 'publish' ? 'Đang xuất bản...' : current?.status === 'published' ? 'Cập nhật bài đã đăng' : 'Xuất bản'}
               </button>

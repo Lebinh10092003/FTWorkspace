@@ -602,6 +602,7 @@ export interface SiteArticle {
   id: number; title: string; slug: string; h1: string; excerpt: string; bodyHtml: string;
   coverUrl: string; coverCaption: string; category: string; tags: string[]; authorName: string;
   status: 'draft' | 'scheduled' | 'published' | 'archived'; publishedAt: string | null; updatedAt: string;
+  createdAt?: string;
   seoTitle: string; seoDescription: string; isShared: boolean; syncState: 'pending' | 'synced' | 'error';
   syncError: string; ownerName?: string | null; liveUrl: string;
   attachments?: SiteArticleAttachment[];
@@ -629,9 +630,11 @@ export const siteArticleService = {
   async remove(idToken: string, id: number) {
     return request<Record<string, never>>(`${API_BASE}/articles/${id}/`, idToken, { method: 'DELETE' });
   },
-  async publish(idToken: string, id: number, publishAt?: string) {
+  async publish(idToken: string, id: number, publishAt?: string, payload?: Partial<SiteArticle>) {
+    const body: Record<string, unknown> = { ...(payload || {}) };
+    if (publishAt) body.publishAt = publishAt;
     return request<SiteArticle>(`${API_BASE}/articles/${id}/publish/`, idToken, {
-      method: 'POST', body: JSON.stringify(publishAt ? { publishAt } : {}),
+      method: 'POST', body: JSON.stringify(body),
     });
   },
   async unpublish(idToken: string, id: number) {

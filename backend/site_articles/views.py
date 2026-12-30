@@ -10,7 +10,8 @@ from typing import Any, Dict
 
 from django.conf import settings
 from django.http import FileResponse, Http404
-from django.db.models import Q
+from django.db.models import F, Q
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -165,15 +166,19 @@ def _feed_item(article: SiteArticle, request) -> Dict[str, Any]:
 
 
 def _apply_payload(article: SiteArticle, data: Dict[str, Any]) -> None:
+    old_slug = article.slug
     title = _pick(data, "title")
     if title is not None:
-        article.title = str(title).strip()[:255]
+        article.title = str(title).strip()[:500]
     slug = _pick(data, "slug")
     if slug is not None and str(slug).strip():
         article.slug = str(slug).strip()[:255]
+    # Giữ nguyên đường dẫn cũ (kể cả bài cũ có slug > 80 ký tự) khi không đổi slug.
+    if old_slug and article.slug == old_slug:
+        article._keep_slug = True
     h1 = _pick(data, "h1")
     if h1 is not None:
-        article.h1 = str(h1).strip()[:255]
+        article.h1 = str(h1).strip()[:500]
     excerpt = _pick(data, "excerpt", "summary")
     if excerpt is not None:
         article.excerpt = str(excerpt)
@@ -193,7 +198,7 @@ def _apply_payload(article: SiteArticle, data: Dict[str, Any]) -> None:
         article.author_name = str(author)[:255]
     seo_title = _pick(data, "seoTitle", "seo_title")
     if seo_title is not None:
-        article.seo_title = str(seo_title)[:255]
+        article.seo_title = str(seo_title)[:500]
     seo_desc = _pick(data, "seoDescription", "seo_description")
     if seo_desc is not None:
         article.seo_description = str(seo_desc)[:320]
@@ -213,7 +218,11 @@ def _apply_payload(article: SiteArticle, data: Dict[str, Any]) -> None:
 @permission_classes([IsWorkspaceAuthenticated])
 def articles_list_create(request):
     if request.method == "GET":
-        qs = SiteArticle.objects.select_related("owner")
+        qs = (
+            SiteArticle.objects.select_related("owner")
+            .annotate(sort_date=Coalesce("published_at", "created_at"))
+            .order_by(F("sort_date").desc(nulls_last=True), F("id").desc())
+        )
         if _role(request) not in {"ADMIN", "MANAGER"}:
             qs = qs.filter(Q(is_shared=True) | Q(owner=request.user))
         status_filter = request.query_params.get("status")
@@ -269,6 +278,12 @@ def article_detail(request, pk: int):
             article.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
+    if article.status == SiteArticle.STATUS_PUBLISHED:
+        return Response(
+            {"detail": "Bài đã xuất bản lên website. Hãy bấm “Cập nhật bài đã đăng” để lưu và đăng lại."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
     payload = request.data if isinstance(request.data, dict) else {}
     _apply_payload(article, payload)
     article.save()
@@ -282,6 +297,10 @@ def article_publish(request, pk: int):
     article = get_object_or_404(SiteArticle, pk=pk)
     if not _can_manage(request, article):
         return Response({"detail": "Không có quyền với bài viết này."}, status=status.HTTP_403_FORBIDDEN)
+    payload = request.data if isinstance(request.data, dict) else {}
+    # Bài đã xuất bản: nội dung sửa cùng lúc đăng lại trong một yêu cầu.
+    if payload:
+        _apply_payload(article, payload)
     if not article.title or not article.body_html:
         return Response({"detail": "Bài cần có tiêu đề và nội dung trước khi xuất bản."},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -444,7 +463,7 @@ def article_preview(request, pk: int):
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def public_feed(request):
-    qs = _public_queryset().order_by("-published_at")
+    qs = _public_queryset().order_by("-published_at", "-id")
     since = request.query_params.get("since")
     if since:
         from django.utils.dateparse import parse_datetime
