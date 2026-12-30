@@ -137,12 +137,16 @@ class PostPlan(models.Model):
     DRAFT_TYPE_REEL = "reel"
     DRAFT_TYPE_CAPTION = "caption"
     DRAFT_TYPE_ONE_LESSON = "one_lesson_a_day"
+    DRAFT_TYPE_VIDEO_SCRIPT = "video_script"
+    DRAFT_TYPE_WEEKLY_PLAN = "weekly_plan"
 
     DRAFT_TYPE_CHOICES = [
         (DRAFT_TYPE_GENERAL, "Bài thường"),
         (DRAFT_TYPE_REEL, "Reel 20-30s + caption"),
         (DRAFT_TYPE_CAPTION, "Caption"),
         (DRAFT_TYPE_ONE_LESSON, "One Lesson a Day"),
+        (DRAFT_TYPE_VIDEO_SCRIPT, "Kịch bản video ngắn"),
+        (DRAFT_TYPE_WEEKLY_PLAN, "Kế hoạch nội dung tuần"),
     ]
 
     title = models.CharField(max_length=255)
@@ -197,6 +201,11 @@ class PostPlan(models.Model):
         help_text="Thời gian dự kiến đăng bài (giờ ICT).",
     )
     meta_notes = models.TextField(blank=True, default="")
+    quality_check = models.JSONField(
+        blank=True,
+        default=dict,
+        help_text="Kết quả tự chấm checklist tiêu chí chất lượng (GĐ1).",
+    )
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 

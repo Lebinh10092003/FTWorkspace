@@ -65,6 +65,8 @@ const normalizePlan = (item: any): PostPlan => ({
   base_content: item.base_content ?? item.baseContent ?? '',
   draft_type: item.draft_type ?? item.draftType ?? '',
   reel_script: item.reel_script ?? item.reelScript ?? '',
+  meta_notes: item.meta_notes ?? item.metaNotes ?? '',
+  quality_check: item.quality_check ?? item.qualityCheck ?? {},
   news_post_id: item.news_post_id ?? item.newsPostId ?? null,
   news_post_title: item.news_post_title ?? item.newsPostTitle,
   created_by_email: item.created_by_email ?? item.creatorEmail ?? '',
@@ -440,6 +442,20 @@ export const agentService = {
       plan: normalizePlan(data.plan),
       warnings: Array.isArray(data.warnings) ? data.warnings : [],
     };
+  },
+
+  async chat(
+    idToken: string,
+    payload: { message: string; channelId?: number | null },
+  ): Promise<any> {
+    const data = await request<any>(`${API_BASE}/agent/chat/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (data?.plan && typeof data.plan === 'object') {
+      data.plan = normalizePlan(data.plan);
+    }
+    return data;
   },
 
   async submitDraft(idToken: string, planId: number): Promise<PostPlan> {
