@@ -1,5 +1,6 @@
 @import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,400&family=Plus+Jakarta+Sans:wght@600;700;800&family=Roboto:wght@300;400;500;700;900&display=swap');
 @import "tailwindcss";
+@import "tw-shimmer";
 
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *, .dark, .dark *, body.workspace-theme-dark, body.workspace-theme-dark *));
 
@@ -9,6 +10,80 @@
 @theme {
   --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
   --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", system-ui, sans-serif;
+}
+
+/* Shadcn / assistant-ui tokens — màu chủ đạo theo Workspace (#0B72CE). */
+:root {
+  --radius: 0.75rem;
+  --background: #ffffff;
+  --foreground: #0f1f33;
+  --card: #ffffff;
+  --card-foreground: #0f1f33;
+  --popover: #ffffff;
+  --popover-foreground: #0f1f33;
+  --primary: #0b72ce;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #0f1f33;
+  --muted: #f1f5f9;
+  --muted-foreground: #5b6b80;
+  --accent: #eaf3fc;
+  --accent-foreground: #0b4e8f;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #dde5ef;
+  --input: #cbd5e1;
+  --ring: #0b72ce;
+}
+
+.dark,
+[data-theme="dark"],
+body.workspace-theme-dark {
+  --background: #141d2e;
+  --foreground: #e9eff8;
+  --card: #141d2e;
+  --card-foreground: #e9eff8;
+  --popover: #1a2437;
+  --popover-foreground: #e9eff8;
+  --primary: #2f7fe0;
+  --primary-foreground: #ffffff;
+  --secondary: #1f2b3e;
+  --secondary-foreground: #e9eff8;
+  --muted: #1e2b40;
+  --muted-foreground: #a8b9d0;
+  --accent: #1c2c46;
+  --accent-foreground: #dbe8fa;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  --border: #2a3a56;
+  --input: #3a4d6e;
+  --ring: #5b9dff;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
 }
 
 :root {
@@ -2544,7 +2619,6 @@ body.workspace-app-theme .ft-module-topnav-menu {
 }
 body.workspace-app-theme .ft-module-topnav-menu-item { color: var(--workspace-surface-text); }
 
-
 body.workspace-app-theme .bndc-stat,
 body.workspace-app-theme .bndc-tree-row.is-active {
   border-color: color-mix(in srgb, var(--workspace-accent) 16%, transparent);
@@ -3074,7 +3148,6 @@ body.workspace-theme-dark .assessment-grading .grading-scroll::-webkit-scrollbar
 body.workspace-theme-dark .assessment-grading .grading-scroll::-webkit-scrollbar-thumb { border-color: #131c2c; background: #3f5374; }
 body.workspace-theme-dark .assessment-grading .grading-scroll::-webkit-scrollbar-thumb:hover { background: #55698c; }
 
-
 /* ---- Utility remap (generated) ------------------------------------------ */
 body.workspace-theme-dark .active\:bg-slate-100:active { background-color: var(--ftd-surface-3); }
 body.workspace-theme-dark .bg-\[\#e5f4e8\] { background-color: var(--ftd-surface-3); }
@@ -3563,4 +3636,46 @@ time {
 @media print {
   .fp-evidence-page { break-before: page; box-shadow: none; border: 0; margin: 0; width: 100%; }
   .fp-evidence-title { display: none; }
+}
+
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
+
+@theme inline {
+  @keyframes collapsible-down {
+  from {
+    height: 0;
+    }
+  to {
+    height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto));
+    }
+  }
+  @keyframes collapsible-up {
+  from {
+    height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto));
+    }
+  to {
+    height: 0;
+    }
+  }
+}
+
+/* Ô nhập chat assistant-ui: bỏ viền/box-shadow global của Workspace để nằm gọn trong khung composer. */
+#root .aui-root .aui-composer-input,
+#root .aui-root .aui-edit-composer-input {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--foreground) !important;
+}
+#root .aui-root .aui-composer-input:focus,
+#root .aui-root .aui-edit-composer-input:focus {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+#root .aui-root .aui-composer-input::placeholder {
+  color: var(--muted-foreground) !important;
+  opacity: 1;
 }
