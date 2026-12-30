@@ -1,3 +1,35 @@
+# KẾT QUẢ — Chốt khung chat ChatGPT (job 30092458-hq, 30/12/2026)
+
+Làm tiếp trên nhánh `task/khung-chat-chatgpt` của worktree `ops/jobs/30090420-hq/repo` (nền WIP3 `7ee4678`).
+
+## Đã làm
+
+1. Chạy `npm run build` và `/tmp/tv/bin/python -u scripts/run_e2e_assistant_ui.py` (chụp viewport desktop 1440 + mobile 390, sáng và tối).
+   - Lần đầu: phần light đạt, phần dark dừng ở mốc `04-phieu-nen` (390) vì nút "Gửi tin nhắn" trong phiếu bị thanh "Điều hướng tab dưới màn hình" che (`[294,751,327,785] <-> [0,780,390,844]`).
+2. Xem ảnh và sửa nhỏ:
+   - `src/components/publishing/AssistantPanel.tsx`:
+     - Bỏ banner thông báo lỗi trùng lặp khi gửi tin chat / gửi chỉ đạo trong phiếu (bong bóng chat đã hiện lỗi kèm "Thử lại"): hết banner đỏ thừa "Không kết nối được tới máy chủ..." và hết việc nó đẩy bố cục xuống.
+     - Mobile: đổi `flex-1` của khung chat thành `shrink-0 xl:flex-1` — trước đây ở màn hình < xl (flex-col) `flex-1` ghi đè `height`, làm khung chat cao theo nội dung, ô nhập trôi khỏi đáy; nay khung chat đúng `min(60dvh,520px)` ở mobile, ô nhập bám đáy.
+     - Khung hội thoại trong phiếu trên mobile `h-[160px]` (từ 250px) để ô nhập chỉ đạo không lọt xuống thanh tab dưới; vẫn 250px từ `sm` trở lên.
+     - Khung phụ mobile giới hạn `min(600px, calc(100dvh - 12rem))`.
+   - `src/index.css`: bảng markdown `.assistant-markdown table` tăng từ `.7rem` (11,2px) lên `.75rem` (12px).
+3. Chụp lại: E2E đạt hết tất cả các bước, gồm cả kiểm tra bố cục mobile 390 cho cả sáng và tối.
+4. Kiểm tra: `npx tsc --noEmit` exit 0; `npm run lint` exit 0 (`856 problems (0 errors, 856 warnings)` — cùng số cảnh báo có sẵn); `cd backend && /tmp/tv/bin/python manage.py test publishing --noinput` → `Ran 112 tests ... OK`; `npm run build` → `✓ built`.
+
+## Ảnh đã xem (docs/tasks/assistant-chatgpt-screens/)
+
+- Sáng: `01-chao-light-1440px.png`, `01-chao-light-390px.png`, `02-tra-loi-markdown-light-1440px.png`, `02-tra-loi-markdown-light-390px.png`, `03-loi-mang-light-1440px.png`, `03-loi-mang-light-390px.png`, `04-phieu-nen-light-1440px.png`, `04-phieu-nen-light-390px.png`.
+- Tối: `04-phieu-nen-dark-1440px.png`, `04-phieu-nen-dark-390px.png` (bản dark còn lại do E2E chụp trong cùng lần chạy, đã chạy đạt).
+- Đối chiếu danh sách `phieu/chat-tiep2.md`: banner xanh thừa đã bỏ từ WIP, banner lỗi trùng nay bỏ nốt; hai nút nổi (Trợ lý AI / Túi đồ) đã ẩn trên trang; chat là màn chính chiếm phần lớn chiều ngang, tin trợ lý không bong bóng, tin người dùng bong bóng bên phải, ô nhập bo tròn bám đáy; phiếu nền/Quy tắc/Lịch nằm trong bảng phụ đóng mặc định; chữ trong chat/quy tắc ≥ 12px; nút "+ Thêm" rõ, các nút sửa/xóa cách nhau `gap-2`; tab Trợ lý mặc định (E2E kiểm).
+
+## Còn lại / chưa chắc
+
+- Trong ảnh `04-phieu-nen-*-390px.png`, danh sách 7 bước của phiếu chiếm gần hết khung phụ nên phần đuôi nội dung phía trên ô nhập chỉ đạo trong phiếu bị cuộn khuất (khung hội thoại phiếu vẫn cuộn riêng và ô nhập hiện đủ, không bị che).
+- Ảnh chụp nằm ở `docs/tasks/assistant-chatgpt-screens/` đang bị `.gitignore` loại khỏi Git (như các đợt trước).
+- Chưa thử cảm ứng thật trên điện thoại; chỉ kiểm bằng Playwright viewport 390×844.
+
+---
+
 # KẾT QUẢ — Hoàn thiện khung chat (nền job 30024110-hq)
 
 Nền: `ops/jobs/30024110-hq/repo` (kết quả thay khung chat bằng `@assistant-ui/react`), trên nền GĐ1b+review `ops/jobs/30022244-hq/repo`.

@@ -3619,7 +3619,7 @@ time {
 .assistant-markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #e2e8f0; padding: .1em .3em; border-radius: .25rem; font-size: .95em; }
 .assistant-markdown pre { background: #0f172a; color: #e2e8f0; padding: .6rem .75rem; border-radius: .5rem; overflow-x: auto; margin: .4em 0; }
 .assistant-markdown pre code { background: transparent; padding: 0; color: inherit; }
-.assistant-markdown table { border-collapse: collapse; width: 100%; margin: .5em 0; font-size: .7rem; }
+.assistant-markdown table { border-collapse: collapse; width: 100%; margin: .5em 0; font-size: .75rem; }
 .assistant-markdown th, .assistant-markdown td { border: 1px solid #cbd5e1; padding: .25rem .4rem; vertical-align: top; text-align: left; }
 .assistant-markdown th { background: #f1f5f9; font-weight: 700; }
 .dark .assistant-markdown code { background: #334155; }

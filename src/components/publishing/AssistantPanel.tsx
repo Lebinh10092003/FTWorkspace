@@ -547,10 +547,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       }
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      notice('error', readErrorMessage(err, 'Không gửi được tin nhắn.'));
+      // Lỗi hiện ngay trong bong bóng chat kèm nút Thử lại; không rải thêm banner trùng ở đầu trang.
       throw err;
     }
-  }, [idToken, notice]);
+  }, [idToken]);
 
   const handleAddRule = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -623,7 +623,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       notice('ok', `Đã gửi chỉ đạo vào phiếu #${selectedJob.id}.`);
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      notice('error', readErrorMessage(err, 'Không gửi được chỉ đạo trong phiếu.'));
       throw err;
     }
   }, [idToken, notice, selectedJob]);
@@ -756,7 +755,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       <div className="flex flex-col xl:flex-row gap-4 items-stretch">
         {/* CHAT — màn chính */}
         <section
-          className="min-w-0 flex-1 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(64dvh,560px)] sm:h-[620px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px] scroll-mt-16 lg:scroll-mt-4"
+          className="min-w-0 shrink-0 xl:flex-1 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(60dvh,520px)] sm:h-[620px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px] scroll-mt-16 lg:scroll-mt-4"
           data-testid="assistant-chat-section"
           aria-label="Hội thoại"
         >
@@ -776,7 +775,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
         {/* KHUNG PHỤ — phiếu nền / quy tắc / lịch (đóng/mở, mặc định gọn) */}
         {sideOpen && (
         <aside
-          className="w-full xl:w-[380px] xl:shrink-0 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[600px] sm:h-[640px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px]"
+          className="w-full xl:w-[380px] xl:shrink-0 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(600px,calc(100dvh-12rem))] sm:h-[640px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px]"
           data-testid="assistant-side-panel"
         >
           <div className="flex items-center gap-1 p-2 border-b border-slate-100 dark:border-slate-700 shrink-0">
@@ -908,7 +907,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                             </div>
                           )}
 
-                          <div className="h-[250px] shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/40 overflow-hidden">
+                          <div className="h-[160px] shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/40 overflow-hidden sm:h-[250px]">
                             <AssistantThread
                               messages={selectedJob.messages || []}
                               onSend={handleSendJobMessage}
