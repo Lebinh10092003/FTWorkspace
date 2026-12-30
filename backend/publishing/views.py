@@ -1660,17 +1660,22 @@ def _claim_assistant_request(user, scope: str, request_id: str):
                 )
             return log, True
         except IntegrityError:
-            existing = AssistantRequestLog.objects.filter(
-                user=user, scope=scope, request_id=request_id
-            ).first()
-            if existing is None:
-                continue
-            if existing.response:
-                return existing, False
-            if existing.created_at <= timezone.now() - timedelta(seconds=ASSISTANT_REQUEST_STALE_SECONDS):
-                AssistantRequestLog.objects.filter(pk=existing.pk).delete()
-                continue
-            return existing, None
+            now = timezone.now()
+            with transaction.atomic():
+                existing = AssistantRequestLog.objects.select_for_update().filter(
+                    user=user, scope=scope, request_id=request_id
+                ).first()
+                if existing is None:
+                    continue
+                if existing.response:
+                    return existing, False
+                if existing.created_at <= now - timedelta(seconds=ASSISTANT_REQUEST_STALE_SECONDS):
+                    # Tiếp quản nguyên tử (đổi created_at làm token) thay vì xóa rồi tạo lại:
+                    # tiến trình chậm cũ sẽ không ghi đè kết quả của lượt mới.
+                    existing.created_at = now
+                    existing.save(update_fields=["created_at"])
+                    return existing, True
+                return existing, None
     return None, None
 
 
@@ -1757,18 +1762,27 @@ def assistant_messages(request):
             )
 
     try:
-        result = handle_assistant_message(request.user, text)
+        result = handle_assistant_message(request.user, text, request_log=request_log)
     except ValueError as exc:
         if request_log is not None:
-            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as exc:
         if request_log is not None:
-            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
         logger.exception("Lỗi xử lý tin nhắn trợ lý truyền thông: %s", exc)
         return Response(
             {"error": "Không xử lý được tin nhắn lúc này, chị thử lại sau."},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    if result is None:
+        return Response(
+            {"error": "Tin nhắn này đang được xử lý ở một lượt khác, chị chờ một chút rồi thử lại nhé."},
+            status=status.HTTP_409_CONFLICT,
         )
 
     data = _assistant_chat_payload(
@@ -1778,15 +1792,6 @@ def assistant_messages(request):
         result.get("schedule"),
         result.get("job"),
     )
-    if request_log is not None:
-        request_log.response = {
-            "userMessageId": result["userMessage"].pk if result.get("userMessage") else None,
-            "assistantMessageId": result["assistantMessage"].pk if result.get("assistantMessage") else None,
-            "ruleId": result["rule"].pk if result.get("rule") else None,
-            "scheduleId": result["schedule"].pk if result.get("schedule") else None,
-            "jobId": result["job"].pk if result.get("job") else None,
-        }
-        request_log.save(update_fields=["response"])
     return Response(data, status=status.HTTP_201_CREATED)
 
 
@@ -1896,19 +1901,38 @@ def assistant_job_messages(request, pk: int):
             )
 
     try:
-        ack = add_message_to_job(request.user, job, text)
+        if request_log is not None:
+            with transaction.atomic():
+                locked = AssistantRequestLog.objects.select_for_update().filter(pk=request_log.pk).first()
+                if (
+                    locked is None
+                    or locked.created_at != request_log.created_at
+                    or locked.response
+                ):
+                    return Response(
+                        {"error": "Chỉ đạo này đang được xử lý ở một lượt khác, chị chờ một chút rồi thử lại nhé."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                ack = add_message_to_job(request.user, job, text)
+                job.refresh_from_db()
+                locked.response = {"ackId": ack.pk, "jobId": job.pk}
+                locked.save(update_fields=["response"])
+        else:
+            with transaction.atomic():
+                ack = add_message_to_job(request.user, job, text)
+            job.refresh_from_db()
     except ValueError as exc:
         if request_log is not None:
-            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception:
         if request_log is not None:
-            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
         raise
-    job.refresh_from_db()
-    if request_log is not None:
-        request_log.response = {"ackId": ack.pk, "jobId": job.pk}
-        request_log.save(update_fields=["response"])
     return Response(
         {
             "ack": _serialize_agent_message(ack),

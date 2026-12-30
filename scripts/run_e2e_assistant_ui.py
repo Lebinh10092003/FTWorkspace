@@ -392,7 +392,27 @@ def save_stage(page, stage: str, theme: str, anchor: str, *, job_textarea: bool 
             scroll_to(page, anchor)
         issues = []
         if width == 390:
+            # Đo thêm ở vị trí cuộn mặc định và khi ô nhập đang focus (browser tự cuộn vào trong).
+            page.evaluate("() => window.scrollTo(0, 0)")
+            page.wait_for_timeout(150)
             issues = collect_mobile_issues(page, check_job_textarea=job_textarea)
+            focus_sel = JOB_TEXTAREA if job_textarea else CHAT_TEXTAREA
+            focus_loc = page.locator(focus_sel).first
+            if focus_loc.count() > 0 and focus_loc.is_visible():
+                focus_loc.focus()
+                page.wait_for_timeout(200)
+                issues += [
+                    f"Khi focus ô nhập: {msg}"
+                    for msg in collect_mobile_issues(page, check_job_textarea=job_textarea)
+                ]
+            # Quay lại vị trí cuộn của mốc chụp để đo lần nữa.
+            if anchor == JOB_DETAIL:
+                page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+                page.wait_for_timeout(350)
+            else:
+                scroll_to(page, anchor)
+                page.wait_for_timeout(150)
+            issues += collect_mobile_issues(page, check_job_textarea=job_textarea)
             if expect_progress:
                 progress = page.locator('[data-testid="assistant-job-progress"]').first
                 if progress.count() == 0:

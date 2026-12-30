@@ -160,3 +160,38 @@ Backend publishing giữ nguyên so với nền ở commit `55b2832`; các thay 
 - Idempotency áp cho 2 đường gửi có nút "Thử lại": chat chính (`/assistant/messages/`) và chỉ đạo trong phiếu (`/assistant/jobs/<id>/messages/`). Các nút thêm/sửa quy tắc, lịch ở cột phải không có nút "Thử lại".
 - Nếu tiến trình chết giữa chừng sau khi đã tạo log (chưa kịp lưu kết quả), thử lại trong 90 giây đầu nhận 409 "đang được xử lý"; sau 90 giây hệ thống cho xử lý lại.
 - Hai nút nổi `Túi đồ` và `Trợ lý AI Workspace` là FAB toàn cục của Workspace, vẫn nổi khi cuộn trang (có thể nằm trên thẻ Quy tắc/Lịch như mọi trang khác); riêng ô nhập/nút Gửi của chat và phiếu đã được đệm và E2E chứng minh không bị che ở 390×844.
+
+---
+
+# Sửa lỗi review vòng 3 (30/12/2026)
+
+Nền: `ops/jobs/30032217-hq/repo` (nhánh `task/job-30032217-hq`), đọc `../REVIEW.md`.
+
+## Từng mục review
+
+| # | Mức | Nội dung | Trạng thái | Bằng chứng / ghi chú |
+|---|---|---|---|---|
+| 1 | Phạm vi | Review bản cũ thiếu dán `views.py`, `AssistantPanel.tsx`, E2E, `deploy.sh`, `package.json` | ĐẠT (đã xem trực tiếp toàn bộ file trong repo) | Làm trực tiếp trên repo đầy đủ; các mục dưới đã sửa/kiểm trong repo. |
+| 2 | Cao | Chỉ đạo khi phiếu đang chạy bị worker ghi đè `steps` cũ (`process_job`/`add_message_to_job`) | ĐẠT | `coordinator.py`: `add_message_to_job` khóa dòng (`select_for_update`), đọc lại `steps`, gộp bước `followup-N`; worker đọc lại `steps` dưới khóa trước mỗi bước và khi chốt phiếu (`_update_running_step`, `_finalize_running_job`), gộp theo `key` thay vì ghi đè cả mảng; bước mới chạy ngay khi phiếu đang chạy hoặc requeue `queued` khi phiếu đã done/failed. Test: `test_followup_merges_live_steps_and_is_not_overwritten_by_stale_object`, `test_followup_while_running_is_processed_and_requeued_after_done`. |
+| 3 | Vừa | `views.py` quá 90s chạy lại có thể sinh trùng; cần ghi bản ghi + log nguyên tử | ĐẠT | `coordinator.py` `_commit_assistant_turn`: mọi bản ghi của lượt chat và `AssistantRequestLog.response` ghi trong cùng `transaction.atomic()` (AI gọi ngoài transaction); `views.py`: tiếp quản log quá hạn bằng cập nhật nguyên tử `created_at` làm token thay vì xóa/tạo lại; lượt chậm cũ không ghi đè được sau khi bị tiếp quản. `assistant_job_messages` cũng ghi chỉ đạo + log cùng transaction. Test: `test_assistant_turn_records_and_log_commit_atomically` (lỗi giữa chừng sau khi tạo lịch → rollback, không còn lịch/tin/log; thử lại chỉ 1 lịch), `test_slow_stale_worker_cannot_commit_after_takeover`. |
+| 4 | Vừa | `detect_teach_rule`: "Đúng rồi, cảm ơn em" bị lưu thành quy tắc | ĐẠT | `coordinator.py`: mẫu `^dung` loại các câu đồng ý (`dung roi/vay/a/nhe/nha/phai/cam on/lun`) ở cả `detect_teach_rule` và `looks_like_rule_attempt`. Test: `test_teach_rule_does_not_save_agreement` (không tạo `AgentRule`, đi luồng chat bình thường). |
+| 5 | Vừa | `parse_schedule_command`: "Soạn cả tuần bài nhắc thi thứ 7" bị hiểu là đặt lịch | ĐẠT | `coordinator.py`: loại câu giao việc soạn hàng loạt/cụm "bài nhắc"; chỉ nhận đặt lịch khi có động từ đặt lịch hoặc "nhắc tôi/em/chị..." / câu bắt đầu bằng "nhắc". Test: `test_schedule_command_does_not_treat_weekly_job_as_schedule` (không tạo lịch, tạo phiếu `weekly_drafts`). |
+| 6 | Vừa | `package-lock.json` +6247/−2694 so với `package.json` +3 dòng | ĐẠT (đã giải thích) | Đối chiếu 2 bản lockfile bằng script: **0 gói bị xóa**, **181 gói mới** (từ `@assistant-ui/react`, `@assistant-ui/react-markdown`, `remark-gfm` và các phụ thuộc radix-ui/streamdown…), chỉ **3 gói cũ đổi phiên bản vá**: `@floating-ui/core` 1.8.0→1.8.1, `@floating-ui/dom` 1.8.0→1.8.1, `@floating-ui/utils` 0.2.12→0.2.13 (npm kéo bản vá thỏa range khi thêm phụ thuộc mới). Phần lớn dòng +/− còn lại là npm sắp xếp lại thứ tự key trong lockfile; không nâng/đổi phiên bản lớn ngoài ý muốn. |
+| 7 | Vừa | Node trên VPS chưa xác nhận | KHÔNG ĐẠT / CHƯA KIỂM CHỨNG (ngoài quyền) | Không SSH VPS theo quy tắc AGENTS. Đã kiểm tại máy build: `node -v` = `v22.23.4`, `npm` = `10.9.9`; CI dùng Node 22, Dockerfile `node:22-alpine`; `deploy.sh` đã có chốt dừng nếu Node < 22. **Chủ cần chạy `node -v` trên VPS (cần ≥ 22) trước khi đẩy `main`.** |
+| 8 | Thấp | FAB có thể đè nội dung khi cuộn; E2E chỉ đo ở vị trí cuộn đã chọn | ĐẠT (sửa + bổ sung kiểm) | `AssistantPanel.tsx`: ô nhập thêm `scroll-mb-[calc(6rem+env(safe-area-inset-bottom,0px))]` để khi focus trình duyệt cuộn ô nhập lên trên thanh dưới/FAB. `scripts/run_e2e_assistant_ui.py`: mỗi mốc mobile 390 đo thêm ở vị trí cuộn mặc định (top 0) và sau khi focus ô nhập, rồi mới đo lại ở vị trí mốc chụp. **Chưa chạy lại script Playwright sau sửa đổi này** (đã `py_compile`; test publishing/tsc/lint đạt). |
+| 9 | Thấp | `_assistant_context_lines` đếm nháp chờ duyệt của mọi người dùng | ĐẠT | `coordinator.py`: chỉ đếm `PostPlan` chờ duyệt có biến thể trên kênh người dùng được xem (`accessible_channels`) hoặc do chính người đó tạo. Test: `test_context_pending_drafts_count_respects_channel_access`. |
+
+## File đã đổi (vòng 3)
+
+- `backend/publishing/coordinator.py`: gộp `steps` dưới khóa, worker đọc lại `steps`, requeue bước chỉ đạo; ghi bản ghi + log nguyên tử; sửa nhận diện quy tắc/đặt lịch; lọc nháp theo quyền kênh.
+- `backend/publishing/views.py`: tiếp quản log nguyên tử theo token `created_at`; gọi `handle_assistant_message(..., request_log=...)`; ghi chỉ đạo trong phiếu + log cùng transaction.
+- `backend/publishing/test_agent_gd1b.py`: thêm `ReviewRound3FixTests` (7 test).
+- `src/components/publishing/AssistantPanel.tsx`: `scroll-margin-bottom` cho ô nhập.
+- `scripts/run_e2e_assistant_ui.py`: đo bố cục mobile thêm ở vị trí cuộn mặc định và khi focus ô nhập.
+- `KET-QUA.md`: mục này.
+
+## Kiểm chứng đã chạy
+
+- `/tmp/ftvenv/bin/python manage.py test publishing`: **112 tests OK**.
+- `npx tsc --noEmit`: exit 0.
+- `npm run lint`: exit 0 (0 errors, 856 warnings sẵn có).

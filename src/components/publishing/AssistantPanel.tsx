@@ -454,7 +454,7 @@ const ChatThread: React.FC<ChatThreadProps> = ({
             submitMode="enter"
             placeholder={placeholder}
             aria-label={inputLabel}
-            className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0B72CE] resize-none"
+            className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0B72CE] resize-none scroll-mb-[calc(6rem+env(safe-area-inset-bottom,0px))]"
           />
           <ComposerSendButton label={sendLabel} compact={compact} />
         </ComposerPrimitive.Root>

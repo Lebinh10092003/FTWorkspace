@@ -860,3 +860,181 @@ class AssistantRetryIdempotencyTests(AssistantGd1bBase):
         res = self.post_chat_with_id("giọng nhẹ hơn", "retry-inflight")
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         self.assertEqual(AgentRule.objects.filter(user=self.user).count(), 1)
+
+
+class ReviewRound3FixTests(AssistantGd1bBase):
+    """Sửa lỗi review vòng 3: race steps, ghi log nguyên tử, nhận diện câu, quyền kênh."""
+
+    def test_followup_merges_live_steps_and_is_not_overwritten_by_stale_object(self):
+        job = CoordinatorJob.objects.create(
+            user=self.user,
+            title="Phân tích bình luận",
+            job_type=CoordinatorJob.TYPE_INBOX_ANALYSIS,
+            status=CoordinatorJob.STATUS_RUNNING,
+            payload={"text": "Hay quá!"},
+            steps=[
+                {"key": "split", "label": "Tách", "status": "running", "detail": ""},
+                {"key": "analyze", "label": "Phân tích", "status": "pending", "detail": ""},
+            ],
+        )
+        # Giả lập worker vừa ghi tiến độ mới trong lúc người dùng còn giữ bản cũ `stale`.
+        stale = CoordinatorJob.objects.get(pk=job.pk)
+        CoordinatorJob.objects.filter(pk=job.pk).update(
+            steps=[
+                {"key": "split", "label": "Tách", "status": "done", "detail": "xong"},
+                {"key": "analyze", "label": "Phân tích", "status": "done", "detail": "xong"},
+            ]
+        )
+        coordinator.add_message_to_job(self.user, stale, "Thêm bài nhắc lịch thi")
+        stale.refresh_from_db()
+        keys = [step["key"] for step in stale.steps]
+        self.assertEqual(keys, ["split", "analyze", "followup-2"])
+        self.assertEqual([step["status"] for step in stale.steps], ["done", "done", "pending"])
+        self.assertEqual(stale.status, CoordinatorJob.STATUS_RUNNING)
+
+    def test_followup_while_running_is_processed_and_requeued_after_done(self):
+        job = CoordinatorJob.objects.create(
+            user=self.user,
+            title="Phân tích bình luận",
+            job_type=CoordinatorJob.TYPE_INBOX_ANALYSIS,
+            status=CoordinatorJob.STATUS_QUEUED,
+            payload={"text": "Hay quá!"},
+            steps=[
+                {"key": "split", "label": "Tách", "status": "pending", "detail": ""},
+                {"key": "analyze", "label": "Phân tích", "status": "pending", "detail": ""},
+            ],
+        )
+
+        def mid_run_inbox(job_obj, step, user_obj):
+            if step["key"] == "split":
+                coordinator.add_message_to_job(self.user, job_obj, "Thêm bài nhắc lịch thi")
+            return "đã xong"
+
+        def follow_up(job_obj, step, user_obj):
+            return "đã làm theo chỉ đạo"
+
+        with patch("publishing.coordinator._execute_inbox_step", side_effect=mid_run_inbox), patch(
+            "publishing.coordinator._execute_follow_up_step", side_effect=follow_up
+        ):
+            coordinator.process_job(job)
+        job.refresh_from_db()
+        self.assertEqual(job.status, CoordinatorJob.STATUS_DONE)
+        self.assertEqual([step["status"] for step in job.steps], ["done", "done", "done"])
+        self.assertTrue(job.steps[-1]["key"].startswith("followup-"))
+        self.assertEqual(job.steps[-1]["detail"], "đã làm theo chỉ đạo")
+
+        # Gửi chỉ đạo sau khi phiếu đã xong: requeue và bước mới được chạy lại.
+        coordinator.add_message_to_job(self.user, job, "Sửa lại bài")
+        job.refresh_from_db()
+        self.assertEqual(job.status, CoordinatorJob.STATUS_QUEUED)
+        self.assertEqual(job.steps[-1]["status"], "pending")
+        with patch("publishing.coordinator._execute_follow_up_step", return_value="đã sửa"):
+            coordinator.process_pending_jobs()
+        job.refresh_from_db()
+        self.assertEqual(job.status, CoordinatorJob.STATUS_DONE)
+        self.assertEqual(job.steps[-1]["detail"], "đã sửa")
+
+    def test_teach_rule_does_not_save_agreement(self):
+        self.assertIsNone(coordinator.detect_teach_rule("Đúng rồi, cảm ơn em"))
+        with patch(
+            "publishing.coordinator.execute_ai_command", return_value="Dạ, có gì chị cứ nhắn em."
+        ) as mock_ai:
+            res = self.post_chat("Đúng rồi, cảm ơn em")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(mock_ai.call_count, 1)
+        self.assertIsNone(res.json()["rule"])
+        self.assertEqual(AgentRule.objects.filter(user=self.user).count(), 0)
+        self.assertNotIn("chưa lưu", res.json()["reply"].lower())
+
+    def test_schedule_command_does_not_treat_weekly_job_as_schedule(self):
+        self.assertIsNone(coordinator.parse_schedule_command("Soạn cả tuần bài nhắc thi thứ 7"))
+        res = self.post_chat("Soạn cả tuần bài nhắc thi thứ 7")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(res.json()["schedule"])
+        self.assertIsNotNone(res.json()["job"])
+        self.assertEqual(res.json()["job"]["jobType"], CoordinatorJob.TYPE_WEEKLY_DRAFTS)
+        self.assertEqual(AgentSchedule.objects.filter(user=self.user, is_default=False).count(), 0)
+
+    def test_assistant_turn_records_and_log_commit_atomically(self):
+        real_save_message = coordinator.save_message
+        calls = {"count": 0}
+
+        def flaky_save_message(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise RuntimeError("lỗi giữa chừng sau khi tạo lịch")
+            return real_save_message(*args, **kwargs)
+
+        text = "8h sáng thứ 2 nhắc tôi kế hoạch tuần"
+        with patch("publishing.coordinator.save_message", side_effect=flaky_save_message):
+            failed = self.client.post(
+                "/api/publishing/assistant/messages/",
+                {"message": text, "clientRequestId": "atomic-schedule-1"},
+                format="json",
+            )
+        self.assertEqual(failed.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(AgentSchedule.objects.filter(user=self.user, is_default=False).count(), 0)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 0)
+        self.assertFalse(AssistantRequestLog.objects.filter(request_id="atomic-schedule-1").exists())
+
+        # Thử lại sau lỗi giữa chừng: chỉ một lịch, một cặp tin.
+        retried = self.client.post(
+            "/api/publishing/assistant/messages/",
+            {"message": text, "clientRequestId": "atomic-schedule-1"},
+            format="json",
+        )
+        self.assertEqual(retried.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(AgentSchedule.objects.filter(user=self.user, is_default=False).count(), 1)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 2)
+
+    def test_slow_stale_worker_cannot_commit_after_takeover(self):
+        stale_log = AssistantRequestLog.objects.create(
+            user=self.user, scope=AssistantRequestLog.SCOPE_ASSISTANT,
+            request_id="slow-takeover", response={},
+        )
+        stale_token = stale_log.created_at
+        AssistantRequestLog.objects.filter(pk=stale_log.pk).update(
+            created_at=timezone.now() - timedelta(minutes=5)
+        )
+        stale_log.refresh_from_db()
+
+        res = self.client.post(
+            "/api/publishing/assistant/messages/",
+            {"message": "giọng nhẹ hơn", "clientRequestId": "slow-takeover"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        # Tiến trình chậm cũ (token cũ) tỉnh dậy ghi kết quả: phải bị chặn, không sinh trùng.
+        late_result = coordinator.handle_assistant_message(
+            self.user, "giọng nhẹ hơn", request_log=stale_log
+        )
+        self.assertIsNone(late_result)
+        self.assertEqual(AgentRule.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 2)
+        self.assertNotEqual(stale_log.created_at, stale_token)
+
+    def test_context_pending_drafts_count_respects_channel_access(self):
+        other_channel = PublishChannel.objects.create(
+            owner=self.other_user,
+            name="Page nguoi khac",
+            kind=PublishChannel.KIND_MANUAL_FB_GROUP,
+            link_url="https://facebook.com/other",
+            is_shared=False,
+        )
+        hidden_plan = PostPlan.objects.create(
+            title="Nháp kín", base_content="x", creator=self.other_user,
+            status=PostPlan.STATUS_PENDING_APPROVAL,
+        )
+        PostVariant.objects.create(plan=hidden_plan, channel=other_channel, content="x")
+        shared_plan = PostPlan.objects.create(
+            title="Nháp chung", base_content="y", creator=self.other_user,
+            status=PostPlan.STATUS_PENDING_APPROVAL,
+        )
+        PostVariant.objects.create(plan=shared_plan, channel=self.channel, content="y")
+
+        with patch(
+            "publishing.coordinator.execute_ai_command", return_value="ok"
+        ) as mock_ai:
+            self.post_chat("Tư vấn giúp em hôm nay đăng gì")
+        prompt = mock_ai.call_args.args[0]
+        self.assertIn("Số nháp đang chờ duyệt: 1", prompt)

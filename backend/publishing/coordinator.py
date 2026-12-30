@@ -31,6 +31,7 @@ from .models import (
     AgentMessage,
     AgentRule,
     AgentSchedule,
+    AssistantRequestLog,
     CoordinatorJob,
     PostPlan,
     PostVariant,
@@ -160,7 +161,7 @@ def detect_teach_rule(text: str) -> Optional[str]:
         r"\bmoi bai\b",
         r"\btat ca (?:cac )?bai\b",
         r"\bluon (?:co|them|nho|viet|dung|chen)\b",
-        r"^\s*(?:dung|khong duoc|khong nen)\b",
+        r"^\s*(?:dung(?!\s+(?:roi|vay|a|nhe|nha|phai|cam on|lun))|khong duoc|khong nen)\b",
         r"\b(?:giong|van phong|cach viet|bai viet|do dai)\b.{0,40}\b(?:hon|nhe|ngan|dai|than thien|trang trong|gan gui|tre trung)\b",
         r"\b(?:viet|soan|dang)\b.{0,30}\b(?:ngan hon|dai hon|nhe hon|trang trong hon|than thien hon|gan gui hon|tre trung hon)\b",
     )
@@ -191,7 +192,7 @@ _RULE_ATTEMPT_PATTERNS = (
     r"\bphai\b",
     r"\bhan che\b",
     r"\btranh\b",
-    r"^\s*(?:dung|khong)\b",
+    r"^\s*(?:(?:dung)(?!\s+(?:roi|vay|a|nhe|nha|phai|cam on|lun))\b|khong\b)",
     r"\b(?:giong|van phong|cach viet|do dai|style)\b",
     r"\b(?:viet|soan|dang|lam)\b.{0,30}\b(?:ngan hon|dai hon|nhe hon|trang trong hon|than thien hon|gan gui hon|tre trung hon|ngan gon|don gian hon)\b",
 )
@@ -252,7 +253,20 @@ def parse_schedule_command(text: str) -> Optional[Dict[str, Any]]:
     if not raw:
         return None
     folded = fold_text(raw)
-    if not any(key in folded for key in ("nhac", "dat lich", "hen gio", "lich dinh ky")):
+    # Câu giao việc soạn hàng loạt (vd "Soạn cả tuần bài nhắc thi thứ 7") không phải đặt lịch,
+    # dù có chữ "nhắc" và thứ trong tuần. Để luồng giao việc dài xử lý.
+    looks_like_job = (
+        ("ca tuan" in folded or "ca 7 ngay" in folded or "7 bai" in folded or "bay bai" in folded)
+        and any(key in folded for key in ("soan", "len", "lap", "viet"))
+    ) or bool(re.search(r"\b(?:bai|mau|noi dung|chu de)\s+nhac\b", folded))
+    if looks_like_job:
+        return None
+    has_schedule_verb = (
+        any(key in folded for key in ("dat lich", "hen gio", "lich dinh ky"))
+        or bool(re.search(r"(?<![a-z0-9])nhac\s+(?:toi|minh|em|chi|anh)\b", folded))
+        or bool(re.match(r"^\s*nhac\b", folded))
+    )
+    if not has_schedule_verb:
         return None
 
     weekday = _find_weekday(folded)
@@ -455,105 +469,192 @@ def _initial_steps_for_job(job_type: str, payload: Dict[str, Any], channels: Lis
 # ==============================================================================
 
 def _assistant_context_lines(user: UserProfile) -> List[str]:
+    from django.db.models import Q
+
     lines: List[str] = []
     channels = accessible_channels(user)
+    channel_ids = [ch.id for ch in channels]
     lines.append(f"Số Page/Group đang quản lý: {len(channels)}")
-    pending = PostPlan.objects.filter(status=PostPlan.STATUS_PENDING_APPROVAL).count()
+    # Chỉ đếm nháp chờ duyệt nằm trên kênh người dùng được xem (hoặc do chính họ tạo).
+    pending = (
+        PostPlan.objects.filter(status=PostPlan.STATUS_PENDING_APPROVAL)
+        .filter(Q(variants__channel_id__in=channel_ids) | Q(creator=user))
+        .distinct()
+        .count()
+    )
     lines.append(f"Số nháp đang chờ duyệt: {pending}")
     open_jobs = CoordinatorJob.objects.filter(user=user, status__in=[CoordinatorJob.STATUS_QUEUED, CoordinatorJob.STATUS_RUNNING]).count()
     lines.append(f"Số phiếu đang chạy: {open_jobs}")
     return lines
 
 
-def handle_assistant_message(user: UserProfile, text: str) -> Dict[str, Any]:
-    """Lưu tin nhắn người dùng, điều phối (dạy quy tắc / đặt lịch / tạo phiếu / trả lời)."""
+def _assistant_turn_result(
+    *,
+    user_message: Optional[AgentMessage],
+    assistant_message: Optional[AgentMessage] = None,
+    rule: Optional[AgentRule] = None,
+    job: Optional[CoordinatorJob] = None,
+    schedule: Optional[AgentSchedule] = None,
+) -> Dict[str, Any]:
+    return {
+        "userMessage": user_message,
+        "assistantMessage": assistant_message,
+        "rule": rule,
+        "job": job,
+        "schedule": schedule,
+    }
+
+
+def _commit_assistant_turn(request_log, mutate) -> Optional[Dict[str, Any]]:
+    """Ghi các bản ghi của lượt chat + kết quả vào AssistantRequestLog trong CÙNG transaction.
+
+    Không gọi AI trong transaction. Nếu log đã có kết quả hoặc đã bị lượt khác tiếp quản
+    (quá 90 giây) thì không ghi gì để tránh sinh trùng, trả về None.
+    """
+    with transaction.atomic():
+        if request_log is not None:
+            locked = AssistantRequestLog.objects.select_for_update().filter(pk=request_log.pk).first()
+            if (
+                locked is None
+                or locked.created_at != request_log.created_at
+                or locked.response
+            ):
+                return None
+        result = mutate()
+        if request_log is not None:
+            refs = {
+                "userMessageId": result["userMessage"].pk if result.get("userMessage") else None,
+                "assistantMessageId": result["assistantMessage"].pk if result.get("assistantMessage") else None,
+                "ruleId": result["rule"].pk if result.get("rule") else None,
+                "scheduleId": result["schedule"].pk if result.get("schedule") else None,
+                "jobId": result["job"].pk if result.get("job") else None,
+            }
+            updated = AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).update(response=refs)
+            if not updated:
+                transaction.set_rollback(True)
+                return None
+        return result
+
+
+def handle_assistant_message(
+    user: UserProfile, text: str, *, request_log=None
+) -> Optional[Dict[str, Any]]:
+    """Lưu tin nhắn người dùng, điều phối (dạy quy tắc / đặt lịch / tạo phiếu / trả lời).
+
+    Các bản ghi của lượt này và `request_log.response` được ghi cùng một transaction
+    (lời gọi AI nằm ngoài transaction). Trả về None nếu lượt này đã bị lượt thử lại tiếp quản.
+    """
     message_text = str(text or "").strip()
     if not message_text:
         raise ValueError("Tin nhắn không được để trống.")
     ensure_default_schedule(user)
-    user_message = save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_CHAT)
-    result: Dict[str, Any] = {
-        "userMessage": user_message,
-        "assistantMessage": None,
-        "rule": None,
-        "job": None,
-        "schedule": None,
-    }
+
+    def save_user_message() -> AgentMessage:
+        return save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_CHAT)
 
     # 1. Đặt lịch định kỳ
     parsed_schedule = parse_schedule_command(message_text)
     if parsed_schedule:
-        schedule = AgentSchedule.objects.create(
-            user=user,
-            title=parsed_schedule["title"],
-            prompt=parsed_schedule["prompt"],
-            schedule_type=parsed_schedule["schedule_type"],
-            weekday=parsed_schedule["weekday"],
-            time_of_day=parsed_schedule["time_of_day"],
-            action=parsed_schedule["action"],
-            is_default=False,
-            is_active=True,
-        )
-        reply = f"Đã đặt lịch: {describe_schedule(schedule)} — nhắc chị «{schedule.prompt}»."
-        assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_SCHEDULE)
-        result.update({"assistantMessage": assistant, "schedule": schedule})
-        return result
+        def commit_schedule():
+            user_message = save_user_message()
+            schedule = AgentSchedule.objects.create(
+                user=user,
+                title=parsed_schedule["title"],
+                prompt=parsed_schedule["prompt"],
+                schedule_type=parsed_schedule["schedule_type"],
+                weekday=parsed_schedule["weekday"],
+                time_of_day=parsed_schedule["time_of_day"],
+                action=parsed_schedule["action"],
+                is_default=False,
+                is_active=True,
+            )
+            reply = f"Đã đặt lịch: {describe_schedule(schedule)} — nhắc chị «{schedule.prompt}»."
+            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_SCHEDULE)
+            return _assistant_turn_result(
+                user_message=user_message, assistant_message=assistant, schedule=schedule
+            )
+
+        return _commit_assistant_turn(request_log, commit_schedule)
 
     # 2. Dạy quy tắc / chỉnh giọng
     rule_text = detect_teach_rule(message_text)
     if rule_text:
-        rule, created = create_or_get_rule(user, rule_text, source=AgentRule.SOURCE_CHAT)
-        if created:
-            reply = f"Đã ghi nhớ quy tắc: «{rule.content}». Em sẽ áp dụng khi soạn bài lần sau."
-        else:
-            reply = f"Quy tắc «{rule.content}» em đã ghi nhớ rồi, lần soạn sau vẫn áp dụng."
-        assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_RULE)
-        result.update({"assistantMessage": assistant, "rule": rule})
-        return result
+        def commit_rule():
+            user_message = save_user_message()
+            rule, created = create_or_get_rule(user, rule_text, source=AgentRule.SOURCE_CHAT)
+            if created:
+                reply = f"Đã ghi nhớ quy tắc: «{rule.content}». Em sẽ áp dụng khi soạn bài lần sau."
+            else:
+                reply = f"Quy tắc «{rule.content}» em đã ghi nhớ rồi, lần soạn sau vẫn áp dụng."
+            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_RULE)
+            return _assistant_turn_result(
+                user_message=user_message, assistant_message=assistant, rule=rule
+            )
+
+        return _commit_assistant_turn(request_log, commit_rule)
+
     if looks_like_rule_attempt(message_text):
-        reply = (
-            "Em chưa lưu câu này thành quy tắc. Chị nói rõ hơn theo dạng «Từ giờ ...», "
-            "«Ghi nhớ: ...» hoặc «Bài nào cũng ...» để em lưu vào mục Quy tắc nhé."
-        )
-        assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_RULE)
-        result["assistantMessage"] = assistant
-        return result
+        def commit_rule_attempt():
+            user_message = save_user_message()
+            reply = (
+                "Em chưa lưu câu này thành quy tắc. Chị nói rõ hơn theo dạng «Từ giờ ...», "
+                "«Ghi nhớ: ...» hoặc «Bài nào cũng ...» để em lưu vào mục Quy tắc nhé."
+            )
+            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_RULE)
+            return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+        return _commit_assistant_turn(request_log, commit_rule_attempt)
 
     # 3. Việc dài -> tạo phiếu ẩn giao agent nền
     job_request = detect_job_request(user, message_text)
     if job_request:
         if job_request["job_type"] == CoordinatorJob.TYPE_WEEKLY_DRAFTS and not job_request["channels"]:
-            reply = "Chưa có Page/Group nào đang bật để soạn nháp. Chị thêm Page/Group trước hoặc nói rõ tên kênh nhé."
-            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB)
-            result["assistantMessage"] = assistant
-            return result
-        if job_request["job_type"] == CoordinatorJob.TYPE_INBOX_ANALYSIS and not str(job_request["payload"].get("text") or "").strip():
-            reply = "Chị dán nội dung bình luận/tin nhắn cần phân tích vào sau dấu hai chấm hoặc xuống dòng nhé."
-            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB)
-            result["assistantMessage"] = assistant
-            return result
-        steps = _initial_steps_for_job(job_request["job_type"], job_request["payload"], job_request.get("channels", []))
-        job = CoordinatorJob.objects.create(
-            user=user,
-            title=job_request["title"],
-            request_text=message_text,
-            job_type=job_request["job_type"],
-            status=CoordinatorJob.STATUS_QUEUED,
-            steps=steps,
-            payload=job_request["payload"],
-        )
-        reply = (
-            f"Đã nhận việc «{job.title}». Em giao agent nền xử lý (phiếu #{job.id}); "
-            "chị theo dõi tiến độ trong danh sách phiếu, xong em sẽ báo ngay tại đây."
-        )
-        assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB, job=job)
-        result.update({"assistantMessage": assistant, "job": job})
-        return result
+            def commit_no_channel():
+                user_message = save_user_message()
+                reply = "Chưa có Page/Group nào đang bật để soạn nháp. Chị thêm Page/Group trước hoặc nói rõ tên kênh nhé."
+                assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB)
+                return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
 
-    # 4. Trò chuyện thường -> AI trả lời qua lớp AI sẵn có
+            return _commit_assistant_turn(request_log, commit_no_channel)
+        if job_request["job_type"] == CoordinatorJob.TYPE_INBOX_ANALYSIS and not str(job_request["payload"].get("text") or "").strip():
+            def commit_no_inbox_text():
+                user_message = save_user_message()
+                reply = "Chị dán nội dung bình luận/tin nhắn cần phân tích vào sau dấu hai chấm hoặc xuống dòng nhé."
+                assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB)
+                return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+            return _commit_assistant_turn(request_log, commit_no_inbox_text)
+
+        def commit_job():
+            user_message = save_user_message()
+            steps = _initial_steps_for_job(
+                job_request["job_type"], job_request["payload"], job_request.get("channels", [])
+            )
+            job = CoordinatorJob.objects.create(
+                user=user,
+                title=job_request["title"],
+                request_text=message_text,
+                job_type=job_request["job_type"],
+                status=CoordinatorJob.STATUS_QUEUED,
+                steps=steps,
+                payload=job_request["payload"],
+            )
+            reply = (
+                f"Đã nhận việc «{job.title}». Em giao agent nền xử lý (phiếu #{job.id}); "
+                "chị theo dõi tiến độ trong danh sách phiếu, xong em sẽ báo ngay tại đây."
+            )
+            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB, job=job)
+            return _assistant_turn_result(
+                user_message=user_message, assistant_message=assistant, job=job
+            )
+
+        return _commit_assistant_turn(request_log, commit_job)
+
+    # 4. Trò chuyện thường -> AI trả lời qua lớp AI sẵn có (gọi AI ngoài transaction)
     history = list(
         AgentMessage.objects.filter(user=user)
-        .exclude(pk=user_message.pk)
         .order_by("-created_at", "-id")[:12]
     )
     history.reverse()
@@ -576,9 +677,13 @@ def handle_assistant_message(user: UserProfile, text: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning("Trợ lý truyền thông chưa gọi được AI: %s", exc)
         reply = "Em chưa gọi được bộ não AI lúc này, chị thử lại sau ít phút nhé. Các quy tắc và lịch chị đã dạy em vẫn giữ nguyên."
-    assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply[:4000], kind=AgentMessage.KIND_CHAT)
-    result["assistantMessage"] = assistant
-    return result
+
+    def commit_chat():
+        user_message = save_user_message()
+        assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply[:4000], kind=AgentMessage.KIND_CHAT)
+        return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+    return _commit_assistant_turn(request_log, commit_chat)
 
 
 # ==============================================================================
@@ -589,43 +694,43 @@ def add_message_to_job(user: UserProfile, job: CoordinatorJob, text: str) -> Age
     message_text = str(text or "").strip()
     if not message_text:
         raise ValueError("Nội dung chỉ đạo không được để trống.")
-    if job.status == CoordinatorJob.STATUS_CANCELLED:
-        raise ValueError("Phiếu này đã hủy, không thể gửi thêm chỉ đạo.")
-    steps = list(job.steps or [])
-    steps.append({
-        "key": f"followup-{len(steps)}",
-        "label": f"Xử lý chỉ đạo: {message_text[:80]}",
-        "instruction": message_text,
-        "status": "pending",
-        "detail": "",
-    })
-    requeue = job.status in (CoordinatorJob.STATUS_DONE, CoordinatorJob.STATUS_FAILED)
-    new_status = CoordinatorJob.STATUS_QUEUED if requeue else job.status
-    updated = CoordinatorJob.objects.filter(pk=job.pk).exclude(
-        status=CoordinatorJob.STATUS_CANCELLED
-    ).update(
-        steps=steps,
-        status=new_status,
-        error_message="" if requeue else job.error_message,
-        completed_at=None if requeue else job.completed_at,
-        updated_at=timezone.now(),
-    )
-    if not updated:
-        job.refresh_from_db()
-        raise ValueError("Phiếu này đã hủy, không thể gửi thêm chỉ đạo.")
-    job.steps = steps
-    job.status = new_status
-    if requeue:
-        job.error_message = ""
-        job.completed_at = None
-    save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_JOB, job=job)
-    ack = save_message(
-        user,
-        AgentMessage.ROLE_ASSISTANT,
-        f"Đã nhận chỉ đạo trong phiếu #{job.id}, em sẽ xử lý và báo lại tại đây.",
-        kind=AgentMessage.KIND_JOB_UPDATE,
-        job=job,
-    )
+    with transaction.atomic():
+        fresh = CoordinatorJob.objects.select_for_update().filter(pk=job.pk).first()
+        if fresh is None:
+            raise ValueError("Không tìm thấy phiếu này.")
+        if fresh.status == CoordinatorJob.STATUS_CANCELLED:
+            _copy_job_state(job, fresh)
+            raise ValueError("Phiếu này đã hủy, không thể gửi thêm chỉ đạo.")
+        # Đọc lại steps mới nhất (worker có thể vừa cập nhật) rồi mới gộp bước chỉ đạo.
+        steps = list(fresh.steps or [])
+        existing_keys = {str(step.get("key") or "") for step in steps}
+        number = len(steps)
+        while f"followup-{number}" in existing_keys:
+            number += 1
+        steps.append({
+            "key": f"followup-{number}",
+            "label": f"Xử lý chỉ đạo: {message_text[:80]}",
+            "instruction": message_text,
+            "status": "pending",
+            "detail": "",
+        })
+        requeue = fresh.status in (CoordinatorJob.STATUS_DONE, CoordinatorJob.STATUS_FAILED)
+        fresh.steps = steps
+        if requeue:
+            fresh.status = CoordinatorJob.STATUS_QUEUED
+            fresh.error_message = ""
+            fresh.completed_at = None
+        fresh.updated_at = timezone.now()
+        fresh.save(update_fields=["steps", "status", "error_message", "completed_at", "updated_at"])
+        _copy_job_state(job, fresh)
+        save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_JOB, job=job)
+        ack = save_message(
+            user,
+            AgentMessage.ROLE_ASSISTANT,
+            f"Đã nhận chỉ đạo trong phiếu #{job.id}, em sẽ xử lý và báo lại tại đây.",
+            kind=AgentMessage.KIND_JOB_UPDATE,
+            job=job,
+        )
     return ack
 
 
@@ -904,6 +1009,20 @@ def _execute_follow_up_step(job: CoordinatorJob, step: Dict[str, Any], user: Use
     return reply[:2000]
 
 
+def _copy_job_state(target: CoordinatorJob, source: CoordinatorJob) -> None:
+    for field in (
+        "status",
+        "steps",
+        "result",
+        "result_summary",
+        "error_message",
+        "started_at",
+        "completed_at",
+        "updated_at",
+    ):
+        setattr(target, field, getattr(source, field))
+
+
 def _save_job_if_running(job: CoordinatorJob, **fields: Any) -> bool:
     """Conditional update: chỉ ghi khi phiếu vẫn đang RUNNING (không đè cancelled/done)."""
     fields.setdefault("updated_at", timezone.now())
@@ -912,12 +1031,108 @@ def _save_job_if_running(job: CoordinatorJob, **fields: Any) -> bool:
     )
 
 
+def _update_running_step(job: CoordinatorJob, step_key: str, *, result: Any = None, has_result: bool = False, **step_fields: Any) -> bool:
+    """Cập nhật đúng một bước trong `steps` sau khi đọc lại dưới khóa.
+
+    Gộp theo `key` thay vì ghi đè cả mảng `steps`, để bước chỉ đạo vừa được
+    `add_message_to_job` thêm vào khi worker đang chạy không bị mất.
+    """
+    def mutate(fresh: CoordinatorJob) -> None:
+        steps = list(fresh.steps or [])
+        for index, step in enumerate(steps):
+            if str(step.get("key") or "") == step_key:
+                steps[index] = {**step, **step_fields}
+                break
+        fresh.steps = steps
+        if has_result:
+            fresh.result = result
+
+    return _update_running_job(job, mutate)
+
+
+def _update_running_job(job: CoordinatorJob, mutate) -> bool:
+    with transaction.atomic():
+        fresh = CoordinatorJob.objects.select_for_update().filter(pk=job.pk).first()
+        if fresh is None or fresh.status != CoordinatorJob.STATUS_RUNNING:
+            if fresh is not None:
+                _copy_job_state(job, fresh)
+            return False
+        mutate(fresh)
+        fresh.updated_at = timezone.now()
+        fresh.save(
+            update_fields=[
+                "status",
+                "steps",
+                "result",
+                "result_summary",
+                "error_message",
+                "completed_at",
+                "updated_at",
+            ]
+        )
+        _copy_job_state(job, fresh)
+        return True
+
+
+def _finalize_running_job(
+    job: CoordinatorJob,
+    *,
+    now: datetime,
+    done_count: int,
+    failed_messages: List[str],
+    had_pending: bool,
+) -> str:
+    """Chốt phiếu trong transaction; trả 'finished' / 'pending' (có bước mới) / 'stopped'."""
+    with transaction.atomic():
+        fresh = CoordinatorJob.objects.select_for_update().filter(pk=job.pk).first()
+        if fresh is None:
+            return "stopped"
+        if fresh.status != CoordinatorJob.STATUS_RUNNING:
+            _copy_job_state(job, fresh)
+            return "stopped"
+        steps_now = list(fresh.steps or [])
+        if any(step.get("status") not in ("done", "failed") for step in steps_now):
+            _copy_job_state(job, fresh)
+            return "pending"
+        if not had_pending and done_count == 0 and not failed_messages:
+            summary = fresh.result_summary or "Phiếu đã xử lý xong."
+            fresh.status = CoordinatorJob.STATUS_DONE
+            fresh.completed_at = now
+            fresh.result_summary = summary
+        else:
+            if done_count == 0 and failed_messages:
+                final_status = CoordinatorJob.STATUS_FAILED
+                error_message = "; ".join(failed_messages)[:2000]
+                result_summary = f"Phiếu chưa hoàn tất: {error_message}"
+            else:
+                final_status = CoordinatorJob.STATUS_DONE
+                error_message = "; ".join(failed_messages)[:2000] if failed_messages else ""
+                result_summary = _build_job_summary(fresh, failed_messages)
+            fresh.status = final_status
+            fresh.error_message = error_message
+            fresh.result_summary = result_summary
+            fresh.completed_at = now
+        fresh.updated_at = timezone.now()
+        fresh.save(
+            update_fields=[
+                "status",
+                "result_summary",
+                "error_message",
+                "completed_at",
+                "updated_at",
+            ]
+        )
+        _copy_job_state(job, fresh)
+        return "finished"
+
+
 def process_job(job: CoordinatorJob, *, now: Optional[datetime] = None) -> CoordinatorJob:
     """Chạy các bước còn chờ của một phiếu; không bao giờ tự đăng bài.
 
     Phiếu được nhận bằng conditional update `queued -> running` để hai worker không chạy trùng.
-    Mọi lần ghi tiến độ/trạng thái đều có điều kiện `status=running`, nên nếu người dùng hủy phiếu
-    giữa chừng thì worker dừng và không ghi đè `cancelled`.
+    Mỗi lần đọc/ghi tiến độ đều đọc lại phiếu dưới khóa và gộp theo `key` bước, nên bước
+    chỉ đạo gửi thêm khi phiếu đang chạy không bị mất; nếu phiếu bị hủy giữa chừng thì
+    worker dừng và không ghi đè `cancelled`.
     """
     now = now or timezone.now()
     old_started = job.started_at
@@ -937,22 +1152,44 @@ def process_job(job: CoordinatorJob, *, now: Optional[datetime] = None) -> Coord
     job.started_at = old_started or now
     job.error_message = ""
 
-    steps = list(job.steps or [])
+    had_pending = any(
+        step.get("status") not in ("done", "failed") for step in (job.steps or [])
+    )
     done_count = 0
     failed_messages: List[str] = []
-    pending_found = False
-    for index in range(len(steps)):
-        step = steps[index]
-        if step.get("status") in ("done", "failed"):
-            continue
-        pending_found = True
-        _mark_step(job, index, status="running", detail="")
-        if not _save_job_if_running(job, steps=job.steps):
-            job.refresh_from_db()
+
+    while True:
+        fresh = CoordinatorJob.objects.filter(pk=job.pk).first()
+        if fresh is None:
+            return job
+        if fresh.status != CoordinatorJob.STATUS_RUNNING:
+            _copy_job_state(job, fresh)
+            return job
+        steps = list(fresh.steps or [])
+        next_index = next(
+            (i for i, st in enumerate(steps) if st.get("status") not in ("done", "failed")),
+            None,
+        )
+        if next_index is None:
+            outcome = _finalize_running_job(
+                job,
+                now=now,
+                done_count=done_count,
+                failed_messages=failed_messages,
+                had_pending=had_pending,
+            )
+            if outcome == "pending":
+                continue
+            if outcome != "finished":
+                return job
+            break
+
+        step = steps[next_index]
+        step_key = str(step.get("key") or "")
+        if not _update_running_step(job, step_key, status="running", detail=""):
             return job
         try:
-            key = str(step.get("key") or "")
-            if key.startswith("followup-"):
+            if step_key.startswith("followup-"):
                 detail = _execute_follow_up_step(job, step, user)
             elif job.job_type == CoordinatorJob.TYPE_WEEKLY_DRAFTS:
                 detail = _execute_weekly_step(job, step, user)
@@ -960,54 +1197,16 @@ def process_job(job: CoordinatorJob, *, now: Optional[datetime] = None) -> Coord
                 detail = _execute_inbox_step(job, step, user)
             else:
                 raise ValueError("Loại phiếu chưa được hỗ trợ.")
-            _mark_step(job, index, status="done", detail=str(detail)[:1000])
+            step_result = {"status": "done", "detail": str(detail)[:1000]}
             done_count += 1
         except Exception as exc:
             logger.warning("Phiếu #%d lỗi bước %s: %s", job.id, step.get("key"), exc)
-            _mark_step(job, index, status="failed", detail=str(exc)[:1000])
+            step_result = {"status": "failed", "detail": str(exc)[:1000]}
             failed_messages.append(f"{step.get('label')}: {exc}")
-        if not _save_job_if_running(job, steps=job.steps, result=job.result):
-            job.refresh_from_db()
+        if not _update_running_step(job, step_key, result=job.result, has_result=True, **step_result):
             return job
-        steps = list(job.steps or [])
 
-    if not pending_found and done_count == 0 and not failed_messages:
-        # Không còn bước chờ nhưng phiếu chưa hoàn tất (ví dụ đã bị dở dang).
-        summary = job.result_summary or "Phiếu đã xử lý xong."
-        if not _save_job_if_running(
-            job,
-            status=CoordinatorJob.STATUS_DONE,
-            completed_at=now,
-            result_summary=summary,
-        ):
-            job.refresh_from_db()
-            return job
-        job.status = CoordinatorJob.STATUS_DONE
-        job.completed_at = now
-        job.result_summary = summary
-        return job
-
-    if done_count == 0 and failed_messages:
-        final_status = CoordinatorJob.STATUS_FAILED
-        error_message = "; ".join(failed_messages)[:2000]
-        result_summary = f"Phiếu chưa hoàn tất: {error_message}"
-    else:
-        final_status = CoordinatorJob.STATUS_DONE
-        error_message = "; ".join(failed_messages)[:2000] if failed_messages else ""
-        result_summary = _build_job_summary(job, failed_messages)
-    if not _save_job_if_running(
-        job,
-        status=final_status,
-        result_summary=result_summary,
-        error_message=error_message,
-        completed_at=now,
-    ):
-        job.refresh_from_db()
-        return job
-    job.status = final_status
-    job.error_message = error_message
-    job.result_summary = result_summary
-    job.completed_at = now
+    job.refresh_from_db()
 
     # Chủ động báo trong chat + Workspace (chỉ tới đúng người tạo phiếu, không lan theo mô-đun)
     report_text = job.result_summary
