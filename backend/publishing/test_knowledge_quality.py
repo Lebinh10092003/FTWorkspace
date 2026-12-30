@@ -32,8 +32,10 @@ from .knowledge import (
 )
 from .models import PostPlan, PublishChannel
 from .prompts import (
+    build_assistant_chat_prompt,
     build_comment_reply_prompt,
     build_inbox_summary_prompt,
+    build_job_follow_up_prompt,
     build_page_draft_prompt,
     build_weekly_plan_prompt,
     find_raw_template_variables,
@@ -285,6 +287,44 @@ class PromptKnowledgeInjectionTests(TestCase):
         self.assertIn("lich-noi-dung.md", weekly_prompt)
         self.assertIn("Mốc cuộc thi đã công bố", weekly_prompt)
         self.assertNotIn("Nguồn: video.md", weekly_prompt)
+
+    def test_main_assistant_chat_uses_knowledge_when_composing_script_or_post(self):
+        video_prompt = build_assistant_chat_prompt(
+            message="soạn kịch bản video 30s về kỳ thi",
+            history=[],
+        )
+        self.assertIn("Nguồn: video.md", video_prompt)
+        self.assertIn("Cấu trúc kịch bản (mẫu)", video_prompt)
+        self.assertIn("Hook (0–3 s)", video_prompt)
+        self.assertIn("CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN", video_prompt)
+        self.assertIn("{{hotline}}", video_prompt)
+        self.assertNotIn("0969 627 162", video_prompt)
+
+        post_prompt = build_assistant_chat_prompt(
+            message="soạn bài đăng FIMO cho fanpage",
+            history=[],
+        )
+        self.assertIn("thuong-hieu.md", post_prompt)
+        self.assertIn("tieu-chi-chat-luong.md", post_prompt)
+        self.assertNotIn("Nguồn: video.md", post_prompt)
+        self.assertLess(len(post_prompt), 67000)
+
+        follow_up = build_job_follow_up_prompt(
+            title="Soạn nháp cả tuần",
+            request_text="soạn cả tuần cho Fanpage Fermat",
+            result_summary="Đã soạn 7 nháp.",
+            instruction="Sửa nháp #1: làm lại thành kịch bản video 30s",
+            existing_drafts=[{
+                "plan_id": 1,
+                "title": "Nháp 1",
+                "channel_name": "Fanpage Fermat",
+                "draft_type": "caption",
+                "caption": "Nội dung cũ",
+                "reel_script": "",
+            }],
+        )
+        self.assertIn("Nguồn: video.md", follow_up)
+        self.assertIn("CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN", follow_up)
 
 
 class QualityCheckerTests(TestCase):
