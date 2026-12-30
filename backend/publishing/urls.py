@@ -19,6 +19,7 @@ urlpatterns = [
     # GĐ1 — Agent truyền thông
     path("variables/", views.publishing_variables, name="publishing_variables"),
     path("channels/<int:pk>/draft/", views.channel_generate_draft, name="publishing_channel_draft"),
+    path("agent/chat/", views.agent_chat, name="publishing_agent_chat"),
     path("drafts/<int:pk>/submit/", views.draft_submit, name="publishing_draft_submit"),
     path("drafts/<int:pk>/approve/", views.draft_approve, name="publishing_draft_approve"),
     path("drafts/<int:pk>/mark-published/", views.draft_mark_published, name="publishing_draft_mark_published"),
