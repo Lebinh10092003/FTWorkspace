@@ -5,6 +5,7 @@ import {
   Suggestions,
   useExternalStoreRuntime,
   type AppendMessage,
+  type AttachmentAdapter,
   type SuggestionConfig,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
@@ -14,11 +15,15 @@ import {
   Bell,
   Bot,
   CheckCircle2,
+  Check,
   Edit3,
   Loader2,
+  MessageSquarePlus,
+  MessagesSquare,
   PanelRightClose,
   PanelRightOpen,
   Pause,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -28,10 +33,12 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AgentAttachmentItem,
   AgentMessageItem,
   AgentJobStep,
   AgentRuleItem,
   AgentScheduleItem,
+  AssistantConversationItem,
   CoordinatorJobItem,
 } from './publishingTypes';
 import { agentService } from './publishingService';
@@ -73,6 +80,19 @@ const CHAT_SUGGESTIONS: SuggestionConfig[] = [
 ];
 
 const NO_SUGGESTIONS: SuggestionConfig[] = [];
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ATTACHMENT_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.pdf', '.docx', '.xlsx', '.csv', '.txt', '.md'];
+const ATTACHMENT_ACCEPT = ATTACHMENT_EXTENSIONS.join(',');
+const ATTACHMENT_INVALID_TYPE =
+  'Loại tệp không được hỗ trợ. Chỉ nhận ảnh PNG/JPG/WEBP, PDF, DOCX, XLSX, CSV, TXT, MD.';
+const ATTACHMENT_TOO_LARGE = 'Tệp vượt quá dung lượng cho phép (tối đa 10MB).';
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function readErrorMessage(err: any, fallback: string): string {
   const raw = err?.message || fallback;
@@ -185,24 +205,197 @@ interface PendingTurn {
   createdAt: number;
   baseCount: number;
   error: string | null;
+  attachmentIds: number[];
+  attachments: AgentAttachmentItem[];
+  attachmentPreviews: Record<number, string>;
 }
 
-interface AssistantThreadProps {
-  messages: AgentMessageItem[];
-  onSend: (text: string, clientRequestId: string, signal?: AbortSignal) => Promise<void>;
-  placeholder?: string;
-  inputLabel?: string;
-  suggestions?: SuggestionConfig[];
-  testId?: string;
-  viewportTestId?: string;
-  className?: string;
+interface AttachmentUploadAdapter {
+  adapter: AttachmentAdapter;
+  getServerAttachment: (clientId: string) => AgentAttachmentItem | undefined;
+  getPreviewUrl: (serverId: number) => string | undefined;
+  dispose: () => void;
 }
 
-const toMessageLike = (message: AgentMessageItem): ThreadMessageLike => ({
-  id: `msg-${message.id}`,
-  role: message.role,
-  content: message.content,
-  createdAt: new Date(message.createdAt),
+function createAttachmentUploadAdapter(idToken: string): AttachmentUploadAdapter {
+  const serverByClientId = new Map<string, AgentAttachmentItem>();
+  const previewByServerId = new Map<number, string>();
+  const objectUrls: string[] = [];
+  let seq = 0;
+
+  const adapter: AttachmentAdapter = {
+    accept: ATTACHMENT_ACCEPT,
+    async *add({ file }: { file: File }) {
+      const clientId = `local-att-${Date.now()}-${++seq}`;
+      const lowerName = file.name.toLowerCase();
+      const isImage = (file.type || '').startsWith('image/') || /\.(png|jpe?g|webp)$/.test(lowerName);
+      const base = {
+        id: clientId,
+        type: isImage ? 'image' : 'document',
+        name: file.name,
+        contentType: file.type || 'application/octet-stream',
+        file,
+      };
+      const ext = lowerName.includes('.') ? `.${lowerName.split('.').pop()}` : '';
+      if (!ATTACHMENT_EXTENSIONS.includes(ext)) {
+        yield { ...base, status: { type: 'incomplete', reason: 'error', message: ATTACHMENT_INVALID_TYPE } };
+        return;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        yield { ...base, status: { type: 'incomplete', reason: 'error', message: ATTACHMENT_TOO_LARGE } };
+        return;
+      }
+      let progress = 0;
+      let settled = false;
+      let uploaded: AgentAttachmentItem | undefined;
+      let failure: any = null;
+      const uploadPromise = agentService
+        .uploadAssistantAttachment(idToken, file, value => {
+          progress = value;
+        })
+        .then(att => {
+          uploaded = att;
+          settled = true;
+        })
+        .catch(err => {
+          failure = err;
+          settled = true;
+        });
+      while (!settled) {
+        yield {
+          ...base,
+          status: { type: 'running', reason: 'uploading', progress },
+        };
+        await new Promise(resolve => window.setTimeout(resolve, 80));
+      }
+      await uploadPromise;
+      if (!uploaded || failure) {
+        yield {
+          ...base,
+          status: {
+            type: 'incomplete',
+            reason: 'error',
+            message: uploadErrorMessage(failure, 'Tải tệp thất bại.'),
+          },
+        };
+        return;
+      }
+      serverByClientId.set(clientId, uploaded);
+      const previewUrl = typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(file) : '';
+      if (previewUrl) {
+        objectUrls.push(previewUrl);
+        previewByServerId.set(uploaded.id, previewUrl);
+      }
+      yield {
+        ...base,
+        name: uploaded.name,
+        contentType: uploaded.mimeType,
+        status: { type: 'requires-action', reason: 'composer-send' },
+      };
+    },
+    async send(attachment) {
+      const server = serverByClientId.get(attachment.id);
+      if (!server) throw new Error('Tệp đính kèm chưa tải xong hoặc tải lỗi.');
+      return {
+        ...attachment,
+        name: server.name,
+        contentType: server.mimeType,
+        status: { type: 'complete' as const },
+        content: [],
+      };
+    },
+    async remove() {
+      // Tệp đã tải lên nhưng chưa gửi sẽ dọn theo cơ chế dữ liệu định kỳ; không xóa ngay kẻo mất nếu mạng lỗi.
+    },
+  };
+
+  return {
+    adapter,
+    getServerAttachment: clientId => serverByClientId.get(clientId),
+    getPreviewUrl: serverId => previewByServerId.get(serverId),
+    dispose: () => {
+      objectUrls.forEach(url => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // bỏ qua
+        }
+      });
+    },
+  };
+}
+
+function uploadErrorMessage(err: any, fallback: string): string {
+  const raw = err?.message || fallback;
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(raw)) {
+    return 'Không kết nối được tới máy chủ để tải tệp.';
+  }
+  return raw;
+}
+
+type MessageWithUrls = ReturnType<typeof toMessageLike>;
+
+function attachmentContentParts(
+  attachments: AgentAttachmentItem[] | undefined,
+  urls: Record<number, string>,
+): any[] {
+  const parts: any[] = [];
+  for (const att of attachments || []) {
+    const url = urls[att.id];
+    const isImage = att.isImage || (att.mimeType || '').startsWith('image/');
+    if (url && isImage) {
+      parts.push({ type: 'image', image: url, filename: att.name });
+    } else if (url) {
+      parts.push({
+        type: 'file',
+        data: url,
+        mimeType: att.mimeType || 'application/octet-stream',
+        filename: att.name,
+        sourceType: 'url',
+      });
+    } else {
+      parts.push({ type: 'file-chip', name: att.name, size: att.size, mimeType: att.mimeType });
+    }
+  }
+  return parts;
+}
+
+const toMessageLike = (
+  message: AgentMessageItem,
+  attachmentUrls: Record<number, string> = {},
+): ThreadMessageLike => {
+  const parts: any[] = [];
+  if (message.content) parts.push({ type: 'text', text: message.content });
+  for (const att of message.attachments || []) {
+    const url = attachmentUrls[att.id];
+    const isImage = att.isImage || (att.mimeType || '').startsWith('image/');
+    if (url && isImage) {
+      parts.push({ type: 'image', image: url, filename: att.name });
+    } else if (url) {
+      parts.push({
+        type: 'file',
+        data: url,
+        mimeType: att.mimeType || 'application/octet-stream',
+        filename: att.name,
+        sourceType: 'url',
+      });
+    } else {
+      parts.push({ type: 'text', text: `📎 ${att.name}` });
+    }
+  }
+  return {
+    id: `msg-${message.id}`,
+    role: message.role,
+    content: parts.length ? parts : message.content,
+    createdAt: new Date(message.createdAt),
+  } as ThreadMessageLike;
+};
+
+const toAttachmentMessagePart = (attachment: AgentAttachmentItem): any => ({
+  type: 'file',
+  data: '',
+  mimeType: attachment.mimeType,
+  filename: attachment.name,
 });
 
 function textFromAppendMessage(message: AppendMessage): string {

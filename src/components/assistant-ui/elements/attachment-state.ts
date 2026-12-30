@@ -42,7 +42,13 @@ export function useAttachmentState() {
   const errorMessage = useAuiState((s) =>
     s.attachment.status.type === "incomplete" &&
     s.attachment.status.reason === "error"
-      ? (s.attachment.status.message ?? "Upload failed")
+      ? (s.attachment.status.message ?? "Tải tệp thất bại")
+      : undefined,
+  );
+  const progress = useAuiState((s) =>
+    s.attachment.status.type === "running" &&
+    s.attachment.status.reason === "uploading"
+      ? s.attachment.status.progress
       : undefined,
   );
 
@@ -55,5 +61,6 @@ export function useAttachmentState() {
     isUploading,
     isError,
     errorMessage,
+    progress,
   };
 }

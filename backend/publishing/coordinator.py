@@ -27,6 +27,12 @@ from .agent import (
     generate_page_draft,
     get_agent_rules,
 )
+from .attachments import (
+    IMAGE_NOTE_VI,
+    build_attachment_context,
+    attachments_have_images,
+    model_supports_images,
+)
 from .models import (
     AgentMessage,
     AgentRule,
@@ -127,6 +133,19 @@ def ensure_default_schedule(user: UserProfile) -> AgentSchedule:
     )
 
 
+def derive_conversation_title(text: str, attachments: Optional[List[Any]] = None) -> str:
+    raw = re.sub(r"\s+", " ", str(text or "")).strip()
+    if raw:
+        title = raw[:80].strip()
+        return title if len(title) <= 80 else title[:77].rstrip() + "..."
+    for att in attachments or []:
+        name = str(getattr(att, "original_name", "") or "").strip()
+        if name:
+            prefix = "Ảnh" if getattr(att, "kind", "") == "image" else "Tệp"
+            return f"{prefix}: {name}"[:80]
+    return "Cuộc trò chuyện mới"
+
+
 def save_message(
     user: UserProfile,
     role: str,
@@ -134,14 +153,32 @@ def save_message(
     *,
     kind: str = AgentMessage.KIND_CHAT,
     job: Optional[CoordinatorJob] = None,
+    conversation=None,
+    attachments: Optional[List[Any]] = None,
 ) -> AgentMessage:
-    return AgentMessage.objects.create(
+    message = AgentMessage.objects.create(
         user=user,
         role=role,
         content=str(content or "").strip(),
         kind=kind,
         job=job,
+        conversation=conversation,
     )
+    if attachments:
+        for attachment in attachments:
+            attachment.message = message
+            attachment.save(update_fields=["message"])
+    if conversation is not None:
+        fields = ["updated_at"]
+        if role == AgentMessage.ROLE_USER and getattr(conversation, "is_title_auto", True):
+            prior_user = conversation.messages.filter(role=AgentMessage.ROLE_USER).exclude(pk=message.pk).exists()
+            if not prior_user:
+                new_title = derive_conversation_title(content, attachments)
+                if new_title and conversation.title != new_title:
+                    conversation.title = new_title
+                    fields.append("title")
+        conversation.save(update_fields=fields)
+    return message
 
 
 def detect_teach_rule(text: str) -> Optional[str]:
@@ -539,7 +576,12 @@ def _commit_assistant_turn(request_log, mutate) -> Optional[Dict[str, Any]]:
 
 
 def handle_assistant_message(
-    user: UserProfile, text: str, *, request_log=None
+    user: UserProfile,
+    text: str,
+    *,
+    request_log=None,
+    conversation=None,
+    attachments: Optional[List[Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Lưu tin nhắn người dùng, điều phối (dạy quy tắc / đặt lịch / tạo phiếu / trả lời).
 
@@ -547,15 +589,35 @@ def handle_assistant_message(
     (lời gọi AI nằm ngoài transaction). Trả về None nếu lượt này đã bị lượt thử lại tiếp quản.
     """
     message_text = str(text or "").strip()
-    if not message_text:
+    attachments = list(attachments or [])
+    if not message_text and not attachments:
         raise ValueError("Tin nhắn không được để trống.")
+    attachment_context = build_attachment_context(attachments)
+    has_images = attachments_have_images(attachments)
     ensure_default_schedule(user)
 
     def save_user_message() -> AgentMessage:
-        return save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_CHAT)
+        return save_message(
+            user,
+            AgentMessage.ROLE_USER,
+            message_text,
+            kind=AgentMessage.KIND_CHAT,
+            conversation=conversation,
+            attachments=attachments,
+        )
+
+    def save_assistant(content: str, *, kind: str = AgentMessage.KIND_CHAT, job=None) -> AgentMessage:
+        return save_message(
+            user,
+            AgentMessage.ROLE_ASSISTANT,
+            content,
+            kind=kind,
+            job=job,
+            conversation=conversation,
+        )
 
     # 1. Đặt lịch định kỳ
-    parsed_schedule = parse_schedule_command(message_text)
+    parsed_schedule = parse_schedule_command(message_text) if message_text else None
     if parsed_schedule:
         def commit_schedule():
             user_message = save_user_message()
@@ -571,7 +633,7 @@ def handle_assistant_message(
                 is_active=True,
             )
             reply = f"Đã đặt lịch: {describe_schedule(schedule)} — nhắc chị «{schedule.prompt}»."
-            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_SCHEDULE)
+            assistant = save_assistant(reply, kind=AgentMessage.KIND_SCHEDULE)
             return _assistant_turn_result(
                 user_message=user_message, assistant_message=assistant, schedule=schedule
             )
@@ -588,7 +650,7 @@ def handle_assistant_message(
                 reply = f"Đã ghi nhớ quy tắc: «{rule.content}». Em sẽ áp dụng khi soạn bài lần sau."
             else:
                 reply = f"Quy tắc «{rule.content}» em đã ghi nhớ rồi, lần soạn sau vẫn áp dụng."
-            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_RULE)
+            assistant = save_assistant(reply, kind=AgentMessage.KIND_RULE)
             return _assistant_turn_result(
                 user_message=user_message, assistant_message=assistant, rule=rule
             )
@@ -602,7 +664,7 @@ def handle_assistant_message(
                 "Em chưa lưu câu này thành quy tắc. Chị nói rõ hơn theo dạng «Từ giờ ...», "
                 "«Ghi nhớ: ...» hoặc «Bài nào cũng ...» để em lưu vào mục Quy tắc nhé."
             )
-            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_RULE)
+            assistant = save_assistant(reply, kind=AgentMessage.KIND_RULE)
             return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
 
         return _commit_assistant_turn(request_log, commit_rule_attempt)
@@ -614,7 +676,7 @@ def handle_assistant_message(
             def commit_no_channel():
                 user_message = save_user_message()
                 reply = "Chưa có Page/Group nào đang bật để soạn nháp. Chị thêm Page/Group trước hoặc nói rõ tên kênh nhé."
-                assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB)
+                assistant = save_assistant(reply, kind=AgentMessage.KIND_JOB)
                 return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
 
             return _commit_assistant_turn(request_log, commit_no_channel)
@@ -622,7 +684,7 @@ def handle_assistant_message(
             def commit_no_inbox_text():
                 user_message = save_user_message()
                 reply = "Chị dán nội dung bình luận/tin nhắn cần phân tích vào sau dấu hai chấm hoặc xuống dòng nhé."
-                assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB)
+                assistant = save_assistant(reply, kind=AgentMessage.KIND_JOB)
                 return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
 
             return _commit_assistant_turn(request_log, commit_no_inbox_text)
@@ -632,6 +694,10 @@ def handle_assistant_message(
             steps = _initial_steps_for_job(
                 job_request["job_type"], job_request["payload"], job_request.get("channels", [])
             )
+            payload = dict(job_request["payload"] or {})
+            if attachment_context:
+                payload["attachment_context"] = attachment_context
+                payload["attachment_has_image"] = has_images
             job = CoordinatorJob.objects.create(
                 user=user,
                 title=job_request["title"],
@@ -639,13 +705,13 @@ def handle_assistant_message(
                 job_type=job_request["job_type"],
                 status=CoordinatorJob.STATUS_QUEUED,
                 steps=steps,
-                payload=job_request["payload"],
+                payload=payload,
             )
             reply = (
                 f"Đã nhận việc «{job.title}». Em giao agent nền xử lý (phiếu #{job.id}); "
                 "chị theo dõi tiến độ trong danh sách phiếu, xong em sẽ báo ngay tại đây."
             )
-            assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply, kind=AgentMessage.KIND_JOB, job=job)
+            assistant = save_assistant(reply, kind=AgentMessage.KIND_JOB, job=job)
             return _assistant_turn_result(
                 user_message=user_message, assistant_message=assistant, job=job
             )
@@ -665,6 +731,7 @@ def handle_assistant_message(
             history=[{"role": m.role, "content": m.content} for m in history],
             rules=rules,
             context_lines=_assistant_context_lines(user),
+            attachment_context=attachment_context,
         )
         reply = str(execute_ai_command(prompt) or "").strip()
         if not reply:
@@ -677,10 +744,12 @@ def handle_assistant_message(
     except Exception as exc:
         logger.warning("Trợ lý truyền thông chưa gọi được AI: %s", exc)
         reply = "Em chưa gọi được bộ não AI lúc này, chị thử lại sau ít phút nhé. Các quy tắc và lịch chị đã dạy em vẫn giữ nguyên."
+    if has_images and not model_supports_images() and "chưa xem được ảnh" not in fold_text(reply):
+        reply = (reply + "\n\n" + IMAGE_NOTE_VI).strip()
 
     def commit_chat():
         user_message = save_user_message()
-        assistant = save_message(user, AgentMessage.ROLE_ASSISTANT, reply[:4000], kind=AgentMessage.KIND_CHAT)
+        assistant = save_assistant(reply[:4000], kind=AgentMessage.KIND_CHAT)
         return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
 
     return _commit_assistant_turn(request_log, commit_chat)
@@ -690,10 +759,20 @@ def handle_assistant_message(
 # Tin nhắn / chỉ đạo trong phiếu
 # ==============================================================================
 
-def add_message_to_job(user: UserProfile, job: CoordinatorJob, text: str) -> AgentMessage:
+def add_message_to_job(
+    user: UserProfile,
+    job: CoordinatorJob,
+    text: str,
+    *,
+    attachments: Optional[List[Any]] = None,
+) -> AgentMessage:
     message_text = str(text or "").strip()
-    if not message_text:
+    attachments = list(attachments or [])
+    if not message_text and not attachments:
         raise ValueError("Nội dung chỉ đạo không được để trống.")
+    attachment_context = build_attachment_context(attachments)
+    has_images = attachments_have_images(attachments)
+    instruction = message_text or "Xem tệp đính kèm."
     with transaction.atomic():
         fresh = CoordinatorJob.objects.select_for_update().filter(pk=job.pk).first()
         if fresh is None:
@@ -709,8 +788,10 @@ def add_message_to_job(user: UserProfile, job: CoordinatorJob, text: str) -> Age
             number += 1
         steps.append({
             "key": f"followup-{number}",
-            "label": f"Xử lý chỉ đạo: {message_text[:80]}",
-            "instruction": message_text,
+            "label": f"Xử lý chỉ đạo: {instruction[:80]}",
+            "instruction": instruction,
+            "attachment_context": attachment_context,
+            "attachment_has_image": has_images,
             "status": "pending",
             "detail": "",
         })
@@ -723,7 +804,7 @@ def add_message_to_job(user: UserProfile, job: CoordinatorJob, text: str) -> Age
         fresh.updated_at = timezone.now()
         fresh.save(update_fields=["steps", "status", "error_message", "completed_at", "updated_at"])
         _copy_job_state(job, fresh)
-        save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_JOB, job=job)
+        save_message(user, AgentMessage.ROLE_USER, message_text, kind=AgentMessage.KIND_JOB, job=job, attachments=attachments)
         ack = save_message(
             user,
             AgentMessage.ROLE_ASSISTANT,
@@ -760,13 +841,17 @@ def _execute_weekly_step(job: CoordinatorJob, step: Dict[str, Any], user: UserPr
     day = WEEK_DAYS[day_index] if 0 <= day_index < len(WEEK_DAYS) else f"Ngày {day_index + 1}"
     draft_type = str((job.payload or {}).get("draft_type") or "caption")
     topic = f"{day} trong tuần: {job.request_text}"
+    extra_context = "Việc nền soạn nháp cả tuần; bản nháp chỉ để người duyệt."
+    attachment_context = str((job.payload or {}).get("attachment_context") or "").strip()
+    if attachment_context:
+        extra_context = f"{extra_context}\n\nTỆP NGƯỜI DÙNG ĐÍNH KÈM:\n{attachment_context}"
     plan, _warnings = generate_page_draft(
         channel,
         user,
         draft_type,
         topic=topic,
         scheduled_at=None,
-        extra_context="Việc nền soạn nháp cả tuần; bản nháp chỉ để người duyệt.",
+        extra_context=extra_context,
     )
     result = dict(job.result or {})
     plan_ids = list(result.get("plan_ids") or [])
@@ -914,13 +999,18 @@ def _execute_follow_up_step(job: CoordinatorJob, step: Dict[str, Any], user: Use
     instruction = str(step.get("instruction") or step.get("detail") or "").strip()
     if not instruction:
         raise ValueError("Thiếu nội dung chỉ đạo.")
+    attachment_context = str(step.get("attachment_context") or (job.payload or {}).get("attachment_context") or "").strip()
+    prompt_instruction = instruction
+    if attachment_context:
+        prompt_instruction = f"{instruction}\n\nTỆP NGƯỜI DÙNG ĐÍNH KÈM:\n{attachment_context}"
+    has_image = bool(step.get("attachment_has_image") or (job.payload or {}).get("attachment_has_image"))
     rules = [r.content for r in AgentRule.objects.filter(user=user, is_active=True).order_by("created_at", "id")]
     existing_plans = _job_draft_plans(job)
     prompt = build_job_follow_up_prompt(
         title=job.title,
         request_text=job.request_text,
         result_summary=job.result_summary or "",
-        instruction=instruction,
+        instruction=prompt_instruction,
         rules=rules,
         existing_drafts=_draft_snapshots(job),
     )
@@ -1006,6 +1096,8 @@ def _execute_follow_up_step(job: CoordinatorJob, step: Dict[str, Any], user: Use
         reply = (reply + " " if reply else "") + " ".join(summary_parts)
     if not reply:
         reply = "Đã ghi nhận chỉ đạo."
+    if has_image and not model_supports_images() and "chưa xem được ảnh" not in fold_text(reply):
+        reply = (reply + "\n\n" + IMAGE_NOTE_VI).strip()
     return reply[:2000]
 
 

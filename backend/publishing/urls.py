@@ -31,6 +31,10 @@ urlpatterns = [
     path("jobs/<int:pk>/", views.publish_job_status, name="publishing_job_status"),
     # GĐ1b — Trợ lý truyền thông chính (chat, quy tắc, phiếu nền, lịch định kỳ)
     path("assistant/messages/", views.assistant_messages, name="publishing_assistant_messages"),
+    path("assistant/conversations/", views.assistant_conversations, name="publishing_assistant_conversations"),
+    path("assistant/conversations/<int:pk>/", views.assistant_conversation_detail, name="publishing_assistant_conversation_detail"),
+    path("assistant/attachments/", views.assistant_attachment_upload, name="publishing_assistant_attachments"),
+    path("assistant/attachments/<int:pk>/download/", views.assistant_attachment_download, name="publishing_assistant_attachment_download"),
     path("assistant/rules/", views.assistant_rules, name="publishing_assistant_rules"),
     path("assistant/rules/<int:pk>/", views.assistant_rule_detail, name="publishing_assistant_rule_detail"),
     path("assistant/jobs/", views.assistant_jobs, name="publishing_assistant_jobs"),

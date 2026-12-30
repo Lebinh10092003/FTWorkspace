@@ -348,13 +348,36 @@ export interface AgentRuleItem {
   updatedAt: string;
 }
 
+export interface AgentAttachmentItem {
+  id: number;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: string;
+  isImage?: boolean;
+  hasText?: boolean;
+  downloadUrl?: string;
+}
+
 export interface AgentMessageItem {
   id: number;
   role: 'user' | 'assistant';
   content: string;
   kind: string;
+  conversationId?: number | null;
   jobId: number | null;
+  attachments?: AgentAttachmentItem[];
   createdAt: string;
+}
+
+export interface AssistantConversationItem {
+  id: number;
+  title: string;
+  isTitleAuto: boolean;
+  preview: string;
+  messageCount: number;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface AgentJobStep {
@@ -404,6 +427,7 @@ export interface AssistantChatResponse {
   reply: string;
   userMessage: AgentMessageItem;
   assistantMessage: AgentMessageItem;
+  conversation?: AssistantConversationItem | null;
   rule?: AgentRuleItem | null;
   schedule?: AgentScheduleItem | null;
   job?: CoordinatorJobItem | null;

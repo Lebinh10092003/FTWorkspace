@@ -1,7 +1,7 @@
 import type {
   PostPlan, PublishChannel, PostVariant, TechTopicSuggestion, AgentDraftType, PublishingVariables,
-  VoiceNote, InboxItem, ScheduleRow, AgentRuleItem, AgentMessageItem, CoordinatorJobItem, AgentScheduleItem,
-  AssistantChatResponse,
+  VoiceNote, InboxItem, ScheduleRow, AgentRuleItem, AgentMessageItem, AgentAttachmentItem, CoordinatorJobItem,
+  AgentScheduleItem, AssistantChatResponse, AssistantConversationItem,
 } from './publishingTypes';
 
 const API_BASE = '/api/publishing';
@@ -363,13 +363,36 @@ const normalizeRule = (item: any): AgentRuleItem => ({
   updatedAt: item.updatedAt ?? item.updated_at ?? '',
 });
 
+const normalizeAttachment = (item: any): AgentAttachmentItem => ({
+  id: item.id,
+  name: item.name ?? item.originalName ?? item.original_name ?? 'tệp đính kèm',
+  mimeType: item.mimeType ?? item.mime_type ?? 'application/octet-stream',
+  size: Number(item.size ?? 0),
+  kind: item.kind ?? 'file',
+  isImage: item.isImage ?? item.is_image ?? (String(item.kind || '').toLowerCase() === 'image'),
+  hasText: Boolean(item.hasText ?? item.has_text),
+  downloadUrl: item.downloadUrl ?? item.download_url ?? `/api/publishing/assistant/attachments/${item.id}/download/`,
+});
+
 const normalizeMessage = (item: any): AgentMessageItem => ({
   id: item.id,
   role: item.role === 'assistant' ? 'assistant' : 'user',
   content: item.content ?? '',
   kind: item.kind ?? 'chat',
+  conversationId: item.conversationId ?? item.conversation_id ?? null,
   jobId: item.jobId ?? item.job_id ?? null,
+  attachments: Array.isArray(item.attachments) ? item.attachments.map(normalizeAttachment) : [],
   createdAt: item.createdAt ?? item.created_at ?? '',
+});
+
+const normalizeConversation = (item: any): AssistantConversationItem => ({
+  id: item.id,
+  title: item.title ?? 'Cuộc trò chuyện mới',
+  isTitleAuto: item.isTitleAuto ?? item.is_title_auto ?? true,
+  preview: item.preview ?? '',
+  messageCount: Number(item.messageCount ?? item.message_count ?? 0),
+  createdAt: item.createdAt ?? item.created_at ?? '',
+  updatedAt: item.updatedAt ?? item.updated_at ?? '',
 });
 
 const normalizeJob = (item: any): CoordinatorJobItem => ({
@@ -513,25 +536,120 @@ export const agentService = {
   },
 
   // ---- GĐ1b Trợ lý truyền thông chính ----
-  async getAssistantMessages(idToken: string, limit = 100): Promise<AgentMessageItem[]> {
-    const data = await request<any[]>(`${API_BASE}/assistant/messages/?limit=${limit}`, idToken);
+  async getAssistantMessages(idToken: string, limit = 100, conversationId?: number | null): Promise<AgentMessageItem[]> {
+    const conv = conversationId ? `&conversationId=${conversationId}` : '';
+    const data = await request<any[]>(`${API_BASE}/assistant/messages/?limit=${limit}${conv}`, idToken);
     return (Array.isArray(data) ? data : []).map(normalizeMessage);
   },
 
-  async sendAssistantMessage(idToken: string, message: string, clientRequestId?: string, signal?: AbortSignal): Promise<AssistantChatResponse> {
+  async sendAssistantMessage(
+    idToken: string,
+    message: string,
+    clientRequestId?: string,
+    signal?: AbortSignal,
+    attachmentIds: number[] = [],
+    conversationId?: number | null,
+  ): Promise<AssistantChatResponse> {
+    const payload: Record<string, any> = { message };
+    if (clientRequestId) payload.clientRequestId = clientRequestId;
+    if (attachmentIds.length) payload.attachmentIds = attachmentIds;
+    if (conversationId) payload.conversationId = conversationId;
     const data = await request<any>(`${API_BASE}/assistant/messages/`, idToken, {
       method: 'POST',
-      body: JSON.stringify(clientRequestId ? { message, clientRequestId } : { message }),
+      body: JSON.stringify(payload),
       signal,
     });
     return {
       reply: data.reply ?? data.assistantMessage?.content ?? '',
       userMessage: normalizeMessage(data.userMessage),
       assistantMessage: normalizeMessage(data.assistantMessage),
+      conversation: data.conversation ? normalizeConversation(data.conversation) : null,
       rule: data.rule ? normalizeRule(data.rule) : null,
       schedule: data.schedule ? normalizeSchedule(data.schedule) : null,
       job: data.job ? normalizeJob(data.job) : null,
     };
+  },
+
+  async getAssistantConversations(idToken: string): Promise<AssistantConversationItem[]> {
+    const data = await request<any[]>(`${API_BASE}/assistant/conversations/`, idToken);
+    return (Array.isArray(data) ? data : []).map(normalizeConversation);
+  },
+
+  async createAssistantConversation(idToken: string, title?: string): Promise<AssistantConversationItem> {
+    const data = await request<any>(`${API_BASE}/assistant/conversations/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(title ? { title } : {}),
+    });
+    return normalizeConversation(data);
+  },
+
+  async renameAssistantConversation(idToken: string, id: number, title: string): Promise<AssistantConversationItem> {
+    const data = await request<any>(`${API_BASE}/assistant/conversations/${id}/`, idToken, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+    return normalizeConversation(data);
+  },
+
+  async deleteAssistantConversation(idToken: string, id: number): Promise<void> {
+    await request<void>(`${API_BASE}/assistant/conversations/${id}/`, idToken, { method: 'DELETE' });
+  },
+
+  async uploadAssistantAttachment(
+    idToken: string,
+    file: File,
+    onProgress?: (progress: number) => void,
+    signal?: AbortSignal,
+  ): Promise<AgentAttachmentItem> {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}/assistant/attachments/`);
+      xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable && event.total > 0) {
+          onProgress?.(Math.max(0, Math.min(1, event.loaded / event.total)));
+        }
+      };
+      xhr.onerror = () => reject(new Error('Không kết nối được tới máy chủ để tải tệp.'));
+      xhr.onabort = () => {
+        const err = new Error('Đã hủy tải tệp.');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      xhr.onload = () => {
+        let data: any = {};
+        try {
+          data = JSON.parse(xhr.responseText || '{}');
+        } catch {
+          data = {};
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(normalizeAttachment(data));
+        } else {
+          reject(new Error(data.error || data.detail || data.message || `Tải tệp thất bại (${xhr.status})`));
+        }
+      };
+      if (signal) {
+        if (signal.aborted) {
+          xhr.abort();
+          return;
+        }
+        signal.addEventListener('abort', () => xhr.abort(), { once: true });
+      }
+      const form = new FormData();
+      form.append('file', file);
+      xhr.send(form);
+    });
+  },
+
+  async fetchAssistantAttachmentBlob(idToken: string, attachment: AgentAttachmentItem): Promise<Blob> {
+    const url = attachment.downloadUrl || `${API_BASE}/assistant/attachments/${attachment.id}/download/`;
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${idToken}` } });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || data.detail || `Không tải được tệp (${res.status})`);
+    }
+    return res.blob();
   },
 
   async getAssistantRules(idToken: string): Promise<AgentRuleItem[]> {
@@ -569,10 +687,20 @@ export const agentService = {
     return normalizeJob(data);
   },
 
-  async sendJobMessage(idToken: string, id: number, text: string, clientRequestId?: string, signal?: AbortSignal): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
+  async sendJobMessage(
+    idToken: string,
+    id: number,
+    text: string,
+    clientRequestId?: string,
+    signal?: AbortSignal,
+    attachmentIds: number[] = [],
+  ): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
+    const payload: Record<string, any> = { text };
+    if (clientRequestId) payload.clientRequestId = clientRequestId;
+    if (attachmentIds.length) payload.attachmentIds = attachmentIds;
     const data = await request<any>(`${API_BASE}/assistant/jobs/${id}/messages/`, idToken, {
       method: 'POST',
-      body: JSON.stringify(clientRequestId ? { text, clientRequestId } : { text }),
+      body: JSON.stringify(payload),
       signal,
     });
     return { job: normalizeJob(data.job), ack: normalizeMessage(data.ack) };

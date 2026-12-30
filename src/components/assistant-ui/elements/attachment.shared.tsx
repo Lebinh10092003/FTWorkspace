@@ -10,7 +10,7 @@ import {
 } from "react";
 import {
   XIcon,
-  PlusIcon,
+  PaperclipIcon,
   FileText,
   Loader2Icon,
   AlertCircleIcon,
@@ -96,7 +96,9 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
     isUploading,
     isError,
     errorMessage,
+    progress,
   } = useAttachmentState();
+  const percent = typeof progress === "number" ? Math.max(0, Math.min(100, Math.round(progress * 100))) : null;
 
   const tile = primitives.renderTooltipTrigger(
     <div
@@ -130,9 +132,20 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
       {isUploading && (
         <div
           aria-hidden="true"
-          className="aui-attachment-tile-uploading bg-background/60 animate-in fade-in-0 absolute inset-0 flex items-center justify-center backdrop-blur-[2px] motion-reduce:animate-none"
+          className="aui-attachment-tile-uploading bg-background/60 animate-in fade-in-0 absolute inset-0 flex flex-col items-center justify-center gap-1 backdrop-blur-[2px] motion-reduce:animate-none"
         >
           <Loader2Icon className="text-muted-foreground size-4 animate-spin" />
+          <span className="text-[10px] font-semibold text-foreground" data-testid="attachment-progress">
+            {percent !== null ? `${percent}%` : "Đang tải"}
+          </span>
+          {percent !== null && (
+            <span className="absolute inset-x-1 bottom-1 h-1 overflow-hidden rounded-full bg-black/15">
+              <span
+                className="block h-full rounded-full bg-primary transition-all"
+                style={{ width: `${percent}%` }}
+              />
+            </span>
+          )}
         </div>
       )}
       {isError && (
@@ -149,10 +162,12 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
     <TooltipProvider>
       <Tooltip>
         <AttachmentPrimitive.Root
+          data-testid="attachment-item"
+          data-attachment-name={name}
           className={cn(
             "aui-attachment-root relative",
             isComposer &&
-              "animate-in fade-in-0 zoom-in-95 duration-200 motion-reduce:animate-none",
+              "animate-in fade-in-0 zoom-in-95 flex flex-col items-center gap-1 duration-200 motion-reduce:animate-none",
             isImage &&
               !isComposer &&
               "aui-attachment-root-message only:*:first:size-24",
@@ -176,13 +191,30 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
           {isComposer &&
             primitives.renderRemove(
               <TooltipIconButton
-                tooltip={`Remove ${name}`}
+                tooltip={`Xóa ${name}`}
                 className="aui-attachment-tile-remove absolute end-1 top-1 size-5 rounded-full bg-black/50! text-white after:absolute after:-inset-1.5 after:rounded-full hover:bg-black/70! hover:text-white! active:scale-[0.96] motion-reduce:transition-none"
                 side="top"
               >
                 <XIcon className="aui-attachment-remove-icon size-3 stroke-[2.5]" />
               </TooltipIconButton>,
             )}
+          {isComposer && (
+            <span
+              className="aui-attachment-name block max-w-14 truncate text-center text-[10px] leading-tight text-muted-foreground"
+              title={name}
+            >
+              {name}
+            </span>
+          )}
+          {isComposer && errorMessage && (
+            <span
+              role="alert"
+              data-testid="attachment-error"
+              className="aui-attachment-error-message block max-w-20 text-center text-[10px] leading-tight text-destructive"
+            >
+              {errorMessage}
+            </span>
+          )}
         </AttachmentPrimitive.Root>
         <TooltipContent side="top">
           <AttachmentPrimitive.Name />
@@ -218,14 +250,14 @@ export const ComposerAttachments: FC<AttachmentProps> = ({ primitives }) => {
 export function addAttachmentButton() {
   return (
     <TooltipIconButton
-      tooltip="Add Attachment"
+      tooltip="Đính kèm tệp"
       side="bottom"
       variant="ghost"
       size="icon"
-      className="aui-composer-add-attachment text-muted-foreground hover:text-foreground hover:bg-muted-foreground/15 dark:border-muted-foreground/15 dark:hover:bg-muted-foreground/30 size-7 rounded-full active:scale-[0.96] motion-reduce:transition-none"
-      aria-label="Add Attachment"
+      className="aui-composer-add-attachment text-muted-foreground hover:text-foreground hover:bg-muted-foreground/15 dark:border-muted-foreground/15 dark:hover:bg-muted-foreground/30 size-8 rounded-full active:scale-[0.96] motion-reduce:transition-none"
+      aria-label="Đính kèm tệp"
     >
-      <PlusIcon className="aui-attachment-add-icon size-4" />
+      <PaperclipIcon className="aui-attachment-add-icon size-4" />
     </TooltipIconButton>
   );
 }
