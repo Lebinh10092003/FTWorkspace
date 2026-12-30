@@ -94,6 +94,17 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatConversationTime(value?: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  }
+  return date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
+}
+
 function readErrorMessage(err: any, fallback: string): string {
   const raw = err?.message || fallback;
   return /failed to fetch|networkerror|load failed|network request failed/i.test(raw)
@@ -333,9 +344,7 @@ function uploadErrorMessage(err: any, fallback: string): string {
   return raw;
 }
 
-type MessageWithUrls = ReturnType<typeof toMessageLike>;
-
-function attachmentContentParts(
+function attachmentMessageParts(
   attachments: AgentAttachmentItem[] | undefined,
   urls: Record<number, string>,
 ): any[] {
@@ -354,7 +363,8 @@ function attachmentContentParts(
         sourceType: 'url',
       });
     } else {
-      parts.push({ type: 'file-chip', name: att.name, size: att.size, mimeType: att.mimeType });
+      const size = att.size ? ` (${formatFileSize(att.size)})` : '';
+      parts.push({ type: 'text', text: `📎 ${att.name}${size}` });
     }
   }
   return parts;
@@ -366,22 +376,8 @@ const toMessageLike = (
 ): ThreadMessageLike => {
   const parts: any[] = [];
   if (message.content) parts.push({ type: 'text', text: message.content });
-  for (const att of message.attachments || []) {
-    const url = attachmentUrls[att.id];
-    const isImage = att.isImage || (att.mimeType || '').startsWith('image/');
-    if (url && isImage) {
-      parts.push({ type: 'image', image: url, filename: att.name });
-    } else if (url) {
-      parts.push({
-        type: 'file',
-        data: url,
-        mimeType: att.mimeType || 'application/octet-stream',
-        filename: att.name,
-        sourceType: 'url',
-      });
-    } else {
-      parts.push({ type: 'text', text: `📎 ${att.name}` });
-    }
+  if (message.attachments?.length) {
+    parts.push(...attachmentMessageParts(message.attachments, attachmentUrls));
   }
   return {
     id: `msg-${message.id}`,
@@ -391,13 +387,6 @@ const toMessageLike = (
   } as ThreadMessageLike;
 };
 
-const toAttachmentMessagePart = (attachment: AgentAttachmentItem): any => ({
-  type: 'file',
-  data: '',
-  mimeType: attachment.mimeType,
-  filename: attachment.name,
-});
-
 function textFromAppendMessage(message: AppendMessage): string {
   return message.content
     .map(part => (part.type === 'text' ? part.text : ''))
@@ -406,13 +395,39 @@ function textFromAppendMessage(message: AppendMessage): string {
     .trim();
 }
 
+interface AssistantThreadProps {
+  idToken: string;
+  messages: AgentMessageItem[];
+  onSend: (
+    text: string,
+    clientRequestId: string,
+    attachmentIds: number[],
+    signal?: AbortSignal,
+  ) => Promise<void>;
+  attachmentUrls?: Record<number, string>;
+  placeholder?: string;
+  inputLabel?: string;
+  suggestions?: SuggestionConfig[];
+  testId?: string;
+  viewportTestId?: string;
+  className?: string;
+}
+
+interface IncomingAttachments {
+  attachmentIds: number[];
+  attachments: AgentAttachmentItem[];
+  attachmentPreviews: Record<number, string>;
+}
+
 /**
  * Một khung Thread dựng sẵn của assistant-ui, nối vào API publishing.
  * Giữ nguyên idempotency: lần gửi và các lần "Thử lại" dùng cùng clientRequestId.
  */
 const AssistantThread: React.FC<AssistantThreadProps> = ({
+  idToken,
   messages,
   onSend,
+  attachmentUrls = {},
   placeholder = 'Nhắn cho trợ lý...',
   inputLabel = 'Tin nhắn cho trợ lý',
   suggestions = NO_SUGGESTIONS,
@@ -426,11 +441,40 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const messagesCountRef = useRef(messages.length);
   messagesCountRef.current = messages.length;
+  const uploadAdapter = useMemo(() => createAttachmentUploadAdapter(idToken), [idToken]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      uploadAdapter.dispose();
+    };
+  }, [uploadAdapter]);
+
+  const collectSendAttachments = useCallback(
+    (message: AppendMessage): IncomingAttachments => {
+      const attachmentIds: number[] = [];
+      const attachments: AgentAttachmentItem[] = [];
+      const attachmentPreviews: Record<number, string> = {};
+      for (const item of message.attachments || []) {
+        const server = uploadAdapter.getServerAttachment(item.id);
+        if (!server) throw new Error('Tệp đính kèm chưa tải xong hoặc tải lỗi.');
+        if (!attachmentIds.includes(server.id)) {
+          attachmentIds.push(server.id);
+          attachments.push(server);
+          const preview = uploadAdapter.getPreviewUrl(server.id);
+          if (preview) attachmentPreviews[server.id] = preview;
+        }
+      }
+      return { attachmentIds, attachments, attachmentPreviews };
+    },
+    [uploadAdapter],
+  );
 
   const runSend = useCallback(
-    async (rawText: string, reuse?: PendingTurn) => {
+    async (rawText: string, incoming?: IncomingAttachments, reuse?: PendingTurn) => {
       const text = rawText.trim();
-      if (!text) return;
+      const attachmentIds = reuse ? reuse.attachmentIds : incoming?.attachmentIds ?? [];
+      if (!text && attachmentIds.length === 0) return;
       seqRef.current += 1;
       const current: PendingTurn = reuse
         ? { ...reuse, error: null, baseCount: messagesCountRef.current }
@@ -442,6 +486,9 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
             createdAt: Date.now(),
             baseCount: messagesCountRef.current,
             error: null,
+            attachmentIds,
+            attachments: incoming?.attachments ?? [],
+            attachmentPreviews: incoming?.attachmentPreviews ?? {},
           };
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -449,7 +496,7 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
       setPendingTurn(current);
       setSending(true);
       try {
-        await onSend(text, current.clientRequestId, controller.signal);
+        await onSend(text, current.clientRequestId, current.attachmentIds, controller.signal);
         if (abortRef.current === controller) {
           setPendingTurn(null);
           setSending(false);
@@ -474,9 +521,10 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
 
   const handleNew = useCallback(
     async (message: AppendMessage) => {
-      await runSend(textFromAppendMessage(message));
+      const collected = collectSendAttachments(message);
+      await runSend(textFromAppendMessage(message), collected);
     },
-    [runSend],
+    [collectSendAttachments, runSend],
   );
 
   const handleReload = useCallback(
@@ -485,10 +533,10 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
         pendingTurn?.error &&
         (parentId === null || parentId === pendingTurn.userId || parentId === pendingTurn.assistantId)
       ) {
-        await runSend(pendingTurn.userText, pendingTurn);
+        await runSend(pendingTurn.userText, undefined, pendingTurn);
         return;
       }
-      // Bấm "Thử lại" trên một câu trả lời đã lưu: gửi lại câu hỏi ngay trước đó.
+      // Bấm "Tạo lại" trên một câu trả lời đã lưu: gửi lại câu hỏi ngay trước đó.
       const index = parentId ? messages.findIndex(m => `msg-${m.id}` === parentId) : messages.length - 1;
       if (index < 0) return;
       let userText = '';
@@ -524,15 +572,25 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
   }, []);
 
   const runtimeMessages = useMemo<ThreadMessageLike[]>(() => {
-    const list: ThreadMessageLike[] = messages.map(toMessageLike);
+    const list: ThreadMessageLike[] = messages.map(message => toMessageLike(message, attachmentUrls));
     // Khi phản hồi đã về store (messages tăng) mà pending chưa kịp xoá ở render
     // này, không chèn thêm bản tạm để tránh runtime tạo nhánh trùng.
     const turnAlreadyStored = pendingTurn ? messages.length > pendingTurn.baseCount : false;
     if (pendingTurn && (pendingTurn.error || !turnAlreadyStored)) {
+      const pendingContent: any[] = [];
+      if (pendingTurn.userText) pendingContent.push({ type: 'text', text: pendingTurn.userText });
+      if (pendingTurn.attachments.length) {
+        pendingContent.push(
+          ...attachmentMessageParts(pendingTurn.attachments, {
+            ...attachmentUrls,
+            ...pendingTurn.attachmentPreviews,
+          }),
+        );
+      }
       list.push({
         id: pendingTurn.userId,
         role: 'user',
-        content: pendingTurn.userText,
+        content: pendingContent.length ? pendingContent : pendingTurn.userText,
         createdAt: new Date(pendingTurn.createdAt),
       });
       if (pendingTurn.error) {
@@ -558,7 +616,7 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
       }
     }
     return list;
-  }, [messages, pendingTurn, sending]);
+  }, [messages, pendingTurn, sending, attachmentUrls]);
 
   const [, setFeedback] = useState<Record<string, 'positive' | 'negative'>>({});
   const handleFeedback = useCallback(
@@ -576,6 +634,7 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
     onEdit: handleEdit,
     onCancel: handleCancel,
     adapters: {
+      attachments: uploadAdapter.adapter,
       feedback: { submit: handleFeedback },
     },
   });
@@ -633,12 +692,23 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
   const [sideTab, setSideTab] = useState<AssistantSideTab>('jobs');
   const [sideOpen, setSideOpen] = useState(false);
   const [messages, setMessages] = useState<AgentMessageItem[]>([]);
+  const [conversations, setConversations] = useState<AssistantConversationItem[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<number | null>(null);
+  const [conversationsOpen, setConversationsOpen] = useState(false);
+  const [creatingConversation, setCreatingConversation] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [attachmentUrls, setAttachmentUrls] = useState<Record<number, string>>({});
   const [rules, setRules] = useState<AgentRuleItem[]>([]);
   const [jobs, setJobs] = useState<CoordinatorJobItem[]>([]);
   const [schedules, setSchedules] = useState<AgentScheduleItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const activeConversationIdRef = useRef<number | null>(null);
+  const loadedConversationRef = useRef<number | null>(null);
+  const fetchedAttachmentsRef = useRef<Set<number>>(new Set());
+  const objectUrlsRef = useRef<string[]>([]);
+  const mountedRef = useRef(true);
 
   const [newRule, setNewRule] = useState('');
   const [addingRule, setAddingRule] = useState(false);
@@ -660,17 +730,38 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }, 5000);
   }, [onNotice]);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      objectUrlsRef.current.forEach(url => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // bỏ qua
+        }
+      });
+      objectUrlsRef.current = [];
+    };
+  }, []);
+
   const loadAll = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
     else setLoading(true);
     try {
-      const [msgs, ruleRows, jobRows, scheduleRows] = await Promise.all([
-        agentService.getAssistantMessages(idToken).catch(() => []),
+      const [convRows, ruleRows, jobRows, scheduleRows] = await Promise.all([
+        agentService.getAssistantConversations(idToken).catch(() => []),
         agentService.getAssistantRules(idToken).catch(() => []),
         agentService.getAssistantJobs(idToken).catch(() => []),
         agentService.getAssistantSchedules(idToken).catch(() => []),
       ]);
-      setMessages(msgs);
+      setConversations(convRows);
+      setActiveConversationId(current => {
+        if (current !== null && convRows.some(c => c.id === current)) return current;
+        const next = convRows.length ? convRows[0].id : null;
+        activeConversationIdRef.current = next;
+        return next;
+      });
       setRules(ruleRows);
       setJobs(jobRows);
       setSchedules(scheduleRows);
@@ -690,7 +781,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     loadAll();
   }, [loadAll]);
 
-  // Poll nhẹ để thấy phiếu nền đổi trạng thái mà không cần tải lại trang.
+  // Poll nhẹ để thấy phiếu nền đổi trạng thái và danh sách hội thoại mới.
   useEffect(() => {
     const timer = window.setInterval(() => {
       loadAll(true);
@@ -715,14 +806,140 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   }, [selectedJobId, loadJobDetail, jobs]);
 
-  const handleSendChatMessage = useCallback(async (text: string, clientRequestId: string, signal?: AbortSignal) => {
+  // Tải tin nhắn của hội thoại đang mở (khi đổi hội thoại hoặc mở lần đầu).
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+    if (activeConversationId === null) {
+      loadedConversationRef.current = null;
+      setMessages([]);
+      setLoadingMessages(false);
+      return;
+    }
+    if (loadedConversationRef.current === activeConversationId) {
+      setLoadingMessages(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingMessages(true);
+    agentService
+      .getAssistantMessages(idToken, 100, activeConversationId)
+      .then(msgs => {
+        if (cancelled) return;
+        loadedConversationRef.current = activeConversationId;
+        setMessages(msgs);
+      })
+      .catch((err: any) => {
+        if (cancelled) return;
+        setMessages([]);
+        notice('error', err?.message || 'Không tải được hội thoại.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMessages(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId, idToken, notice]);
+
+  // Tệp đính kèm cần tải qua API có xác thực nên đổi thành blob URL để hiện thumbnail/chip.
+  useEffect(() => {
+    const list: AgentAttachmentItem[] = [];
+    const seen = new Set<number>();
+    const collectFrom = (items?: AgentMessageItem[]) => {
+      for (const item of items || []) {
+        for (const att of item.attachments || []) {
+          if (seen.has(att.id)) continue;
+          seen.add(att.id);
+          list.push(att);
+        }
+      }
+    };
+    collectFrom(messages);
+    collectFrom(selectedJob?.messages);
+    for (const att of list) {
+      if (fetchedAttachmentsRef.current.has(att.id)) continue;
+      fetchedAttachmentsRef.current.add(att.id);
+      agentService
+        .fetchAssistantAttachmentBlob(idToken, att)
+        .then(blob => {
+          if (!mountedRef.current) return;
+          const url = URL.createObjectURL(blob);
+          objectUrlsRef.current.push(url);
+          setAttachmentUrls(prev => ({ ...prev, [att.id]: url }));
+        })
+        .catch(() => {
+          fetchedAttachmentsRef.current.delete(att.id);
+        });
+    }
+  }, [messages, selectedJob, idToken]);
+
+  const refreshConversations = useCallback(async () => {
+    const convRows = await agentService.getAssistantConversations(idToken).catch(() => []);
+    setConversations(convRows);
+  }, [idToken]);
+
+  const handleSelectConversation = useCallback((conversationId: number) => {
+    setConversationsOpen(false);
+    if (conversationId === activeConversationIdRef.current) return;
+    loadedConversationRef.current = null;
+    activeConversationIdRef.current = conversationId;
+    setMessages([]);
+    setActiveConversationId(conversationId);
+  }, []);
+
+  const handleNewConversation = useCallback(async () => {
+    setConversationsOpen(false);
+    if (creatingConversation) return;
+    const current = conversations.find(item => item.id === activeConversationIdRef.current);
+    if (current && current.messageCount === 0 && messages.length === 0) {
+      return;
+    }
+    setCreatingConversation(true);
     try {
-      const res = await agentService.sendAssistantMessage(idToken, text, clientRequestId, signal);
+      const created = await agentService.createAssistantConversation(idToken);
+      setConversations(prev => [created, ...prev.filter(item => item.id !== created.id)]);
+      loadedConversationRef.current = created.id;
+      activeConversationIdRef.current = created.id;
+      setMessages([]);
+      setActiveConversationId(created.id);
+      await refreshConversations();
+    } catch (err: any) {
+      notice('error', err?.message || 'Không tạo được cuộc trò chuyện mới.');
+    } finally {
+      setCreatingConversation(false);
+    }
+  }, [conversations, creatingConversation, idToken, messages.length, notice, refreshConversations]);
+
+  const handleSendChatMessage = useCallback(async (
+    text: string,
+    clientRequestId: string,
+    attachmentIds: number[] = [],
+    signal?: AbortSignal,
+  ) => {
+    const conversationId = activeConversationIdRef.current;
+    try {
+      const res = await agentService.sendAssistantMessage(
+        idToken,
+        text,
+        clientRequestId,
+        signal,
+        attachmentIds,
+        conversationId,
+      );
       setMessages(prev => {
         const merged = [...prev, res.userMessage, res.assistantMessage].filter(Boolean);
         const seen = new Set<number>();
         return merged.filter(m => (seen.has(m.id) ? false : (seen.add(m.id), true)));
       });
+      if (res.conversation) {
+        const conversation = res.conversation;
+        setConversations(prev => [conversation, ...prev.filter(item => item.id !== conversation.id)]);
+        if (conversationId === null) {
+          loadedConversationRef.current = conversation.id;
+          activeConversationIdRef.current = conversation.id;
+          setActiveConversationId(conversation.id);
+        }
+      }
       if (res.rule) {
         setRules(prev => (prev.some(r => r.id === res.rule!.id) ? prev : [res.rule!, ...prev]));
         setSideTab('rules');
@@ -807,10 +1024,22 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   };
 
-  const handleSendJobMessage = useCallback(async (text: string, clientRequestId: string, signal?: AbortSignal) => {
+  const handleSendJobMessage = useCallback(async (
+    text: string,
+    clientRequestId: string,
+    attachmentIds: number[] = [],
+    signal?: AbortSignal,
+  ) => {
     if (!selectedJob) return;
     try {
-      const res = await agentService.sendJobMessage(idToken, selectedJob.id, text, clientRequestId, signal);
+      const res = await agentService.sendJobMessage(
+        idToken,
+        selectedJob.id,
+        text,
+        clientRequestId,
+        signal,
+        attachmentIds,
+      );
       setSelectedJob(res.job);
       setJobs(prev => prev.map(j => (j.id === res.job.id ? res.job : j)));
       notice('ok', `Đã gửi chỉ đạo vào phiếu #${selectedJob.id}.`);
@@ -876,6 +1105,57 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     { id: 'schedules', label: 'Lịch', count: schedules.length, icon: <Bell className="w-3.5 h-3.5" /> },
   ];
 
+  const conversationList = (
+    <>
+      <button
+        type="button"
+        onClick={handleNewConversation}
+        disabled={creatingConversation}
+        data-testid="assistant-new-conversation"
+        className="inline-flex min-h-[40px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/60 cursor-pointer disabled:opacity-60 transition-colors"
+      >
+        {creatingConversation ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquarePlus className="w-4 h-4" />}
+        <span>Cuộc trò chuyện mới</span>
+      </button>
+      {conversations.length === 0 ? (
+        <p className="px-1 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+          Chưa có cuộc trò chuyện nào.
+        </p>
+      ) : (
+        conversations.map(conversation => {
+          const isActive = conversation.id === activeConversationId;
+          return (
+            <button
+              key={conversation.id}
+              type="button"
+              onClick={() => handleSelectConversation(conversation.id)}
+              data-testid="assistant-conversation-item"
+              data-conversation-id={conversation.id}
+              aria-current={isActive ? 'true' : undefined}
+              className={`flex w-full flex-col gap-1 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
+                isActive
+                  ? 'border-[#0B72CE] bg-blue-50/60 dark:bg-blue-950/30'
+                  : 'border-transparent hover:border-slate-200 dark:hover:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/40'
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="min-w-0 flex-1 truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                  {conversation.title || 'Cuộc trò chuyện mới'}
+                </span>
+                <span className="shrink-0 text-[11px] text-slate-400">
+                  {formatConversationTime(conversation.updatedAt)}
+                </span>
+              </span>
+              <span className="line-clamp-2 text-xs text-slate-500 dark:text-slate-400">
+                {conversation.preview || `${conversation.messageCount} tin nhắn`}
+              </span>
+            </button>
+          );
+        })
+      )}
+    </>
+  );
+
   return (
     <div
       className="flex flex-col gap-4 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-0"
@@ -916,6 +1196,17 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setConversationsOpen(true)}
+            aria-label="Danh sách hội thoại"
+            title="Danh sách hội thoại"
+            data-testid="assistant-conversations-toggle"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer lg:hidden"
+          >
+            <MessagesSquare className="w-4 h-4" />
+            <span className="hidden sm:inline">Hội thoại</span>
+          </button>
+          <button
+            type="button"
             onClick={() => loadAll(true)}
             disabled={refreshing}
             aria-label="Làm mới"
@@ -946,24 +1237,53 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       </div>
 
       <div className="flex flex-col xl:flex-row gap-4 items-stretch">
-        {/* CHAT — màn chính */}
-        <section
-          className="min-w-0 shrink-0 xl:flex-1 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(60dvh,520px)] sm:h-[620px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px] scroll-mt-16 lg:scroll-mt-4"
-          data-testid="assistant-chat-section"
-          aria-label="Hội thoại"
-        >
-          <div className="min-h-0 flex-1">
-            <AssistantThread
-              messages={messages}
-              onSend={handleSendChatMessage}
-              placeholder="Nhắn cho trợ lý..."
-              inputLabel="Tin nhắn cho trợ lý"
-              suggestions={CHAT_SUGGESTIONS}
-              viewportTestId="assistant-chat-messages"
-              className="h-full"
-            />
-          </div>
-        </section>
+        <div className="flex min-w-0 flex-1 flex-col lg:flex-row gap-4 items-stretch">
+          {/* DANH SÁCH HỘI THOẠI (desktop; mobile mở bằng ngăn kéo) */}
+          <aside
+            className="hidden lg:flex lg:w-[250px] lg:shrink-0 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex-col overflow-hidden lg:h-[620px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px] scroll-mt-16 lg:scroll-mt-4"
+            data-testid="assistant-conversations"
+            aria-label="Danh sách hội thoại"
+          >
+            <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-700 px-3 py-2.5 shrink-0">
+              <MessagesSquare className="w-4 h-4 text-[#0B72CE]" />
+              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">Hội thoại</span>
+              <span className="ml-auto rounded-full bg-slate-100 dark:bg-slate-700 px-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+                {conversations.length}
+              </span>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
+              {conversationList}
+            </div>
+          </aside>
+
+          {/* CHAT — màn chính */}
+          <section
+            className="min-w-0 w-full shrink-0 lg:w-auto lg:flex-1 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(60dvh,520px)] sm:h-[620px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px] scroll-mt-16 lg:scroll-mt-4"
+            data-testid="assistant-chat-section"
+            aria-label="Hội thoại"
+          >
+            <div className="relative min-h-0 flex-1">
+              <AssistantThread
+                key={activeConversationId ?? 'new'}
+                idToken={idToken}
+                messages={messages}
+                onSend={handleSendChatMessage}
+                attachmentUrls={attachmentUrls}
+                placeholder="Nhắn cho trợ lý..."
+                inputLabel="Tin nhắn cho trợ lý"
+                suggestions={CHAT_SUGGESTIONS}
+                viewportTestId="assistant-chat-messages"
+                className="h-full"
+              />
+              {loadingMessages && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 bg-background/70 text-xs font-semibold text-slate-500 dark:text-slate-300">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Đang tải hội thoại...</span>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
 
         {/* KHUNG PHỤ — phiếu nền / quy tắc / lịch (đóng/mở, mặc định gọn) */}
         {sideOpen && (
@@ -1102,8 +1422,11 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
 
                           <div className="h-[160px] shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/40 overflow-hidden sm:h-[250px]">
                             <AssistantThread
+                              key={`job-${selectedJob.id}`}
+                              idToken={idToken}
                               messages={selectedJob.messages || []}
                               onSend={handleSendJobMessage}
+                              attachmentUrls={attachmentUrls}
                               placeholder="Hỏi lại/ra lệnh..."
                               inputLabel="Tin nhắn trong phiếu"
                               viewportTestId="assistant-job-messages"
@@ -1305,6 +1628,40 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
         </aside>
         )}
       </div>
+
+      {conversationsOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden" data-testid="assistant-conversations-drawer">
+          <div
+            className="absolute inset-0 bg-slate-900/40"
+            aria-hidden="true"
+            onClick={() => setConversationsOpen(false)}
+          />
+          <div
+            className="absolute inset-y-0 left-0 flex w-[min(86vw,320px)] flex-col border-r border-slate-200 dark:border-slate-700 bg-background text-foreground shadow-xl"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Danh sách hội thoại"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-700 px-3 py-3 shrink-0">
+              <span className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+                <MessagesSquare className="w-4 h-4 text-[#0B72CE]" />
+                <span>Hội thoại</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setConversationsOpen(false)}
+                aria-label="Đóng danh sách hội thoại"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-3">
+              {conversationList}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
