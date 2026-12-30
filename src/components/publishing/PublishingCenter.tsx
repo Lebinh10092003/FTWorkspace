@@ -66,7 +66,8 @@ export default function PublishingCenter({
     } catch {
       // ignore URL parse errors
     }
-    return defaultSubTab || 'calendar';
+    // Tab Trợ lý là mặc định khi mở trang Agent truyền thông.
+    return canUseAssistant ? 'agent' : (defaultSubTab || 'calendar');
   });
 
   // Data state

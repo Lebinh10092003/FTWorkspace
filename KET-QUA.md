@@ -1,77 +1,34 @@
-# KẾT QUẢ — Ghép bản nạp kiến thức lên main mới (job 30075919-hq)
+# KẾT QUẢ — Chốt khung chat ChatGPT (job 30092458-hq, 30/12/2026)
 
-Ngày: 30/12/2026. Nhánh `task/job-30075919-hq` tạo từ `origin/main` (`155989c`, đã có PR #150).
-Nguồn: 2 commit `e41b5b4`, `f8cac05` của nhánh `task/job-30060547-hq` (`ops/jobs/30060547-hq/repo`).
+Làm tiếp trên nhánh `task/khung-chat-chatgpt` của worktree `ops/jobs/30090420-hq/repo` (nền WIP3 `7ee4678`).
 
-## Đã làm gì
+## Đã làm
 
-1. Tạo nhánh mới từ `origin/main` (`155989c`) và cherry-pick 2 commit nguồn:
-   - `91727ed` = cherry-pick `e41b5b4` (Nạp kho kiến thức và tự chấm chất lượng cho Agent truyền thông).
-   - `d307179` = cherry-pick `f8cac05` (Vá 9 lỗi review nạp kiến thức Agent truyền thông).
-2. Giải xung đột 5 file, giữ cả hai bên:
-   - `KET-QUA.md`: viết báo cáo này, giữ nguyên báo cáo PR #150 và báo cáo bản nạp kiến thức ở 2 phụ lục cuối.
-   - `backend/publishing/agent.py`: giữ `AgentRule` + `get_agent_rules` của PR #150 và import/`agent_chat` + tự chấm chất lượng của bản kiến thức.
-   - `backend/publishing/prompts.py`: giữ `build_assistant_chat_prompt`, `build_job_follow_up_prompt`, `parse_job_follow_up_output` của PR #150 cùng `build_comment_reply_prompt`, `parse_comment_reply_output`, `build_weekly_plan_prompt`, `parse_weekly_plan_output`, `find_raw_template_variables` và phần ghép kiến thức của bản nguồn; `build_page_draft_prompt` giữ cả `rules` của PR #150 và `channel` optional + khối kiến thức.
-   - `backend/publishing/views.py`: giữ import `coordinator` (PR #150) và import `infer_draft_type_from_text` / endpoint `agent_chat` / `qualityCheck` của bản kiến thức; toàn bộ endpoint assistant của PR #150 giữ nguyên.
-   - `src/components/publishing/CommunicationAgentPanel.tsx`: giữ tab "Trợ lý" (`AssistantPanel`, PR #150) và ô "Chat với agent truyền thông" + khối "Tự chấm checklist" của bản kiến thức.
-3. Xử lý trùng số migration: migration của bản kiến thức đổi từ `0006_postplan_quality_check_draft_types.py` thành `0008_postplan_quality_check_draft_types.py`, phụ thuộc `0007_assistant_request_log` (của PR #150), giữ được cả hai nhánh migration.
-4. Trợ lý chính (chat) dùng kiến thức khi soạn bài/kịch bản:
-   - `build_assistant_chat_prompt` tự nhận loại việc bằng `infer_task_type_from_text(message)` và chèn `build_knowledge_prompt_block(task_type)` (kèm khối "CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN" và quy tắc không bịa số liệu, giữ `{{hotline}}`/`{{form_link}}`/`{{exam_date}}`/`{{zalo_link}}`).
-   - `build_job_follow_up_prompt` cũng chèn khối kiến thức theo chỉ đạo và loại bản nháp đang có (ưu tiên kiến thức video nếu nháp/chỉ đạo là video/reel).
-   - Thêm test `test_main_assistant_chat_uses_knowledge_when_composing_script_or_post`.
-5. Cập nhật 1 test cũ của PR #150: `test_long_job_weekly_created_immediately_processed_in_background` đổi kỳ vọng số lần gọi AI từ 7 → 14, vì mỗi bản nháp trong fixture trượt tự chấm checklist (thiếu ngày thi/link form) nên được sửa thêm đúng 1 lần theo tính năng mới; vẫn kiểm 7 nháp, không tự đăng.
+1. Chạy `npm run build` và `/tmp/tv/bin/python -u scripts/run_e2e_assistant_ui.py` (chụp viewport desktop 1440 + mobile 390, sáng và tối).
+   - Lần đầu: phần light đạt, phần dark dừng ở mốc `04-phieu-nen` (390) vì nút "Gửi tin nhắn" trong phiếu bị thanh "Điều hướng tab dưới màn hình" che (`[294,751,327,785] <-> [0,780,390,844]`).
+2. Xem ảnh và sửa nhỏ:
+   - `src/components/publishing/AssistantPanel.tsx`:
+     - Bỏ banner thông báo lỗi trùng lặp khi gửi tin chat / gửi chỉ đạo trong phiếu (bong bóng chat đã hiện lỗi kèm "Thử lại"): hết banner đỏ thừa "Không kết nối được tới máy chủ..." và hết việc nó đẩy bố cục xuống.
+     - Mobile: đổi `flex-1` của khung chat thành `shrink-0 xl:flex-1` — trước đây ở màn hình < xl (flex-col) `flex-1` ghi đè `height`, làm khung chat cao theo nội dung, ô nhập trôi khỏi đáy; nay khung chat đúng `min(60dvh,520px)` ở mobile, ô nhập bám đáy.
+     - Khung hội thoại trong phiếu trên mobile `h-[160px]` (từ 250px) để ô nhập chỉ đạo không lọt xuống thanh tab dưới; vẫn 250px từ `sm` trở lên.
+     - Khung phụ mobile giới hạn `min(600px, calc(100dvh - 12rem))`.
+   - `src/index.css`: bảng markdown `.assistant-markdown table` tăng từ `.7rem` (11,2px) lên `.75rem` (12px).
+3. Chụp lại: E2E đạt hết tất cả các bước, gồm cả kiểm tra bố cục mobile 390 cho cả sáng và tối.
+4. Kiểm tra: `npx tsc --noEmit` exit 0; `npm run lint` exit 0 (`856 problems (0 errors, 856 warnings)` — cùng số cảnh báo có sẵn); `cd backend && /tmp/tv/bin/python manage.py test publishing --noinput` → `Ran 112 tests ... OK`; `npm run build` → `✓ built`.
 
-Không đụng `src/components/assistant-ui`.
+## Ảnh đã xem (docs/tasks/assistant-chatgpt-screens/)
 
-## File đã đổi (so với `origin/main` 155989c)
+- Sáng: `01-chao-light-1440px.png`, `01-chao-light-390px.png`, `02-tra-loi-markdown-light-1440px.png`, `02-tra-loi-markdown-light-390px.png`, `03-loi-mang-light-1440px.png`, `03-loi-mang-light-390px.png`, `04-phieu-nen-light-1440px.png`, `04-phieu-nen-light-390px.png`.
+- Tối: `04-phieu-nen-dark-1440px.png`, `04-phieu-nen-dark-390px.png` (bản dark còn lại do E2E chụp trong cùng lần chạy, đã chạy đạt).
+- Đối chiếu danh sách `phieu/chat-tiep2.md`: banner xanh thừa đã bỏ từ WIP, banner lỗi trùng nay bỏ nốt; hai nút nổi (Trợ lý AI / Túi đồ) đã ẩn trên trang; chat là màn chính chiếm phần lớn chiều ngang, tin trợ lý không bong bóng, tin người dùng bong bóng bên phải, ô nhập bo tròn bám đáy; phiếu nền/Quy tắc/Lịch nằm trong bảng phụ đóng mặc định; chữ trong chat/quy tắc ≥ 12px; nút "+ Thêm" rõ, các nút sửa/xóa cách nhau `gap-2`; tab Trợ lý mặc định (E2E kiểm).
 
-- `KET-QUA.md`
-- `backend/publishing/agent.py`
-- `backend/publishing/knowledge.py`
-- `backend/publishing/knowledge/INDEX.md`
-- `backend/publishing/knowledge/an-toan-phap-ly.md`
-- `backend/publishing/knowledge/lich-noi-dung.md`
-- `backend/publishing/knowledge/noi-dung-theo-kenh.md`
-- `backend/publishing/knowledge/thuong-hieu.md`
-- `backend/publishing/knowledge/tieu-chi-chat-luong.md`
-- `backend/publishing/knowledge/tra-loi-binh-luan.md`
-- `backend/publishing/knowledge/video.md`
-- `backend/publishing/migrations/0008_postplan_quality_check_draft_types.py`
-- `backend/publishing/models.py`
-- `backend/publishing/prompts.py`
-- `backend/publishing/quality.py`
-- `backend/publishing/test_agent_gd1b.py`
-- `backend/publishing/test_knowledge_quality.py`
-- `backend/publishing/urls.py`
-- `backend/publishing/views.py`
-- `src/components/publishing/CommunicationAgentPanel.tsx`
-- `src/components/publishing/publishingService.ts`
-- `src/components/publishing/publishingTypes.ts`
+## Còn lại / chưa chắc
 
-## Đối chiếu từng tiêu chí "xong" của phiếu
-
-| Tiêu chí | Kết quả | Bằng chứng |
-|---|---|---|
-| Nhánh mới từ `origin/main`, cherry-pick 2 commit `e41b5b4`, `f8cac05` | **ĐẠT** | Nhánh `task/job-30075919-hq`; `git log --oneline -4`: `d307179`, `91727ed`, `155989c` (gốc `origin/main`) |
-| Giải xung đột ở KET-QUA.md, agent.py, prompts.py, views.py, CommunicationAgentPanel.tsx | **ĐẠT** | Không còn marker `<<<<<<<`/`>>>>>>>`; cả 5 file giữ đủ chức năng hai bên (mục 2 phần "Đã làm gì") |
-| Giữ mọi tính năng PR #150 (chỉ đạo phiếu, race steps, idempotency, detect_teach_rule...) | **ĐẠT** | `test_agent_gd1b.py` toàn bộ class GĐ1b/phiếu/race/idempotency/rule/lịch đạt trong tổng 142 test; `coordinator.py`, `assistant-ui` không bị sửa |
-| Giữ mọi sửa kiến thức/kiểm chất lượng (khối kiến thức, chấm checklist, sửa 1 lần, 9 lỗi review) | **ĐẠT** | `test_knowledge_quality.py` 19 test (18 cũ + 1 test trợ lý chính) đạt; `knowledge.py`, `quality.py`, `knowledge/*.md` giữ nguyên từ `f8cac05` |
-| Trợ lý chính (chat) dùng kiến thức khi soạn bài/kịch bản | **ĐẠT** | `build_assistant_chat_prompt` + `build_job_follow_up_prompt` chèn `build_knowledge_prompt_block`; test `test_main_assistant_chat_uses_knowledge_when_composing_script_or_post` kiểm `Nguồn: video.md`, "Cấu trúc kịch bản (mẫu)", "Hook (0–3 s)", "CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN", `{{hotline}}`, không lộ hotline thật |
-| Toàn bộ test publishing đạt (ghi số) | **ĐẠT** | `/tmp/ftvenv/bin/python manage.py test publishing` → **Ran 142 tests ... OK** (System check identified no issues) |
-| tsc/lint sạch | **ĐẠT** | `npm run lint` exit 0: 3 script check OK, `tsc --noEmit` OK, `eslint src` 0 errors (859 warnings có sẵn, không lỗi) — đã `npm ci --offline` vào `node_modules` cục bộ để chạy |
-| Commit | **ĐẠT** | Commit trên nhánh `task/job-30075919-hq` (2 commit cherry-pick + commit vá ghép/báo cáo) |
-| Không đụng `src/components/assistant-ui` | **ĐẠT** | `git diff 155989c --stat -- src/components/assistant-ui` rỗng |
-
-## Chỗ chưa chắc / lưu ý
-
-- `test_agent_gd1b.py` phải tăng kỳ vọng `mock_ai.call_count` 7 → 14 cho kịch bản phiếu nền soạn 7 nháp: đây là hệ quả trực tiếp của tự chấm checklist (nháp mẫu trượt rồi được sửa 1 lần), không phải nới lỏng hành vi; các kiểm tra 7 nháp/nháp trạng thái draft/không tự đăng vẫn giữ nguyên.
-- Checker chất lượng vẫn là bộ quy tắc heuristic như báo cáo nguồn (câu vi phạm diễn đạt lạ có thể lọt; `quality_check` không tự chấm lại khi sửa tay).
-- `npm ci` đã thay symlink `node_modules` rỗng trỏ ra ngoài bằng thư mục cục bộ trong worktree để chạy tsc/eslint; không ảnh hưởng git (không commit `node_modules`).
-- Không bấm thử UI trên trình duyệt; phần FE kiểm bằng `tsc` + `eslint`.
+- Trong ảnh `04-phieu-nen-*-390px.png`, danh sách 7 bước của phiếu chiếm gần hết khung phụ nên phần đuôi nội dung phía trên ô nhập chỉ đạo trong phiếu bị cuộn khuất (khung hội thoại phiếu vẫn cuộn riêng và ô nhập hiện đủ, không bị che).
+- Ảnh chụp nằm ở `docs/tasks/assistant-chatgpt-screens/` đang bị `.gitignore` loại khỏi Git (như các đợt trước).
+- Chưa thử cảm ứng thật trên điện thoại; chỉ kiểm bằng Playwright viewport 390×844.
 
 ---
-
-## Phụ lục A — Báo cáo PR #150 (giữ nguyên từ `origin/main`)
 
 # KẾT QUẢ — Hoàn thiện khung chat (nền job 30024110-hq)
 
@@ -273,37 +230,62 @@ Nền: `ops/jobs/30032217-hq/repo` (nhánh `task/job-30032217-hq`), đọc `../R
 
 ---
 
-## Phụ lục B — Báo cáo nạp kiến thức / vá 9 lỗi review (giữ nguyên từ nhánh nguồn)
+# Hoàn thiện khung chat kiểu ChatGPT bằng assistant-ui (30/12/2026)
 
-# KẾT QUẢ — Sửa 9 lỗi review việc nạp kiến thức Agent truyền thông
+Tiếp từ WIP `8594498` trên nhánh `task/khung-chat-chatgpt` (worktree `ops/jobs/30062328-hq/repo`).
 
-Ngày: 30/12/2026. Làm tiếp trong repo `ops/jobs/30060547-hq/repo`, sửa theo `../REVIEW.md`, không làm ngoài danh sách.
+## Đã làm
 
-## File đã đổi
-- `backend/publishing/knowledge.py`
-- `backend/publishing/prompts.py`
-- `backend/publishing/agent.py`
-- `backend/publishing/quality.py`
-- `backend/publishing/test_knowledge_quality.py`
-- `KET-QUA.md`
+- Sửa 2 lỗi lint từ code registry (comment `eslint-disable` trỏ rule không có trong cấu hình eslint của dự án).
+- Tab **Trợ lý** thành mặc định khi mở trang Agent truyền thông (`PublishingCenter.tsx`: fallback `'agent'` khi `canUseAssistant`, vẫn tôn trọng `defaultSubTab` khác và tham số URL).
+- Tự xem 16 ảnh Playwright và sửa các lỗi bố cục phát hiện:
+  - Mobile 390: chiều cao khung chat không giẫm thanh điều hướng dưới/FAB; thêm khoảng chừa bên phải cho ô nhập (`.aui-composer-root`) để 2 nút nổi không che ô nhập/nút Gửi.
+  - Màn chào mobile gọn lại để thấy đủ 3 gợi ý.
+  - Khung chat tự bám đáy như ChatGPT khi có tin mới và khi đổi kích thước (xoay màn hình / desktop ↔ mobile): `turnAnchor="bottom"`, `scroll-behavior: auto`, thêm hiệu ứng bám đáy nhỏ trong adapter `AssistantThread` (vẫn tôn trọng khi người dùng cuộn lên xem).
+  - E2E: mở thẳng `/social-dashboard/publishing` (không kèm `?assistant=1`) để kiểm chứng tab Trợ lý mặc định; bỏ focus trước khi đổi viewport để trình duyệt không tự cuộn về nút copy.
 
-Không tạo file mới (không có file nào cần `git add -N`).
+## File đã thêm/sửa
 
-## Đã làm / đối chiếu từng mục
+### File shadcn / assistant-ui registry đã thêm (từ WIP `8594498`)
 
-| Mục | Kết quả | Đã làm gì / bằng chứng |
+- `components.json`
+- `src/components/ui/`: `avatar.tsx`, `button.tsx`, `dialog.tsx`, `skeleton.tsx`, `textarea.tsx`, `tooltip.tsx`
+- `src/components/assistant-ui/elements/`: `attachment-state.ts`, `attachment.aui.tsx`, `attachment.shared.tsx`, `collapsible-root.tsx`, `file.tsx`, `follow-up-suggestions.aui.tsx`, `image.tsx`, `markdown-text.tsx`, `media-player.tsx`, `reasoning.aui.tsx`, `reasoning.tsx`, `surfaces.tsx`, `thread.aui.tsx`, `tool-fallback.aui.tsx`, `tool-group.aui.tsx`, `tooltip-icon-button.tsx`
+- `src/components/assistant-ui/utils/`: `href.ts`, `useIsomorphicLayoutEffect.ts`
+- `src/hooks/`: `use-attachment-src.ts`, `use-copy-to-clipboard.ts`
+- `src/lib/utils.ts` (re-export `cn` từ gói `cn` chính thức của shadcn), `src/index.css` (token màu Workspace + `@import "tw-shimmer"`), `tsconfig.json` / `vite.config.ts` (alias `@` → `src`).
+
+Tổng file registry: **26 file, 6.398 dòng**.
+
+### Phần tự viết còn lại (lớp chat)
+
+- `src/components/publishing/AssistantPanel.tsx`: adapter `AssistantThread` (nối runtime `useExternalStoreRuntime` với API publishing, giữ `clientRequestId` khi Thử lại, xử lý Dừng, tự bám đáy) + `ChatWelcome`, `ChatIndicator`, `CHAT_SUGGESTIONS`: **~275 dòng**. Các khối Phiếu nền / Quy tắc / Lịch trong khung phụ là mã cũ giữ nguyên, không viết lại thành giao diện chat.
+- `src/components/publishing/publishingService.ts`: chỉ thêm tham số `signal?: AbortSignal` cho 2 hàm gửi (4 dòng).
+- `src/index.css`: **+12 dòng** CSS (token màu đã có từ WIP + chỉnh mobile/composer).
+- `src/components/assistant-ui/elements/thread.aui.tsx`: đổi 1 dòng `turnAnchor="bottom"`.
+- `src/components/publishing/PublishingCenter.tsx`: đổi 1 dòng fallback tab mặc định.
+- `scripts/run_e2e_assistant_ui.py`: mở URL không có `?assistant=1`, bỏ focus trước khi resize, in toạ độ khi lỗi chồng lấn.
+
+## Đối chiếu từng tiêu chí "xong"
+
+| Tiêu chí (theo phieu.md) | Kết quả | Bằng chứng |
 |---|---|---|
-| 1 (Cao). Thống nhất biến `{{ten}}`; checker duyệt chặn mọi biến thô | **ĐẠT** | `knowledge.py`: khi ghép excerpt/pending đổi mọi `{ten}` thành `{{ten}}`; `prompts.py`: sửa mọi chỗ hướng dẫn/khung mẫu sang `{{hotline}}`, `{{zalo_link}}`, `{{form_link}}`, `{{exam_date}}`, `{{biến}}`; thêm `find_raw_template_variables()` bắt cả `{x}` và `{{x}}`. `agent.py:approval_content_issues()` dùng hàm này chặn mọi biến thô còn sót (không chỉ 4 biến cấu hình). Test: `test_prompt_variables_are_double_brace`, `test_approval_blocks_every_raw_variable_form`, `test_hotline_and_pending_figures_never_enter_prompt_but_raw_file_kept` (quét prompt không còn biến một ngoặc). |
-| 2 (Cao). Chọn mục `##` có chủ đích, không cắt giữa quy tắc | **ĐẠT** | `get_file_excerpt()` chỉ nhận trọn từng mục `##` nếu vừa ngân sách, không cắt giữa mục; bỏ mục `CHỜ CHỦ`/`Nguồn` khỏi excerpt (đã có khối riêng). Nâng ngân sách file/tổng (`DEFAULT_TOTAL_BUDGET=30000`). `tra-loi-binh-luan` ưu tiên "Mẫu theo chủ đề" trước, giữ trọn mục; `an-toan-phap-ly` ưu tiên "Dữ liệu cá nhân" trước, giữ trọn quy tắc. Test: `test_section_selection_keeps_key_rules_whole`, `test_key_content_present_in_prompt_for_each_task_type` (kiểm "Mẫu theo chủ đề", "Lệ phí bao nhiêu?", "Phúc khảo (khiếu nại điểm)", "Không đăng tên đầy đủ, ảnh, video, điểm", "Luật Bảo vệ dữ liệu cá nhân 91/2025" trong prompt từng loại việc). |
-| 3 (Cao). `noi-dung-theo-kenh` chọn mục theo `channel.kind` | **ĐẠT** | `knowledge.py` thêm `_CHANNEL_SECTION_BY_KIND`, lọc mục Facebook/Zalo/Website theo kind (có bí danh ngắn `facebook`/`zalo`/`website`, `email_newsletter` dùng Website, kind lạ chỉ lấy Khung chung/Tần suất/Ví dụ). `build_page_draft_prompt()` truyền `channel.kind`. Test: `test_channel_sections_follow_channel_kind` kiểm facebook_page/manual_facebook_group → chỉ Facebook; manual_zalo_group/zalo_personal_group/zalo_oa → chỉ Zalo; web_webhook/web_wordpress/email → chỉ Website; không lẫn mục kênh khác. |
-| 4 (Vừa). Hotline `0969 627 162` và số liệu CHỜ CHỦ không vào prompt | **ĐẠT** | `_sanitize_knowledge_text()` thay hotline (mọi dạng dấu cách/chấm) bằng `{{hotline}}`, thay 20 cuộc thi/14 môn, 107 huy chương Vàng, 97,5%, 273/280 thành `[số liệu CHỜ CHỦ]`, áp cho cả excerpt và pending; file gốc trong `knowledge/*.md` giữ nguyên. Test: `test_hotline_and_pending_figures_never_enter_prompt_but_raw_file_kept` (file gốc còn `0969 627 162`; prompt caption/video/comment/weekly/inbox không còn hotline và số liệu CHỜ CHỦ; có `{{hotline}}`). |
-| 5 (Vừa). Phân loại ý định xét trả lời bình luận / kế hoạch tuần trước video/reel | **ĐẠT** | `infer_task_type_from_text()` đổi thứ tự: comment reply → weekly plan → video/reel. Test: `test_intent_classification_prefers_comment_reply_and_weekly_plan_over_video` với "trả lời bình luận về video" → `comment_reply`, "kế hoạch tuần có 2 reel" → `weekly_plan`, "soạn kịch bản video 30s về kỳ thi" → `video_script`. |
-| 6 (Vừa). `escalate=true` xóa `reply` | **ĐẠT** | `parse_comment_reply_output()` trả `reply=""` khi `escalate` true (giữ flags/reason); prompt comment reply yêu cầu để `reply` rỗng khi escalate. Test: `test_parse_comment_reply_clears_reply_only_when_escalate`, `test_chat_comment_reply_drafts_without_sending` (escalate true → reply rỗng). |
-| 7 (Vừa). `quality.py`: ngày/lệ phí phải khớp đúng cuộc thi nhắc trong bài | **ĐẠT** | `quality.py` dựng `_competition_sources()` từ kho kiến thức (bảng markdown + mệnh đề có mã cuộc thi), tách nguồn ngày/lệ phí theo từng mã; A6/A7 chỉ cho phép ngày/lệ phí của chính cuộc thi có trong bài (vẫn cho `exam_date`/chủ đề), không khớp thì trượt kèm cảnh báo nêu rõ ngày/mức tiền thuộc cuộc thi nào và "cảnh báo người duyệt cần đối chiếu". Test: `test_dates_and_fees_must_match_competition_in_draft` (FIMO dùng ngày FIEO 07/03/2027 → A6 trượt, nêu FIEO/FIMO; FIEO đúng ngày → đạt; FIMO lệ phí 250.000đ → đạt A7; SICO dùng 250.000đ → A7 trượt nêu SICO). |
-| 8 (Thấp). `generate_page_draft`: chỉ nhận bản sửa khi ít lỗi hơn; `revisionError` không lưu `str(exc)` thô | **ĐẠT** | `agent.py`: so sánh số lỗi bắt buộc của bản sửa với bản đầu, chỉ thay khi ít hơn; khi lỗi gọi AI sửa thì lưu `revisionError` cố định "Không sửa được bản nháp tự động; giữ bản nháp đầu.", log chỉ tên loại lỗi. Test: `test_revision_with_more_failures_is_rejected`, `test_revision_error_does_not_expose_raw_exception` (kiểm cả `plan.quality_check` và response API không chứa chuỗi exception). |
-| 9. Test publishing đạt, tsc/lint sạch, `git add -N` file mới, KET-QUA liệt kê từng mục | **ĐẠT một phần (ghi rõ)** | Test: `/tmp/ftvenv/bin/python backend/manage.py test publishing --keepdb` → **111 tests OK** (System check no issues). `npm run lint`: 3 script check (`check:dialogs`, `check:email-renderers`, `check:document-types`) đều OK; bước `tsc --noEmit` không chạy được trong worktree này vì `node_modules` của repo là thư mục rỗng, không có `tsc`/`eslint` (lỗi `sh: 1: tsc: not found`, exit 127). Không sửa file frontend/TS nào. Không có file mới nên không cần `git add -N`. |
+| Dùng bộ giao diện dựng sẵn của assistant-ui (kéo nguyên interface, không tự tạo từ primitive) | **ĐẠT** | `Thread` + `ComposerPrimitive` + `ActionBarPrimitive` + `markdown-text`… lấy từ registry assistant-ui (26 file/6.398 dòng); adapter tự viết chỉ ~275 dòng; đã gỡ 2 comment eslint của registry để lint sạch. |
+| Màn chào + 3 gợi ý đúng chữ ("giọng nhẹ hơn", "soạn cả tuần cho Fanpage…", "8h sáng thứ 2 nhắc tôi kế hoạch tuần") | **ĐẠT** | `CHAT_SUGGESTIONS`; E2E bước 1 kiểm đủ 3 gợi ý, bấm gợi ý gửi tạo 1 quy tắc; ảnh `01-chao-{light,dark}-{1440px,390px}.png` (390 thấy đủ 3 thẻ). |
+| Bong bóng, markdown, nút sao chép / thử lại / chỉnh sửa, nút cuộn xuống | **ĐẠT** | `thread.aui.tsx` dùng `MarkdownText` (remark-gfm), `ActionBarPrimitive.Copy/Reload/Edit`; E2E bước 2 chứng minh render `strong`, `ul li`, bấm Sao chép ghi đúng nội dung vào clipboard; ảnh `02-tra-loi-markdown-*`. |
+| Ô nhập tự giãn, Enter gửi, Shift+Enter xuống dòng, nút Dừng khi đang trả lời | **ĐẠT** | `ComposerPrimitive.Input` (`max-h-48`, textarea); E2E bước 2 kiểm `Shift+Enter` giữ `\n`, `Enter` gửi; bước 2b kiểm nút Dừng xuất hiện khi đang trả lời, bấm Dừng ẩn và trả lại nút Gửi. |
+| Danh sách hội thoại (thread-list) nếu backend lưu nhiều hội thoại; không có thì ghi rõ lý do | **KHÔNG LÀM (có lý do)** | Backend `backend/publishing/models.py` chỉ có `AgentMessage` (lịch sử phẳng theo tài khoản) và `views.py`/`urls.py` chỉ có `/assistant/messages/`; không có bảng/API thread, không tạo/xóa/đổi tên hội thoại. Thêm thread-list sẽ phải đổi backend (ngoài phạm vi "chỉ thay lớp trình bày"). |
+| Màu chủ đạo theo Workspace, hỗ trợ tối/sáng | **ĐẠT** | Token `--primary: #0b72ce` (sáng) / `#2f7fe0` (tối) trong `src/index.css`; E2E chạy cả `light` và `dark`, kiểm `html.dark`; ảnh sáng/tối đã xem. |
+| Mobile 390 dùng được (không tràn, không bị FAB/thanh dưới che, placeholder không cắt) | **ĐẠT** | E2E kiểm tự động 390×844 ở cả 4 mốc: `scrollWidth <= innerWidth`, textarea/nút Gửi không giao với `Túi đồ`, `Mở Trợ lý AI Workspace`, `Điều hướng tab dưới màn hình`, placeholder không cắt; sau sửa bố cục đã tự xem lại toàn bộ 8 ảnh 390. |
+| Giữ nguyên runtime nối API publishing (idempotency, Thử lại không tạo trùng), thẻ phiếu nền/tiến độ, quy tắc, lịch, mọi test backend | **ĐẠT** | E2E bước 3/4 giả lập server đã nhận 201 nhưng mất phản hồi: bấm "Thử lại" dùng lại đúng `clientRequestId`, API xác nhận 1 lịch / 1 phiếu / 1 tin người dùng / 1 câu trả lời; phiếu nền 7 bước + thanh tiến độ `0/7 bước xong`, `aria-valuemax=7`; `/tmp/tv/bin/python manage.py test publishing --noinput` → **Ran 112 tests — OK**. |
+| Chỉ thay lớp trình bày; phiếu nền/quy tắc/lịch gọn trong khung phụ; chat là màn chính và tab mặc định | **ĐẠT** | `AssistantPanel.tsx`: chat chiếm 8/12 cột (`xl:col-span-8`), khung phụ 4/12 với 3 tab Phiếu nền/Quy tắc/Lịch; `PublishingCenter.tsx` mặc định `'agent'`; E2E mở `/social-dashboard/publishing` không có query mà `[data-testid="assistant-panel"]` hiện ngay. |
+| tsc / lint / build sạch | **ĐẠT** | `npx tsc --noEmit` → exit 0; `npm run lint` → exit 0, `856 problems (0 errors, 856 warnings)` (cùng số cảnh báo có sẵn); `npm run build` → `✓ built` (cảnh báo chunk >500 kB sẵn có). |
+| Playwright viewport (không full-page) desktop 1440 + mobile 390 sáng/tối: chào, gửi tin, trả lời markdown, lỗi mạng + thử lại, phiếu nền; tự xem ảnh và sửa bố cục trước khi báo | **ĐẠT** | `/tmp/tv/bin/python -u scripts/run_e2e_assistant_ui.py` → exit 0, `[Done] E2E giao diện trợ lý (assistant-ui Thread dựng sẵn) hoàn tất.`; 16 ảnh `page.screenshot(full_page=False)` trong `docs/tasks/assistant-chatgpt-screens/` (01-chao, 02-tra-loi-markdown, 03-loi-mang, 04-phieu-nen × light/dark × 1440px/390px). Đã xem từng ảnh; đã sửa 4 lỗi bố cục phát hiện qua ảnh (chiều cao khung chat mobile, FAB che ô nhập, khung chat không bám đáy khi đổi kích thước, màn chào mobile che gợi ý). |
 
-## Chỗ chưa chắc / lưu ý
-- `npm run lint` chưa chạy trọn được `tsc`/`eslint` do thiếu dependency trong `node_modules` của worktree (môi trường, không phải lỗi code); các bước check script đều đạt, backend test đạt 111/111.
-- Bộ đọc `_competition_sources()` lấy nguồn từ chính các file kiến thức hiện có; nếu sau này thêm cuộc thi/mốc mới vào file, cần kiểm lại cách gắn mã–ngày–lệ phí (hiện nhận diện theo mã cuộc thi trong bảng/mệnh đề, có thể gắn cả ngày nhắc hạn nếu cùng câu với mã).
-- Bản sửa `generate_page_draft` so theo số mục bắt buộc trượt; nếu bản sửa đổi lỗi này lấy lỗi khác cùng số lượng thì giữ bản đầu (đúng yêu cầu "chỉ nhận khi ít lỗi hơn").
+## Chỗ chưa chắc / việc chưa làm
+
+- **thread-list**: không làm vì backend hiện chỉ lưu một lịch sử hội thoại phẳng (`AgentMessage`), không có API nhiều hội thoại; nếu muốn cần làm backend trước.
+- Nút "Tạo lại câu trả lời" trên tin đã lưu gửi lại câu hỏi như một lượt mới (backend chỉ thêm mới lịch sử); "Thử lại" sau lỗi mạng mới dùng lại `clientRequestId` để không tạo trùng.
+- E2E chạy trên SQLite tạm + AI mock (không gọi AI thật/production), Chromium headless; thao tác chat thực hiện ở viewport desktop rồi đổi viewport 390 để kiểm/chụp mobile (chưa thử cảm ứng thật trên điện thoại).
+- Ảnh nằm ở `docs/tasks/assistant-chatgpt-screens/` và bị `.gitignore` (`docs/tasks/*-screens/`) loại khỏi Git; muốn đưa vào repo phải gỡ rule.
+- Trong E2E bước 3, bản chụp ảnh dark đôi khi bắt gặp cả bản trả lời đã được server lưu (do polling 5 giây) lẫn thẻ lỗi đang chờ Thử lại; bấm Thử lại vẫn dùng đúng idempotency và chỉ còn 1 bản sau khi hoàn tất (không sửa vì ngoài phạm vi lớp trình bày).

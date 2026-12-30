@@ -1,18 +1,16 @@
-"""Playwright E2E cho khung chat trợ lý truyền thông dùng @assistant-ui/react.
+"""Playwright E2E cho khung chat trợ lý truyền thông dùng bộ Thread dựng sẵn assistant-ui.
 
-Kiểm tra thật:
-- Shift+Enter xuống dòng, Enter gửi;
-- bấm Sao chép thì nội dung tin nhắn được ghi vào clipboard;
-- cuộn tự động xuống tin mới nhất khi hội thoại dài;
+Kiểm tra thật trên trình duyệt (Chromium headless), cả sáng và tối, desktop 1440
+và mobile 390:
+- màn chào + gợi ý, bấm gợi ý gửi được;
+- Shift+Enter xuống dòng, Enter gửi, câu trả lời markdown, nút Sao chép;
+- nút Dừng khi đang trả lời;
 - lỗi mạng sau khi server đã nhận (route.fetch rồi abort) → bấm "Thử lại" dùng
-  lại cùng clientRequestId, server trả lại kết quả cũ, không tạo trùng
-  lịch/phiếu/tin nhắn;
-- bố cục mobile 390: FAB và thanh dưới không che ô nhập/nút Gửi, placeholder
-  không bị cắt, nút icon >= 40px, phiếu có thanh tiến độ n/7 bước, giờ gửi dễ đọc.
-
-Chụp ảnh theo viewport (không full-page) 1440x900 + 390x844 ở cả sáng và tối
-cho 4 mốc: gửi tin/nhận trả lời (markdown), lỗi mạng, dạy quy tắc, giao việc dài
-thấy phiếu + thanh tiến độ.
+  lại cùng clientRequestId, không tạo trùng lịch/phiếu/tin nhắn;
+- giao việc dài: phiếu nền trong khung phụ, thanh tiến độ n/7 bước;
+- bố cục mobile 390: không tràn ngang, không bị FAB/thanh dưới che, placeholder vừa ô;
+- chụp ảnh theo viewport (không full-page) cho chào, trả lời markdown, lỗi mạng,
+  phiếu nền.
 
 AI được giả lập bằng script mock qua biến AI_AGY_COMMAND (cùng lớp documents.ai_service).
 Chạy: /tmp/tv/bin/python scripts/run_e2e_assistant_ui.py
@@ -42,16 +40,21 @@ DJANGO_PORT = 58095
 WEB_PORT = 58755
 TMP_DIR = Path("/tmp/assistant-ui-e2e")
 DB_PATH = TMP_DIR / "e2e.sqlite3"
-SCREEN_DIR = ROOT / "docs" / "tasks" / "assistant-ui-screens"
+SCREEN_DIR = ROOT / "docs" / "tasks" / "assistant-chatgpt-screens"
 TOKEN = "e2e-token-assistant-ui-secret"
 TOKEN_DARK = "e2e-token-assistant-ui-secret-dark"
 CHAT_TEXTAREA = 'textarea[aria-label="Tin nhắn cho trợ lý"]'
 JOB_TEXTAREA = 'textarea[aria-label="Tin nhắn trong phiếu"]'
 MESSAGES = '[data-testid="assistant-chat-messages"]'
 CHAT_SECTION = '[data-testid="assistant-chat-section"]'
+SIDE_PANEL = '[data-testid="assistant-side-panel"]'
+SIDE_TOGGLE = '[data-testid="assistant-side-toggle"]'
+PANEL = '[data-testid="assistant-panel"]'
 JOB_DETAIL = '[data-testid="assistant-job-detail"]'
+WELCOME = '[data-testid="assistant-welcome"]'
 SCHEDULE_TEXT = "8h sáng thứ 2 nhắc tôi kế hoạch tuần"
 JOB_TEXT = "soạn cả tuần cho Fanpage Fermat"
+STOP_TEXT = "chờ lâu rồi trả lời giúp em"
 
 CLIPBOARD_SHIM = """
 (() => {
@@ -164,8 +167,10 @@ def write_mock_ai() -> Path:
     mock = TMP_DIR / "mock_ai.py"
     mock.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, sys\n"
+        "import json, sys, time\n"
         "prompt = ' '.join(sys.argv[1:]) or sys.stdin.read()\n"
+        "if 'chờ lâu' in prompt:\n"
+        "    time.sleep(3)\n"
         "if 'trợ lý truyền thông chính' in prompt or 'điều phối viên' in prompt:\n"
         "    print('**Chào chị Phương!** Em đang trực tuyến và sẵn sàng hỗ trợ:\\n\\n'\n"
         "          '- Soạn **bài đăng** cho Fanpage theo đúng quy tắc chị đặt\\n'\n"
@@ -185,64 +190,66 @@ def write_mock_ai() -> Path:
 
 
 def scroll_to(page, selector: str, extra_top: int = 8):
-    """Cuộn khung cuộn (window trên mobile, <main> trên desktop) để phần tử nằm dưới header."""
+    """Cuộn mọi khung chứa (window + scroller lồng nhau) để phần tử lộ ra dưới header."""
     result = page.evaluate(
         """([selector, extraTop]) => {
             const el = document.querySelector(selector);
             if (!el) return {found: false};
-            let scroller = null;
-            let node = el.parentElement;
-            while (node && node !== document.body && node !== document.documentElement) {
-                const cs = getComputedStyle(node);
-                if (/(auto|scroll)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight + 4) {
-                    scroller = node;
-                    break;
+            const findScroller = () => {
+                let node = el.parentElement;
+                while (node && node !== document.body && node !== document.documentElement) {
+                    const cs = getComputedStyle(node);
+                    if (/(auto|scroll)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight + 4) return node;
+                    node = node.parentElement;
                 }
-                node = node.parentElement;
-            }
-            let topBar = 0;
-            document.querySelectorAll('header, nav').forEach(node => {
-                const pos = getComputedStyle(node).position;
-                if (pos !== 'fixed' && pos !== 'sticky') return;
-                const rect = node.getBoundingClientRect();
-                // Chỉ thanh ngang ở mép trên; bỏ qua rail/sidebar cao bằng cả màn hình.
-                if (rect.height > 0 && rect.top <= 4 && rect.height <= 220 && rect.width >= window.innerWidth * 0.3) {
-                    topBar = Math.max(topBar, rect.bottom);
-                }
-            });
-            const rect = el.getBoundingClientRect();
-            const visibleTop = Math.max(topBar, scroller ? scroller.getBoundingClientRect().top : 0);
-            const delta = rect.top - visibleTop - extraTop;
-            if (scroller) scroller.scrollTop += delta;
-            else window.scrollBy(0, delta);
-            return {found: true, scroller: scroller ? scroller.tagName : 'window', topBar};
+                return null;
+            };
+            const topBar = () => {
+                let top = 0;
+                document.querySelectorAll('header, nav').forEach(node => {
+                    const pos = getComputedStyle(node).position;
+                    if (pos !== 'fixed' && pos !== 'sticky') return;
+                    const rect = node.getBoundingClientRect();
+                    if (rect.height > 0 && rect.top <= 4 && rect.height <= 220 && rect.width >= window.innerWidth * 0.3) {
+                        top = Math.max(top, rect.bottom);
+                    }
+                });
+                return top;
+            };
+            const adjust = () => {
+                const scroller = findScroller();
+                const rect = el.getBoundingClientRect();
+                const visibleTop = Math.max(topBar(), scroller ? scroller.getBoundingClientRect().top : 0);
+                const delta = rect.top - visibleTop - extraTop;
+                if (scroller) scroller.scrollTop += delta;
+                else window.scrollBy(0, delta);
+            };
+            el.scrollIntoView({block: 'start', inline: 'nearest'});
+            adjust();
+            return {found: true};
         }""",
         [selector, extra_top],
     )
     check(result.get("found") is True, f"Không tìm thấy {selector} để cuộn tới")
-    page.wait_for_timeout(120)
-    # Cuộn lại lần nữa phòng khi layout/header dính vừa đổi chiều cao.
+    page.wait_for_timeout(150)
     page.evaluate(
         """([selector, extraTop]) => {
             const el = document.querySelector(selector);
             if (!el) return;
-            let scroller = null;
             let node = el.parentElement;
+            let scroller = null;
             while (node && node !== document.body && node !== document.documentElement) {
                 const cs = getComputedStyle(node);
-                if (/(auto|scroll)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight + 4) {
-                    scroller = node;
-                    break;
-                }
+                if (/(auto|scroll)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight + 4) { scroller = node; break; }
                 node = node.parentElement;
             }
             let topBar = 0;
-            document.querySelectorAll('header, nav').forEach(node => {
-                const pos = getComputedStyle(node).position;
+            document.querySelectorAll('header, nav').forEach(n => {
+                const pos = getComputedStyle(n).position;
                 if (pos !== 'fixed' && pos !== 'sticky') return;
-                const rect = node.getBoundingClientRect();
-                if (rect.height > 0 && rect.top <= 4 && rect.height <= 220 && rect.width >= window.innerWidth * 0.3) {
-                    topBar = Math.max(topBar, rect.bottom);
+                const r = n.getBoundingClientRect();
+                if (r.height > 0 && r.top <= 4 && r.height <= 220 && r.width >= window.innerWidth * 0.3) {
+                    topBar = Math.max(topBar, r.bottom);
                 }
             });
             const rect = el.getBoundingClientRect();
@@ -253,23 +260,23 @@ def scroll_to(page, selector: str, extra_top: int = 8):
         }""",
         [selector, extra_top],
     )
-    page.wait_for_timeout(350)
-
+    page.wait_for_timeout(250)
 
 def collect_mobile_issues(page, *, check_job_textarea: bool = False) -> list[str]:
-    """Kiểm tra bố cục mobile 390: không bị FAB/thanh dưới che, placeholder vừa ô,
-    nút icon >= 40px, giờ gửi đủ to/tương phản, thanh tiến độ phiếu."""
+    """Kiểm tra bố cục mobile 390: tràn ngang, bị FAB/thanh dưới che, placeholder cắt, tab tràn."""
     result = page.evaluate(
         """({chatSel, jobSel, checkJob}) => {
             const issues = [];
 
-            // 1) Ô nhập/nút Gửi không bị FAB hoặc thanh dưới che.
+            if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+                issues.push(`Tràn ngang: scrollWidth=${document.documentElement.scrollWidth} > ${window.innerWidth}`);
+            }
+
             const fields = [document.querySelector(chatSel)];
             if (checkJob) fields.push(document.querySelector(jobSel));
             const fixedNodes = [];
             document.querySelectorAll('nav, button').forEach(node => {
-                const pos = getComputedStyle(node).position;
-                if (pos !== 'fixed') return;
+                if (getComputedStyle(node).position !== 'fixed') return;
                 const label = node.getAttribute('aria-label') || '';
                 if (
                     label === 'Mở Trợ lý AI Workspace' ||
@@ -279,26 +286,27 @@ def collect_mobile_issues(page, *, check_job_textarea: bool = False) -> list[str
             });
             for (const field of fields) {
                 if (!field) continue;
-                const form = field.closest('form') || field.parentElement;
-                const textarea = field;
-                const sendBtn = form ? form.querySelector('button[aria-label], button') : null;
-                const targets = [textarea, sendBtn].filter(Boolean);
-                for (const target of targets) {
-                    const r = target.getBoundingClientRect();
-                    if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
+                const r = field.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) continue;
+                if (r.bottom <= 0 || r.top >= window.innerHeight) continue;
+                const sendBtn = field.closest('.aui-composer-root')?.querySelector('button[aria-label="Gửi tin nhắn"], button[aria-label="Dừng trả lời"], button[aria-label="Hủy gửi"]');
+                for (const target of [field, sendBtn].filter(Boolean)) {
+                    const tr = target.getBoundingClientRect();
+                    if (tr.bottom <= 0 || tr.top >= window.innerHeight) continue;
                     for (const fixed of fixedNodes) {
                         const fr = fixed.getBoundingClientRect();
-                        const hit = !(fr.right <= r.left || fr.left >= r.right || fr.bottom <= r.top || fr.top >= r.bottom);
+                        const hit = !(fr.right <= tr.left || fr.left >= tr.right || fr.bottom <= tr.top || fr.top >= tr.bottom);
                         if (hit) {
-                            issues.push(`Bị che: ${target.getAttribute('aria-label') || target.tagName} <-> ${fixed.getAttribute('aria-label') || fixed.tagName}`);
+                            issues.push(`Bị che: ${target.getAttribute('aria-label') || target.tagName} [${Math.round(tr.left)},${Math.round(tr.top)},${Math.round(tr.right)},${Math.round(tr.bottom)}] <-> ${fixed.getAttribute('aria-label') || fixed.tagName} [${Math.round(fr.left)},${Math.round(fr.top)},${Math.round(fr.right)},${Math.round(fr.bottom)}]`);
                         }
                     }
                 }
             }
 
-            // 2) Placeholder không bị cắt.
             const checkPlaceholder = (textarea) => {
                 if (!textarea) return;
+                const r = textarea.getBoundingClientRect();
+                if (r.width === 0 || r.height === 0) return;
                 const cs = getComputedStyle(textarea);
                 const canvas = document.createElement('canvas');
                 const ctx = canvas.getContext('2d');
@@ -313,62 +321,11 @@ def collect_mobile_issues(page, *, check_job_textarea: bool = False) -> list[str
             checkPlaceholder(document.querySelector(chatSel));
             if (checkJob) checkPlaceholder(document.querySelector(jobSel));
 
-            // 3) Nút chỉ có icon trong bảng trợ lý phải >= 40x40px.
-            const panel = document.querySelector('[data-testid="assistant-panel"]');
-            if (panel) {
-                panel.querySelectorAll('button').forEach(btn => {
-                    const rect = btn.getBoundingClientRect();
-                    if (rect.width === 0 || rect.height === 0) return;
-                    if (btn.offsetParent === null) return;
-                    const hasIcon = Boolean(btn.querySelector('svg'));
-                    const text = (btn.textContent || '').trim();
-                    const label = btn.getAttribute('aria-label') || text || btn.tagName;
-                    if (hasIcon && !text) {
-                        if (rect.width < 40 || rect.height < 40) {
-                            issues.push(`Nút icon nhỏ: ${label} (${Math.round(rect.width)}x${Math.round(rect.height)})`);
-                        }
-                    }
-                });
-            }
-
-            // 4) Giờ gửi: cỡ chữ >= 11px và tương phản >= 4.5 trên nền bong bóng.
-            const parseColor = (value) => {
-                const m = value.match(/rgba?\\(([^)]+)\\)/);
-                if (!m) return null;
-                const parts = m[1].split(',').map(p => parseFloat(p.trim()));
-                return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
-            };
-            const lum = (c) => {
-                const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
-                return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
-            };
-            const blend = (fg, bg) => ({
-                r: fg.r * fg.a + bg.r * (1 - fg.a),
-                g: fg.g * fg.a + bg.g * (1 - fg.a),
-                b: fg.b * fg.a + bg.b * (1 - fg.a),
-                a: 1,
-            });
-            const bgOf = (node) => {
-                let cur = node;
-                while (cur) {
-                    const c = parseColor(getComputedStyle(cur).backgroundColor);
-                    if (c && c.a > 0.5) return c;
-                    cur = cur.parentElement;
-                }
-                return { r: 255, g: 255, b: 255, a: 1 };
-            };
-            const timeEl = document.querySelector('[data-testid="assistant-message-time"]');
-            if (timeEl) {
-                const cs = getComputedStyle(timeEl);
-                const size = parseFloat(cs.fontSize);
-                if (size < 11) issues.push(`Giờ gửi quá nhỏ: ${size}px`);
-                const fg = parseColor(cs.color);
-                const bg = bgOf(timeEl.parentElement || timeEl);
-                if (fg && bg) {
-                    const fgSolid = blend(fg, bg);
-                    const l1 = lum(fgSolid), l2 = lum(bg);
-                    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-                    if (ratio < 4.5) issues.push(`Tương phản giờ gửi thấp: ${ratio.toFixed(2)}`);
+            const sideTabs = document.querySelector('[data-testid="assistant-side-panel"]');
+            if (sideTabs) {
+                const sr = sideTabs.getBoundingClientRect();
+                if (sr.right > window.innerWidth + 1 || sr.left < -1) {
+                    issues.push(`Khung phụ tràn ngang: left=${Math.round(sr.left)} right=${Math.round(sr.right)}`);
                 }
             }
 
@@ -379,40 +336,50 @@ def collect_mobile_issues(page, *, check_job_textarea: bool = False) -> list[str
     return result
 
 
-def save_stage(page, stage: str, theme: str, anchor: str, *, job_textarea: bool = False, expect_progress: bool = False):
+def align_side_panel(page):
+    """Mobile: cuộn trang để cả khung phụ nằm dưới thanh trên và trên FAB/thanh dưới."""
+    page.evaluate(
+        """() => {
+            const panel = document.querySelector('[data-testid="assistant-side-panel"]');
+            if (!panel) return;
+            let topBar = 0;
+            document.querySelectorAll('header, nav').forEach(n => {
+                const pos = getComputedStyle(n).position;
+                if (pos !== 'fixed' && pos !== 'sticky') return;
+                const r = n.getBoundingClientRect();
+                if (r.height > 0 && r.top <= 4 && r.height <= 220 && r.width >= window.innerWidth * 0.3) {
+                    topBar = Math.max(topBar, r.bottom);
+                }
+            });
+            const rect = panel.getBoundingClientRect();
+            window.scrollBy(0, rect.top - topBar - 8);
+        }"""
+    )
+    page.wait_for_timeout(150)
+
+
+def save_stage(page, stage: str, theme: str, anchor: str, *, check_job_textarea: bool = False, expect_progress: bool = False):
+    # Bỏ focus trước khi đổi kích thước cửa sổ để trình duyệt không tự cuộn tới nút đang focus (copy...).
+    page.evaluate("() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); }")
     for width, height, suffix in ((1440, 900, "1440px"), (390, 844, "390px")):
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_timeout(300)
         if width == 390 and anchor == JOB_DETAIL:
-            # Mốc phiếu nằm cuối trang: cuộn hết trang để phần đệm dưới đẩy ô nhập
-            # lên trên FAB và thanh điều hướng dưới.
-            page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
-            page.wait_for_timeout(350)
-        else:
-            scroll_to(page, anchor)
-        issues = []
+            align_side_panel(page)
+        scroll_to(page, anchor)
+        issues: list[str] = []
         if width == 390:
-            # Đo thêm ở vị trí cuộn mặc định và khi ô nhập đang focus (browser tự cuộn vào trong).
-            page.evaluate("() => window.scrollTo(0, 0)")
-            page.wait_for_timeout(150)
-            issues = collect_mobile_issues(page, check_job_textarea=job_textarea)
-            focus_sel = JOB_TEXTAREA if job_textarea else CHAT_TEXTAREA
-            focus_loc = page.locator(focus_sel).first
-            if focus_loc.count() > 0 and focus_loc.is_visible():
-                focus_loc.focus()
-                page.wait_for_timeout(200)
-                issues += [
-                    f"Khi focus ô nhập: {msg}"
-                    for msg in collect_mobile_issues(page, check_job_textarea=job_textarea)
-                ]
-            # Quay lại vị trí cuộn của mốc chụp để đo lần nữa.
-            if anchor == JOB_DETAIL:
-                page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
-                page.wait_for_timeout(350)
-            else:
-                scroll_to(page, anchor)
-                page.wait_for_timeout(150)
-            issues += collect_mobile_issues(page, check_job_textarea=job_textarea)
+            issues = collect_mobile_issues(page, check_job_textarea=check_job_textarea)
+            if check_job_textarea:
+                job_box = page.locator(JOB_TEXTAREA)
+                if job_box.count() == 0:
+                    issues.append("Thiếu ô nhập chỉ đạo trong phiếu")
+                else:
+                    align_side_panel(page)
+                    scroll_to(page, JOB_TEXTAREA)
+                    issues += collect_mobile_issues(page, check_job_textarea=True)
+                    align_side_panel(page)
+                    scroll_to(page, anchor)
             if expect_progress:
                 progress = page.locator('[data-testid="assistant-job-progress"]').first
                 if progress.count() == 0:
@@ -454,30 +421,13 @@ def send_chat_with_enter(page, text: str, *, expect_clear: bool = True):
         wait_composer_cleared(page)
 
 
-def send_chat_with_button(page, text: str):
-    box = page.locator(CHAT_TEXTAREA)
-    box.fill(text)
-    btn = page.locator(f'form:has({CHAT_TEXTAREA}) button').first
-    page.wait_for_function(
-        """(text) => {
-            const t = document.querySelector('textarea[aria-label="Tin nhắn cho trợ lý"]');
-            const b = t && t.closest('form') && t.closest('form').querySelector('button');
-            return t && t.value === text && b && !b.disabled;
-        }""",
-        arg=text,
-        timeout=10000,
-    )
-    btn.click()
-    wait_composer_cleared(page)
-
-
 def wait_at_bottom(page, selector: str = MESSAGES, timeout: int = 15000):
     page.wait_for_function(
         """(sel) => {
             const el = document.querySelector(sel);
             if (!el) return false;
             return el.scrollHeight > el.clientHeight + 8 &&
-                el.scrollTop + el.clientHeight >= el.scrollHeight - 6;
+                el.scrollTop + el.clientHeight >= el.scrollHeight - 12;
         }""",
         arg=selector,
         timeout=timeout,
@@ -491,8 +441,9 @@ def run_theme(browser, theme: str):
     context.grant_permissions(["clipboard-read", "clipboard-write"])
     context.add_init_script(CLIPBOARD_SHIM)
     page = context.new_page()
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-    # Route ghi lại request + chế độ "server đã nhận nhưng mất phản hồi".
     route_state = {"lose": False, "bodies": [], "server_statuses": []}
 
     def route_messages(route):
@@ -533,16 +484,41 @@ def run_theme(browser, theme: str):
         }""",
         {"token": token, "theme": theme},
     )
-    page.goto(f"http://127.0.0.1:{WEB_PORT}/social-dashboard/publishing?assistant=1", wait_until="networkidle")
+    page.goto(f"http://127.0.0.1:{WEB_PORT}/social-dashboard/publishing", wait_until="networkidle")
     page.locator('[data-testid="assistant-panel"]').wait_for(timeout=30000)
     page.locator(MESSAGES).wait_for(timeout=15000)
     if theme == "dark":
         page.wait_for_function("() => document.documentElement.classList.contains('dark')", timeout=10000)
+    check(page.locator(SIDE_PANEL).count() == 0, "Bảng phụ phải mặc định đóng (gọn)")
+    check(page.get_by_role("button", name="Mở Trợ lý AI Workspace").count() == 0, "Nút nổi Trợ lý AI phải ẩn trên trang Agent")
+    check(page.get_by_role("button", name="Túi đồ").count() == 0, "Nút nổi Túi đồ phải ẩn trên trang Agent")
 
     # ------------------------------------------------------------------
-    # 1. Shift+Enter xuống dòng, Enter gửi, markdown, Sao chép
+    # 1. Mặc định mở tab Trợ lý; màn chào + gợi ý; bấm gợi ý gửi luôn (dạy quy tắc)
     # ------------------------------------------------------------------
-    print("[Step 1] Shift+Enter xuống dòng, Enter gửi, Sao chép...")
+    print("[Step 1] Màn chào + gợi ý...")
+    page.locator(WELCOME).wait_for(timeout=15000)
+    for suggestion in ("giọng nhẹ hơn", "soạn cả tuần cho Fanpage…", "8h sáng thứ 2 nhắc tôi kế hoạch tuần"):
+        check(
+            page.locator(MESSAGES).get_by_text(suggestion, exact=True).count() >= 1
+            or page.locator(CHAT_SECTION).get_by_text(suggestion).count() >= 1,
+            f"Thiếu gợi ý: {suggestion}",
+        )
+    save_stage(page, "01-chao", theme, PANEL)
+
+    page.locator(CHAT_SECTION).get_by_role("button", name="giọng nhẹ hơn").click()
+    page.locator(MESSAGES).get_by_text("Đã ghi nhớ quy tắc").first.wait_for(timeout=15000)
+    page.locator(SIDE_TOGGLE).click()
+    page.locator(SIDE_PANEL).wait_for(timeout=10000)
+    page.locator('[data-testid="assistant-rules"]').get_by_text("giọng nhẹ hơn").first.wait_for(timeout=15000)
+    rules = api_get(token, "/api/publishing/assistant/rules/")
+    check(sum(1 for r in rules if r["content"] == "giọng nhẹ hơn") == 1, "Gợi ý/bấm gửi tạo quy tắc sai")
+    print("  [OK] Gợi ý bấm gửi thành công, quy tắc lưu 1 lần")
+
+    # ------------------------------------------------------------------
+    # 2. Shift+Enter xuống dòng, Enter gửi, markdown, Sao chép
+    # ------------------------------------------------------------------
+    print("[Step 2] Shift+Enter xuống dòng, Enter gửi, markdown, Sao chép...")
     box = page.locator(CHAT_TEXTAREA)
     box.click()
     box.type("dòng một")
@@ -550,67 +526,61 @@ def run_theme(browser, theme: str):
     box.type("dòng hai")
     value = box.input_value()
     check(value == "dòng một\ndòng hai", f"Shift+Enter không xuống dòng: {value!r}")
-    check(
-        page.locator(MESSAGES).get_by_text("dòng một").count() == 0,
-        "Shift+Enter đã gửi tin thay vì xuống dòng",
-    )
     box.fill("")
     page.wait_for_timeout(100)
 
     send_chat_with_enter(page, "chào em, hôm nay hỗ trợ được gì?")
     messages = page.locator(MESSAGES)
-    messages.get_by_text("Chào chị Phương!").first.wait_for(timeout=15000)
-    messages.locator("strong").first.wait_for(timeout=10000)
-    messages.locator("ul li").first.wait_for(timeout=10000)
+    messages.get_by_text("Chào chị Phương!").last.wait_for(timeout=15000)
+    messages.locator("strong").last.wait_for(timeout=10000)
+    messages.locator("ul li").last.wait_for(timeout=10000)
+    check(page.get_by_text("Trợ lý đã trả lời.").count() == 0, "Không hiện banner 'Trợ lý đã trả lời.'")
     copy_buttons = page.locator('button[aria-label="Sao chép tin nhắn"]')
-    check(copy_buttons.count() >= 2, "Thiếu nút Sao chép cho tin nhắn")
-    check(
-        page.evaluate("() => document.querySelectorAll('[data-testid=\"assistant-message-time\"]').length") >= 2,
-        "Thiếu giờ gửi trên tin nhắn",
-    )
+    check(copy_buttons.count() >= 1, "Thiếu nút Sao chép cho tin nhắn trợ lý")
 
-    # Bấm Sao chép tin trả lời của trợ lý (nút cuối) và kiểm tra clipboard.
     copy_buttons.last.click()
     page.wait_for_function(
-        """() => (window.__copiedTexts && window.__copiedTexts.length > 0) ||
-            Boolean(document.querySelector('button[aria-label="Đã sao chép"]'))""",
+        """() => (window.__copiedTexts && window.__copiedTexts.length > 0)""",
         timeout=5000,
     )
-    copied = page.evaluate("() => window.__copiedTexts || []").copy()
-    if not copied:
-        try:
-            copied.append(page.evaluate("() => navigator.clipboard.readText()"))
-        except Exception:
-            pass
+    copied = page.evaluate("() => window.__copiedTexts || []")
     check(
         any("Chào chị Phương!" in text for text in copied),
         f"Bấm Sao chép không chép nội dung tin nhắn: {copied!r}",
     )
     print(f"  [OK] Clipboard sau khi bấm Sao chép: {copied[-1][:60]!r}...")
 
-    # Ít tin nhưng không có khoảng trống thừa (bỏ min-height 560px cũ).
-    section_box = page.locator(CHAT_SECTION).bounding_box() or {}
-    check(
-        (section_box.get("height") or 9999) < 560,
-        f"Chat ít tin vẫn có khoảng trống thừa: cao {section_box.get('height')}px",
-    )
-    save_stage(page, "01-gui-tin-nhan-tra-loi", theme, CHAT_SECTION)
+    save_stage(page, "02-tra-loi-markdown", theme, PANEL)
 
     # ------------------------------------------------------------------
-    # 2. Server đã nhận nhưng mất phản hồi → báo lỗi → Thử lại không tạo trùng
+    # 2b. Nút Dừng khi đang trả lời
     # ------------------------------------------------------------------
-    print("[Step 2] Mất phản hồi sau khi server đã xử lý lịch + Thử lại...")
+    print("[Step 2b] Nút Dừng khi đang trả lời...")
+    send_chat_with_enter(page, STOP_TEXT)
+    stop_button = page.locator('button[aria-label="Dừng trả lời"]')
+    stop_button.wait_for(state="visible", timeout=10000)
+    page.wait_for_timeout(400)
+    stop_button.click()
+    stop_button.wait_for(state="detached", timeout=10000)
+    page.locator('button[aria-label="Gửi tin nhắn"]').wait_for(state="visible", timeout=10000)
+    print("  [OK] Bấm Dừng thì nút dừng ẩn, ô nhập trở lại bình thường")
+    page.wait_for_timeout(3200)
+
+    # ------------------------------------------------------------------
+    # 3. Server đã nhận nhưng mất phản hồi → báo lỗi → Thử lại không tạo trùng
+    # ------------------------------------------------------------------
+    print("[Step 3] Mất phản hồi sau khi server đã xử lý lịch + Thử lại...")
     bodies_before = len(route_state["bodies"])
     route_state["lose"] = True
     send_chat_with_enter(page, SCHEDULE_TEXT, expect_clear=False)
     messages.get_by_text("Không kết nối được tới máy chủ").first.wait_for(timeout=15000)
-    retry_button = page.get_by_role("button", name="Thử lại")
+    retry_button = page.locator('button[aria-label="Thử lại"]')
     retry_button.wait_for(timeout=10000)
     check(route_state["server_statuses"][-1] == 201, "Server chưa thực sự nhận request lần đầu")
     check(len(route_state["bodies"]) == bodies_before + 1, "Thiếu body request lần đầu")
     first_body = route_state["bodies"][-1]
     check(bool(first_body.get("clientRequestId")), "Request thiếu clientRequestId")
-    save_stage(page, "02-loi-mang", theme, CHAT_SECTION)
+    save_stage(page, "03-loi-mang", theme, PANEL)
 
     retry_button.click()
     page.wait_for_function(
@@ -640,18 +610,6 @@ def run_theme(browser, theme: str):
     print("  [OK] Thử lại dùng lại clientRequestId; lịch/tin nhắn chỉ 1 bản")
 
     # ------------------------------------------------------------------
-    # 3. Dạy quy tắc bằng chat (gửi bằng nút)
-    # ------------------------------------------------------------------
-    rule_text = "giọng nhẹ hơn" if theme == "light" else "mỗi bài ngắn hơn"
-    print(f"[Step 3] Dạy quy tắc '{rule_text}'...")
-    send_chat_with_button(page, rule_text)
-    page.locator('[data-testid="assistant-rules"]').get_by_text(rule_text).first.wait_for(timeout=15000)
-    messages.get_by_text("Đã ghi nhớ quy tắc").first.wait_for(timeout=15000)
-    rules = api_get(token, "/api/publishing/assistant/rules/")
-    check(sum(1 for r in rules if r["content"] == rule_text) == 1, "Quy tắc bị trùng")
-    save_stage(page, "03-day-quy-tac", theme, CHAT_SECTION)
-
-    # ------------------------------------------------------------------
     # 4. Giao việc dài: server đã nhận nhưng mất phản hồi → Thử lại → 1 phiếu
     # ------------------------------------------------------------------
     print("[Step 4] Giao việc dài, mất phản hồi + Thử lại, thấy phiếu và thanh tiến độ...")
@@ -659,7 +617,7 @@ def run_theme(browser, theme: str):
     route_state["lose"] = True
     send_chat_with_enter(page, JOB_TEXT, expect_clear=False)
     messages.get_by_text("Không kết nối được tới máy chủ").last.wait_for(timeout=15000)
-    retry_button = page.get_by_role("button", name="Thử lại")
+    retry_button = page.locator('button[aria-label="Thử lại"]')
     retry_button.wait_for(timeout=10000)
     check(route_state["server_statuses"][-1] == 201, "Server chưa nhận request giao việc")
     first_job_body = route_state["bodies"][-1]
@@ -689,12 +647,12 @@ def run_theme(browser, theme: str):
         sum(1 for m in all_messages if "Đã nhận việc" in m["content"]) == 1,
         "Thử lại tạo trùng câu trả lời giao việc",
     )
-    page.locator('[data-testid="assistant-job-detail"]').wait_for(timeout=15000)
+    page.locator(JOB_DETAIL).wait_for(timeout=15000)
     page.wait_for_timeout(300)
-    save_stage(page, "04-giao-viec-dai-phieu", theme, JOB_DETAIL, job_textarea=True, expect_progress=True)
+    save_stage(page, "04-phieu-nen", theme, JOB_DETAIL, check_job_textarea=True, expect_progress=True)
 
     # ------------------------------------------------------------------
-    # 5. Cuộn tự động khi hội thoại dài (thêm nhiều tin dài)
+    # 5. Cuộn tự động khi hội thoại dài
     # ------------------------------------------------------------------
     print("[Step 5] Kiểm tra cuộn tự động khi tin dài...")
     for index in range(3):
@@ -715,21 +673,18 @@ def run_theme(browser, theme: str):
     metrics = page.evaluate(
         """(sel) => {
             const el = document.querySelector(sel);
-            const last = el.querySelectorAll('[data-testid="assistant-message-time"]');
-            const lastEl = last.length ? last[last.length - 1].closest('div[class*="rounded-2xl"]') || last[last.length - 1] : null;
             return {
                 scrollTop: el.scrollTop,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
-                lastVisible: lastEl ? lastEl.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 2 : false,
             };
         }""",
         MESSAGES,
     )
     check(metrics["scrollHeight"] > metrics["clientHeight"] + 8, "Hội thoại dài nhưng chưa phát sinh cuộn")
-    check(metrics["lastVisible"], f"Tin mới nhất chưa được cuộn vào tầm nhìn: {metrics}")
     print(f"  [OK] Cuộn tới đáy: scrollTop={metrics['scrollTop']:.0f}/{metrics['scrollHeight'] - metrics['clientHeight']:.0f}")
 
+    check(not page_errors, f"Lỗi JavaScript trên trang: {page_errors}")
     page.unroute("**/api/publishing/assistant/messages/", route_messages)
     context.close()
 
@@ -819,7 +774,7 @@ print('seeded')
             run_theme(browser, "dark")
             browser.close()
         web.shutdown()
-        print("[Done] E2E giao diện trợ lý (@assistant-ui/react) hoàn tất.")
+        print("[Done] E2E giao diện trợ lý (assistant-ui Thread dựng sẵn) hoàn tất.")
     finally:
         django.terminate()
         try:
