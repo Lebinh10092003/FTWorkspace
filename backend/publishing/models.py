@@ -581,6 +581,37 @@ class AgentMessage(models.Model):
         return f"AgentMessage #{self.pk} · {self.user_id} · {self.role}"
 
 
+class AssistantRequestLog(models.Model):
+    """Khóa idempotency theo client request id cho tin nhắn trợ lý.
+
+    Khi mạng mất phản hồi mà server đã xử lý xong, client bấm "Thử lại" với cùng
+    `clientRequestId`: server trả lại đúng kết quả cũ, không tạo trùng phiếu/lịch/tin nhắn.
+    """
+
+    SCOPE_ASSISTANT = "assistant"
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_agent_request_logs",
+    )
+    scope = models.CharField(max_length=60)
+    request_id = models.CharField(max_length=120)
+    response = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "scope", "request_id"],
+                name="pub_agent_req_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"AssistantRequestLog {self.scope}/{self.request_id}"
+
+
 class CoordinatorJob(models.Model):
     """Phiếu ẩn giao agent nền xử lý việc nhiều bước; người dùng theo dõi trong danh sách phiếu."""
 

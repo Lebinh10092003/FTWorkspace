@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import zipfile
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -38,6 +38,7 @@ from .models import (
     AgentMessage,
     AgentRule,
     AgentSchedule,
+    AssistantRequestLog,
     CoordinatorJob,
     PostPlan,
     PostVariant,
@@ -1623,6 +1624,93 @@ def _serialize_schedule(schedule: AgentSchedule) -> Dict[str, Any]:
     }
 
 
+ASSISTANT_REQUEST_STALE_SECONDS = 90
+
+
+def _client_request_id(payload: Dict[str, Any]) -> str:
+    """Lấy id thử lại do client tạo (camelCase hoặc snake_case); rỗng nếu không gửi."""
+    raw = (
+        payload.get("clientRequestId")
+        or payload.get("client_request_id")
+        or payload.get("requestId")
+        or payload.get("request_id")
+        or ""
+    )
+    return str(raw).strip()[:120]
+
+
+def _claim_assistant_request(user, scope: str, request_id: str):
+    """Giành quyền xử lý một client request id (không giữ transaction khi gọi AI).
+
+    Trả về (log, state):
+    - state=True: vừa giành được, được phép xử lý và lưu kết quả vào log.
+    - state=False: đã có kết quả trước đó, trả lại đúng kết quả (replay).
+    - state=None: một yêu cầu cùng id đang xử lý dở (chưa quá hạn), không tạo trùng.
+    """
+    from datetime import timedelta
+
+    for _ in range(3):
+        try:
+            with transaction.atomic():
+                log = AssistantRequestLog.objects.create(
+                    user=user,
+                    scope=scope,
+                    request_id=request_id,
+                    response={},
+                )
+            return log, True
+        except IntegrityError:
+            existing = AssistantRequestLog.objects.filter(
+                user=user, scope=scope, request_id=request_id
+            ).first()
+            if existing is None:
+                continue
+            if existing.response:
+                return existing, False
+            if existing.created_at <= timezone.now() - timedelta(seconds=ASSISTANT_REQUEST_STALE_SECONDS):
+                AssistantRequestLog.objects.filter(pk=existing.pk).delete()
+                continue
+            return existing, None
+    return None, None
+
+
+def _assistant_chat_payload(
+    user_message: Optional[AgentMessage],
+    assistant_message: Optional[AgentMessage],
+    rule: Optional[AgentRule],
+    schedule: Optional[AgentSchedule],
+    job: Optional[CoordinatorJob],
+) -> Dict[str, Any]:
+    return {
+        "userMessage": _serialize_agent_message(user_message) if user_message else None,
+        "assistantMessage": _serialize_agent_message(assistant_message) if assistant_message else None,
+        "reply": assistant_message.content if assistant_message else "",
+        "rule": _serialize_rule(rule) if rule else None,
+        "schedule": _serialize_schedule(schedule) if schedule else None,
+        "job": _serialize_job(job, include_messages=True) if job else None,
+    }
+
+
+def _assistant_response_from_refs(user, refs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Dựng lại phản hồi cũ từ các id đã lưu (replay). None nếu thiếu bản ghi."""
+    user_message = AgentMessage.objects.filter(pk=refs.get("userMessageId"), user=user).first()
+    assistant_message = AgentMessage.objects.filter(
+        pk=refs.get("assistantMessageId"), user=user
+    ).first()
+    if not user_message or not assistant_message:
+        return None
+    rule = None
+    if refs.get("ruleId"):
+        rule = AgentRule.objects.filter(pk=refs["ruleId"], user=user).first()
+    schedule = None
+    if refs.get("scheduleId"):
+        schedule = AgentSchedule.objects.filter(pk=refs["scheduleId"], user=user).first()
+    job = None
+    if refs.get("jobId"):
+        job = CoordinatorJob.objects.filter(pk=refs["jobId"], user=user).first()
+    return _assistant_chat_payload(user_message, assistant_message, rule, schedule, job)
+
+
 @api_view(["GET", "POST"])
 @permission_classes([IsWorkspaceAuthenticated])
 def assistant_messages(request):
@@ -1646,25 +1734,59 @@ def assistant_messages(request):
     text = str(payload.get("message") or payload.get("text") or payload.get("content") or "").strip()
     if not text:
         return Response({"error": "Vui lòng nhập tin nhắn."}, status=status.HTTP_400_BAD_REQUEST)
+
+    client_request_id = _client_request_id(payload)
+    request_log = None
+    if client_request_id:
+        request_log, claim_state = _claim_assistant_request(
+            request.user, AssistantRequestLog.SCOPE_ASSISTANT, client_request_id
+        )
+        if claim_state is False:
+            replayed = _assistant_response_from_refs(request.user, request_log.response or {})
+            if replayed is not None:
+                return Response(replayed, status=status.HTTP_201_CREATED)
+            # Bản ghi cũ đã bị xóa: nhả khóa và xử lý lại như tin mới.
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            request_log, claim_state = _claim_assistant_request(
+                request.user, AssistantRequestLog.SCOPE_ASSISTANT, client_request_id
+            )
+        if claim_state is None:
+            return Response(
+                {"error": "Tin nhắn này đang được xử lý, chị chờ một chút rồi bấm Thử lại nhé."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
     try:
         result = handle_assistant_message(request.user, text)
     except ValueError as exc:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as exc:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
         logger.exception("Lỗi xử lý tin nhắn trợ lý truyền thông: %s", exc)
         return Response(
             {"error": "Không xử lý được tin nhắn lúc này, chị thử lại sau."},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
-    data: Dict[str, Any] = {
-        "userMessage": _serialize_agent_message(result["userMessage"]),
-        "assistantMessage": _serialize_agent_message(result["assistantMessage"]),
-        "reply": result["assistantMessage"].content if result.get("assistantMessage") else "",
-        "rule": _serialize_rule(result["rule"]) if result.get("rule") else None,
-        "schedule": _serialize_schedule(result["schedule"]) if result.get("schedule") else None,
-        "job": _serialize_job(result["job"], include_messages=True) if result.get("job") else None,
-    }
+    data = _assistant_chat_payload(
+        result.get("userMessage"),
+        result.get("assistantMessage"),
+        result.get("rule"),
+        result.get("schedule"),
+        result.get("job"),
+    )
+    if request_log is not None:
+        request_log.response = {
+            "userMessageId": result["userMessage"].pk if result.get("userMessage") else None,
+            "assistantMessageId": result["assistantMessage"].pk if result.get("assistantMessage") else None,
+            "ruleId": result["rule"].pk if result.get("rule") else None,
+            "scheduleId": result["schedule"].pk if result.get("schedule") else None,
+            "jobId": result["job"].pk if result.get("job") else None,
+        }
+        request_log.save(update_fields=["response"])
     return Response(data, status=status.HTTP_201_CREATED)
 
 
@@ -1745,11 +1867,48 @@ def assistant_job_messages(request, pk: int):
     text = str(payload.get("message") or payload.get("text") or payload.get("content") or "").strip()
     if not text:
         return Response({"error": "Vui lòng nhập nội dung chỉ đạo."}, status=status.HTTP_400_BAD_REQUEST)
+
+    scope = f"job:{job.pk}"
+    client_request_id = _client_request_id(payload)
+    request_log = None
+    if client_request_id:
+        request_log, claim_state = _claim_assistant_request(request.user, scope, client_request_id)
+        if claim_state is False:
+            refs = request_log.response or {}
+            ack = AgentMessage.objects.filter(
+                pk=refs.get("ackId"), user=request.user, job=job
+            ).first()
+            if ack is not None:
+                job.refresh_from_db()
+                return Response(
+                    {
+                        "ack": _serialize_agent_message(ack),
+                        "job": _serialize_job(job, include_messages=True),
+                    },
+                    status=status.HTTP_201_CREATED,
+                )
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            request_log, claim_state = _claim_assistant_request(request.user, scope, client_request_id)
+        if claim_state is None:
+            return Response(
+                {"error": "Chỉ đạo này đang được xử lý, chị chờ một chút rồi bấm Thử lại nhé."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
     try:
         ack = add_message_to_job(request.user, job, text)
     except ValueError as exc:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+        raise
     job.refresh_from_db()
+    if request_log is not None:
+        request_log.response = {"ackId": ack.pk, "jobId": job.pk}
+        request_log.save(update_fields=["response"])
     return Response(
         {
             "ack": _serialize_agent_message(ack),

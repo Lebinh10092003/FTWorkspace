@@ -19,6 +19,7 @@ from .models import (
     AgentMessage,
     AgentRule,
     AgentSchedule,
+    AssistantRequestLog,
     CoordinatorJob,
     PostPlan,
     PostVariant,
@@ -743,3 +744,119 @@ class ReviewFixTests(AssistantGd1bBase):
         )
         self.assertEqual(res.status_code, status.HTTP_201_CREATED)
         self.assertFalse(res.json()["isActive"])
+
+
+class AssistantRetryIdempotencyTests(AssistantGd1bBase):
+    """Client gửi lại cùng clientRequestId sau khi mất phản hồi: không tạo trùng."""
+
+    def post_chat_with_id(self, text, request_id, client=None):
+        return (client or self.client).post(
+            "/api/publishing/assistant/messages/",
+            {"message": text, "clientRequestId": request_id},
+            format="json",
+        )
+
+    def test_retry_lost_response_creates_one_job_and_one_turn(self):
+        text = "soạn cả tuần cho Fanpage Fermat"
+        first = self.post_chat_with_id(text, "retry-job-1")
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        second = self.post_chat_with_id(text, "retry-job-1")
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.json()["job"]["id"], first.json()["job"]["id"])
+        self.assertEqual(second.json()["assistantMessage"]["id"], first.json()["assistantMessage"]["id"])
+        self.assertEqual(second.json()["userMessage"]["id"], first.json()["userMessage"]["id"])
+        self.assertEqual(CoordinatorJob.objects.count(), 1)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 2)
+        self.assertEqual(len(first.json()["job"]["steps"]), 7)
+
+        # Thử lại lần nữa vẫn chỉ một phiếu.
+        third = self.post_chat_with_id(text, "retry-job-1")
+        self.assertEqual(third.json()["job"]["id"], first.json()["job"]["id"])
+        self.assertEqual(CoordinatorJob.objects.count(), 1)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 2)
+
+    def test_retry_schedule_does_not_duplicate(self):
+        self.client.get("/api/publishing/assistant/schedules/")  # tạo lịch mặc định
+        text = "8h sáng thứ 2 nhắc tôi kế hoạch tuần"
+        first = self.post_chat_with_id(text, "retry-schedule-1")
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertIsNotNone(first.json()["schedule"])
+        second = self.post_chat_with_id(text, "retry-schedule-1")
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.json()["schedule"]["id"], first.json()["schedule"]["id"])
+        self.assertEqual(
+            AgentSchedule.objects.filter(user=self.user, is_default=False).count(), 1
+        )
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 2)
+
+    def test_retry_rule_and_chat_reply_reused_without_duplicates(self):
+        first = self.post_chat_with_id("giọng nhẹ hơn", "retry-rule-1")
+        second = self.post_chat_with_id("giọng nhẹ hơn", "retry-rule-1")
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.json()["rule"]["id"], first.json()["rule"]["id"])
+        self.assertEqual(AgentRule.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 2)
+
+        with patch(
+            "publishing.coordinator.execute_ai_command", return_value="Em chào chị, em sẵn sàng."
+        ) as mock_ai:
+            res1 = self.post_chat_with_id("chào em", "retry-chat-1")
+            res2 = self.post_chat_with_id("chào em", "retry-chat-1")
+            self.assertEqual(mock_ai.call_count, 1)
+        self.assertEqual(res1.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res2.json()["assistantMessage"]["id"], res1.json()["assistantMessage"]["id"])
+        self.assertEqual(res2.json()["reply"], "Em chào chị, em sẵn sàng.")
+        # 2 tin của lượt dạy quy tắc + 2 tin của lượt chat, không nhân đôi.
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 4)
+
+    def test_retry_job_follow_up_does_not_duplicate_step_or_message(self):
+        with patch("publishing.agent.execute_ai_command", return_value=DRAFT_AI_OUTPUT):
+            res = self.post_chat("soạn cả tuần cho Fanpage Fermat")
+            job_id = res.json()["job"]["id"]
+            self.run_agent("--jobs-only")
+        job = CoordinatorJob.objects.get(pk=job_id)
+        messages_before = AgentMessage.objects.filter(user=self.user, job=job).count()
+        steps_before = len(job.steps)
+
+        url = f"/api/publishing/assistant/jobs/{job_id}/messages/"
+        first = self.client.post(url, {"text": "Thêm bài", "clientRequestId": "retry-follow-1"}, format="json")
+        second = self.client.post(url, {"text": "Thêm bài", "clientRequestId": "retry-follow-1"}, format="json")
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.json()["ack"]["id"], first.json()["ack"]["id"])
+        job.refresh_from_db()
+        self.assertEqual(len(job.steps), steps_before + 1)
+        self.assertEqual(
+            AgentMessage.objects.filter(user=self.user, job=job).count(), messages_before + 2
+        )
+
+    def test_different_request_ids_and_users_are_separate(self):
+        r1 = self.post_chat_with_id("soạn cả tuần cho Fanpage Fermat", "retry-sep-1")
+        r2 = self.post_chat_with_id("soạn cả tuần cho Fanpage Fermat", "retry-sep-2")
+        self.assertNotEqual(r1.json()["job"]["id"], r2.json()["job"]["id"])
+        self.assertEqual(CoordinatorJob.objects.filter(user=self.user).count(), 2)
+
+        other = APIClient()
+        other.force_authenticate(user=self.other_user)
+        r_other = self.post_chat_with_id("giọng nhẹ hơn", "retry-sep-1", client=other)
+        self.assertEqual(r_other.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(AgentRule.objects.filter(user=self.other_user).count(), 1)
+        own_rule = self.post_chat_with_id("giọng nhẹ hơn", "retry-sep-user-rule")
+        self.assertNotEqual(r_other.json()["rule"]["id"], own_rule.json()["rule"]["id"])
+
+    def test_in_flight_or_stale_request_log(self):
+        AssistantRequestLog.objects.create(
+            user=self.user, scope="assistant", request_id="retry-inflight", response={}
+        )
+        res = self.post_chat_with_id("giọng nhẹ hơn", "retry-inflight")
+        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(AgentRule.objects.filter(user=self.user).count(), 0)
+        self.assertEqual(AgentMessage.objects.filter(user=self.user).count(), 0)
+
+        # Quá hạn xử lý (vd tiến trình chết) thì cho phép xử lý lại.
+        AssistantRequestLog.objects.filter(request_id="retry-inflight").update(
+            created_at=timezone.now() - timedelta(minutes=5)
+        )
+        res = self.post_chat_with_id("giọng nhẹ hơn", "retry-inflight")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(AgentRule.objects.filter(user=self.user).count(), 1)
