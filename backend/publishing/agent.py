@@ -15,7 +15,7 @@ from authentication.models import SystemConfig, UserProfile
 from authentication.notifications import notify_workspace
 from documents.ai_service import execute_ai_command
 
-from .models import PostPlan, PostVariant, PublishChannel, SocialInboxItem, VoiceNote
+from .models import AgentRule, PostPlan, PostVariant, PublishChannel, SocialInboxItem, VoiceNote
 from .prompts import (
     CONTENT_VARIABLE_KEYS,
     VALID_DRAFT_TYPES,
@@ -136,6 +136,40 @@ def record_edit_voice_note(
     )
 
 
+def get_agent_rules(
+    user: Optional[UserProfile],
+    channel: Optional[PublishChannel] = None,
+) -> List[str]:
+    """Return active learned rules with channel-owner rules first, then the composer's.
+
+    Rules are grouped (owner first, then composer) so that when prompts include both
+    sets the channel owner's rules take precedence on conflicts. Within each group
+    rules are newest first; exact duplicates are kept only once (from the higher-priority group).
+    """
+    owner_ids: List[int] = []
+    if channel is not None and channel.owner_id:
+        owner_ids.append(channel.owner_id)
+    user_id = getattr(user, "pk", None)
+    other_ids: List[int] = []
+    if user_id and user_id not in owner_ids:
+        other_ids.append(user_id)
+    if not owner_ids and not other_ids:
+        return []
+
+    seen = set()
+    rules: List[str] = []
+    for group_ids in (owner_ids, other_ids):
+        if not group_ids:
+            continue
+        qs = AgentRule.objects.filter(user_id__in=group_ids, is_active=True).order_by("-created_at", "-id")
+        for rule in qs:
+            text = str(rule.content or "").strip()
+            if text and text not in seen:
+                seen.add(text)
+                rules.append(text)
+    return rules
+
+
 def generate_page_draft(
     channel: PublishChannel,
     user: UserProfile,
@@ -153,6 +187,7 @@ def generate_page_draft(
 
     variables = get_content_variables()
     notes = get_voice_notes_for_channel(channel)
+    rules = get_agent_rules(user, channel)
     prompt = build_page_draft_prompt(
         channel,
         draft_type,
@@ -160,6 +195,7 @@ def generate_page_draft(
         variables=variables,
         voice_notes=notes,
         extra_context=extra_context,
+        rules=rules,
     )
     raw_output = execute_ai_command(prompt)
     parsed = parse_page_draft_output(raw_output, draft_type)

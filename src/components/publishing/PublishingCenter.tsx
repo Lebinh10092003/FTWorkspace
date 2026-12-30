@@ -43,6 +43,7 @@ interface PublishingCenterProps {
   initialNewsPost?: { id: number; title: string; content: string } | null;
   onClearInitialNewsPost?: () => void;
   defaultSubTab?: 'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent';
+  canUseAssistant?: boolean;
 }
 
 export default function PublishingCenter({
@@ -54,11 +55,19 @@ export default function PublishingCenter({
   initialNewsPost,
   onClearInitialNewsPost,
   defaultSubTab,
+  canUseAssistant = true,
 }: PublishingCenterProps) {
   // Navigation sub-tabs inside PublishingCenter
-  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent'>(
-    defaultSubTab || 'calendar'
-  );
+  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent'>(() => {
+    if (defaultSubTab && defaultSubTab !== 'agent') return defaultSubTab;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('assistant') === '1' || params.get('tab') === 'agent' || params.get('agentTab')) return 'agent';
+    } catch {
+      // ignore URL parse errors
+    }
+    return defaultSubTab || 'calendar';
+  });
 
   // Data state
   const [plans, setPlans] = useState<PostPlan[]>([]);
@@ -455,7 +464,7 @@ export default function PublishingCenter({
           onNewPlanForDate={handleOpenCreatePlan}
         />
       ) : activeSubTab === 'agent' ? (
-        <CommunicationAgentPanel idToken={idToken} userRole={userRole} />
+        <CommunicationAgentPanel idToken={idToken} userRole={userRole} canUseAssistant={canUseAssistant} />
       ) : activeSubTab === 'site-articles' ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-xs">
           <SiteArticleStudio idToken={idToken} userRole={userRole} />

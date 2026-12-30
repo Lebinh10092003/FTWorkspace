@@ -28,13 +28,15 @@ import type {
   VoiceNote,
 } from './publishingTypes';
 import { publishingService, agentService } from './publishingService';
+import AssistantPanel from './AssistantPanel';
 
 interface CommunicationAgentPanelProps {
   idToken: string;
   userRole?: string;
+  canUseAssistant?: boolean;
 }
 
-type AgentTab = 'pages' | 'queue' | 'schedule' | 'inbox' | 'voice';
+type AgentTab = 'assistant' | 'pages' | 'queue' | 'schedule' | 'inbox' | 'voice';
 
 const PAGE_KIND_OPTIONS: Array<{ value: string; label: string; hint: string }> = [
   { value: 'facebook_page', label: 'Fanpage Facebook', hint: 'Trang/Fanpage chính thức' },
@@ -341,8 +343,8 @@ const QueueCard: React.FC<QueueCardProps> = ({ idToken, plan, onRefresh, onNotic
   );
 };
 
-const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idToken, userRole }) => {
-  const [activeTab, setActiveTab] = useState<AgentTab>('pages');
+const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idToken, userRole, canUseAssistant = true }) => {
+  const [activeTab, setActiveTab] = useState<AgentTab>(canUseAssistant ? 'assistant' : 'pages');
   const [channels, setChannels] = useState<PublishChannel[]>([]);
   const [plans, setPlans] = useState<PostPlan[]>([]);
   const [variables, setVariables] = useState<PublishingVariables>({
@@ -692,6 +694,7 @@ const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idTok
         </div>
         <div className="flex items-center gap-2">
           <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-700/60 rounded-2xl">
+            {canUseAssistant && tabButton('assistant', 'Trợ lý', <Sparkles className="w-3.5 h-3.5" />)}
             {tabButton('pages', 'Page/Group', <Globe className="w-3.5 h-3.5" />)}
             {tabButton('queue', 'Hàng chờ duyệt', <FileText className="w-3.5 h-3.5" />, pendingQueueCount)}
             {tabButton('schedule', 'Lịch & cảnh báo', <Calendar className="w-3.5 h-3.5" />, scheduleAlertCount)}
@@ -709,6 +712,11 @@ const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idTok
           </button>
         </div>
       </div>
+
+      {/* ---------------- TRỢ LÝ CHÍNH (GĐ1b) ---------------- */}
+      {activeTab === 'assistant' && canUseAssistant && (
+        <AssistantPanel idToken={idToken} />
+      )}
 
       {/* ---------------- PAGE / GROUP ---------------- */}
       {activeTab === 'pages' && (

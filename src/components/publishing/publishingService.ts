@@ -1,4 +1,8 @@
-import type { PostPlan, PublishChannel, PostVariant, TechTopicSuggestion, AgentDraftType, PublishingVariables, VoiceNote, InboxItem, ScheduleRow } from './publishingTypes';
+import type {
+  PostPlan, PublishChannel, PostVariant, TechTopicSuggestion, AgentDraftType, PublishingVariables,
+  VoiceNote, InboxItem, ScheduleRow, AgentRuleItem, AgentMessageItem, CoordinatorJobItem, AgentScheduleItem,
+  AssistantChatResponse,
+} from './publishingTypes';
 
 const API_BASE = '/api/publishing';
 
@@ -346,6 +350,61 @@ export const publishingService = {
   },
 };
 
+
+const normalizeRule = (item: any): AgentRuleItem => ({
+  id: item.id,
+  content: item.content ?? '',
+  source: item.source ?? 'chat',
+  isActive: item.isActive ?? item.is_active ?? true,
+  is_active: item.is_active ?? item.isActive ?? true,
+  createdAt: item.createdAt ?? item.created_at ?? '',
+  updatedAt: item.updatedAt ?? item.updated_at ?? '',
+});
+
+const normalizeMessage = (item: any): AgentMessageItem => ({
+  id: item.id,
+  role: item.role === 'assistant' ? 'assistant' : 'user',
+  content: item.content ?? '',
+  kind: item.kind ?? 'chat',
+  jobId: item.jobId ?? item.job_id ?? null,
+  createdAt: item.createdAt ?? item.created_at ?? '',
+});
+
+const normalizeJob = (item: any): CoordinatorJobItem => ({
+  id: item.id,
+  title: item.title ?? '',
+  requestText: item.requestText ?? item.request_text ?? '',
+  jobType: item.jobType ?? item.job_type ?? '',
+  status: item.status ?? 'queued',
+  statusDisplay: item.statusDisplay ?? item.status_display ?? '',
+  steps: Array.isArray(item.steps) ? item.steps : [],
+  result: item.result || {},
+  resultSummary: item.resultSummary ?? item.result_summary ?? '',
+  errorMessage: item.errorMessage ?? item.error_message ?? '',
+  startedAt: item.startedAt ?? item.started_at ?? null,
+  completedAt: item.completedAt ?? item.completed_at ?? null,
+  createdAt: item.createdAt ?? item.created_at ?? '',
+  updatedAt: item.updatedAt ?? item.updated_at ?? '',
+  messages: Array.isArray(item.messages) ? item.messages.map(normalizeMessage) : undefined,
+});
+
+const normalizeSchedule = (item: any): AgentScheduleItem => ({
+  id: item.id,
+  title: item.title ?? '',
+  prompt: item.prompt ?? '',
+  scheduleType: item.scheduleType ?? item.schedule_type ?? 'daily',
+  weekday: item.weekday ?? null,
+  weekdayLabel: item.weekdayLabel ?? item.weekday_label ?? '',
+  timeOfDay: item.timeOfDay ?? item.time_of_day ?? '08:00',
+  action: item.action ?? 'reminder',
+  isActive: item.isActive ?? item.is_active ?? true,
+  isDefault: item.isDefault ?? item.is_default ?? false,
+  lastRunAt: item.lastRunAt ?? item.last_run_at ?? null,
+  repeatLabel: item.repeatLabel ?? item.repeat_label ?? '',
+  createdAt: item.createdAt ?? item.created_at ?? '',
+  updatedAt: item.updatedAt ?? item.updated_at ?? '',
+});
+
 // ---- GĐ1 Agent truyền thông ----
 
 export const agentService = {
@@ -435,6 +494,106 @@ export const agentService = {
 
   async markInboxHandled(idToken: string, id: number): Promise<InboxItem> {
     return await request<InboxItem>(`${API_BASE}/inbox/${id}/mark-handled/`, idToken, { method: 'POST' });
+  },
+
+  // ---- GĐ1b Trợ lý truyền thông chính ----
+  async getAssistantMessages(idToken: string, limit = 100): Promise<AgentMessageItem[]> {
+    const data = await request<any[]>(`${API_BASE}/assistant/messages/?limit=${limit}`, idToken);
+    return (Array.isArray(data) ? data : []).map(normalizeMessage);
+  },
+
+  async sendAssistantMessage(idToken: string, message: string, clientRequestId?: string): Promise<AssistantChatResponse> {
+    const data = await request<any>(`${API_BASE}/assistant/messages/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(clientRequestId ? { message, clientRequestId } : { message }),
+    });
+    return {
+      reply: data.reply ?? data.assistantMessage?.content ?? '',
+      userMessage: normalizeMessage(data.userMessage),
+      assistantMessage: normalizeMessage(data.assistantMessage),
+      rule: data.rule ? normalizeRule(data.rule) : null,
+      schedule: data.schedule ? normalizeSchedule(data.schedule) : null,
+      job: data.job ? normalizeJob(data.job) : null,
+    };
+  },
+
+  async getAssistantRules(idToken: string): Promise<AgentRuleItem[]> {
+    const data = await request<any[]>(`${API_BASE}/assistant/rules/`, idToken);
+    return (Array.isArray(data) ? data : []).map(normalizeRule);
+  },
+
+  async createAssistantRule(idToken: string, content: string): Promise<AgentRuleItem> {
+    const data = await request<any>(`${API_BASE}/assistant/rules/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    });
+    return normalizeRule(data);
+  },
+
+  async updateAssistantRule(idToken: string, id: number, payload: { content?: string; isActive?: boolean }): Promise<AgentRuleItem> {
+    const data = await request<any>(`${API_BASE}/assistant/rules/${id}/`, idToken, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return normalizeRule(data);
+  },
+
+  async deleteAssistantRule(idToken: string, id: number): Promise<void> {
+    await request<void>(`${API_BASE}/assistant/rules/${id}/`, idToken, { method: 'DELETE' });
+  },
+
+  async getAssistantJobs(idToken: string): Promise<CoordinatorJobItem[]> {
+    const data = await request<any[]>(`${API_BASE}/assistant/jobs/`, idToken);
+    return (Array.isArray(data) ? data : []).map(normalizeJob);
+  },
+
+  async getAssistantJob(idToken: string, id: number): Promise<CoordinatorJobItem> {
+    const data = await request<any>(`${API_BASE}/assistant/jobs/${id}/`, idToken);
+    return normalizeJob(data);
+  },
+
+  async sendJobMessage(idToken: string, id: number, text: string, clientRequestId?: string): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
+    const data = await request<any>(`${API_BASE}/assistant/jobs/${id}/messages/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(clientRequestId ? { text, clientRequestId } : { text }),
+    });
+    return { job: normalizeJob(data.job), ack: normalizeMessage(data.ack) };
+  },
+
+  async cancelAssistantJob(idToken: string, id: number): Promise<CoordinatorJobItem> {
+    const data = await request<any>(`${API_BASE}/assistant/jobs/${id}/cancel/`, idToken, { method: 'POST' });
+    return normalizeJob(data);
+  },
+
+  async getAssistantSchedules(idToken: string): Promise<AgentScheduleItem[]> {
+    const data = await request<any[]>(`${API_BASE}/assistant/schedules/`, idToken);
+    return (Array.isArray(data) ? data : []).map(normalizeSchedule);
+  },
+
+  async createAssistantSchedule(idToken: string, payload: {
+    title?: string; prompt?: string; scheduleType?: string; weekday?: number | null;
+    timeOfDay?: string; action?: string; text?: string;
+  }): Promise<AgentScheduleItem> {
+    const data = await request<any>(`${API_BASE}/assistant/schedules/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return normalizeSchedule(data);
+  },
+
+  async updateAssistantSchedule(idToken: string, id: number, payload: {
+    title?: string; prompt?: string; isActive?: boolean; timeOfDay?: string;
+    scheduleType?: string; weekday?: number | null; action?: string;
+  }): Promise<AgentScheduleItem> {
+    const data = await request<any>(`${API_BASE}/assistant/schedules/${id}/`, idToken, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    return normalizeSchedule(data);
+  },
+
+  async deleteAssistantSchedule(idToken: string, id: number): Promise<void> {
+    await request<void>(`${API_BASE}/assistant/schedules/${id}/`, idToken, { method: 'DELETE' });
   },
 };
 

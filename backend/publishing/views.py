@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 import zipfile
 
 from django.conf import settings
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -18,6 +18,8 @@ from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 
+from authentication.models import WorkspaceNotification
+from authentication.notifications import notify_workspace
 from authentication.permissions import IsWorkspaceAuthenticated
 from news_posts.models import NewsPost
 from .adapters import dispatch_variant, test_channel_connection
@@ -33,6 +35,11 @@ from .agent import (
     set_content_variables,
 )
 from .models import (
+    AgentMessage,
+    AgentRule,
+    AgentSchedule,
+    AssistantRequestLog,
+    CoordinatorJob,
     PostPlan,
     PostVariant,
     PublishAiJob,
@@ -40,6 +47,15 @@ from .models import (
     SocialInboxItem,
     TechTopicSuggestion,
     VoiceNote,
+)
+from .coordinator import (
+    add_message_to_job,
+    create_or_get_rule,
+    create_schedule_from_text,
+    describe_schedule,
+    ensure_default_schedule,
+    handle_assistant_message,
+    parse_schedule_command,
 )
 from .prompts import CONTENT_VARIABLE_KEYS, VALID_DRAFT_TYPES
 from .security import mask_config_for_display
@@ -91,6 +107,35 @@ def _payload_text(payload: Dict[str, Any], camel: str, snake: str) -> Optional[s
     if value is None:
         return ""
     return str(value).strip()
+
+
+_BOOL_TRUE = {"1", "true", "yes", "y", "on", "co", "có", "bat", "bật"}
+_BOOL_FALSE = {"0", "false", "no", "n", "off", "khong", "không", "tat", "tắt"}
+
+
+def _coerce_bool(value: Any, default: bool = False) -> bool:
+    """Parse bool thật: chuỗi 'false'/'0'/'off'... phải thành False, không dùng bool('false')."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _BOOL_TRUE:
+            return True
+        if normalized in _BOOL_FALSE or normalized == "":
+            return False
+    return default
+
+
+def _payload_bool(payload: Dict[str, Any], camel: str, snake: str, default: bool = False) -> bool:
+    if camel in payload:
+        return _coerce_bool(payload.get(camel), default)
+    if snake in payload:
+        return _coerce_bool(payload.get(snake), default)
+    return default
 
 
 def _is_valid_http_url(value: str) -> bool:
@@ -276,7 +321,7 @@ def channels_list_create(request):
     name = str(payload.get("name") or "").strip()
     kind = str(payload.get("kind") or "").strip()
     raw_config = payload.get("config") or {}
-    is_shared = bool(payload.get("isShared") or payload.get("is_shared"))
+    is_shared = _payload_bool(payload, "isShared", "is_shared", default=False)
 
     if not name or not kind:
         return Response({"error": "Vui lòng nhập tên kênh và loại kênh."}, status=status.HTTP_400_BAD_REQUEST)
@@ -299,7 +344,7 @@ def channels_list_create(request):
         kind=kind,
         owner=request.user,
         is_shared=is_shared,
-        is_active=bool(payload.get("isActive") if "isActive" in payload else payload.get("is_active", True)),
+        is_active=_payload_bool(payload, "isActive", "is_active", default=True),
         link_url=link_url_value,
         target_per_week=_parse_int(payload.get("targetPerWeek") if "targetPerWeek" in payload else payload.get("target_per_week"), default=3),
         content_brief=_payload_text(payload, "contentBrief", "content_brief") or "",
@@ -352,9 +397,9 @@ def channel_detail(request, pk: int):
         channel.kind = str(payload["kind"]).strip()
     if "isShared" in payload or "is_shared" in payload:
         if is_admin:
-            channel.is_shared = bool(payload.get("isShared") or payload.get("is_shared"))
+            channel.is_shared = _payload_bool(payload, "isShared", "is_shared", default=channel.is_shared)
     if "isActive" in payload or "is_active" in payload:
-        channel.is_active = bool(payload.get("isActive") if "isActive" in payload else payload.get("is_active"))
+        channel.is_active = _payload_bool(payload, "isActive", "is_active", default=channel.is_active)
     if new_link_url is not None:
         channel.link_url = new_link_url
     if "targetPerWeek" in payload or "target_per_week" in payload:
@@ -1007,7 +1052,7 @@ def tech_discovery_create_plan(request, topic_id: int):
     from .tech_discovery import convert_topic_to_post_plan
 
     topic = get_object_or_404(TechTopicSuggestion, id=topic_id)
-    auto_generate_variants = bool(request.data.get("auto_generate_variants", True))
+    auto_generate_variants = _coerce_bool(request.data.get("auto_generate_variants", True), True)
     custom_instructions = str(request.data.get("custom_instructions") or "").strip()
 
     try:
@@ -1176,6 +1221,33 @@ def draft_submit(request, pk: int):
         status=PostVariant.STATUS_PENDING_APPROVAL,
         updated_at=timezone.now(),
     )
+    try:
+        targets = [
+            v.channel.owner.email
+            for v in plan.variants.select_related("channel").all()
+            if v.channel and v.channel.owner and v.channel.owner.email
+        ]
+        if not targets and plan.creator and plan.creator.email:
+            targets = [plan.creator.email]
+        base_key = f"publishing_pending_draft_{plan.id}_pending"
+        prior_count = WorkspaceNotification.objects.filter(
+            event_key__startswith=base_key
+        ).count()
+        submission_no = prior_count + 1
+        notify_workspace(
+            event_key=f"{base_key}_{submission_no}",
+            title=f"Có nháp chờ duyệt: {plan.title}",
+            message=(
+                f"Nháp #{plan.id} «{plan.title}» đang chờ người phụ trách duyệt trước khi đăng "
+                f"(lần gửi duyệt {submission_no})."
+            ),
+            severity="info",
+            category="publishing",
+            action_url="/social-dashboard/publishing?tab=agent",
+            target_emails=targets,
+        )
+    except Exception:
+        logger.exception("Không gửi được thông báo nháp chờ duyệt cho plan #%d", plan.id)
     plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=plan.pk)
     return Response(_serialize_plan(plan))
 
@@ -1440,3 +1512,594 @@ def download_fb_extension(request):
 
 
 
+
+
+# ==============================================================================
+# GĐ1b — Trợ lý truyền thông chính (chat, quy tắc, phiếu nền, lịch định kỳ)
+# ==============================================================================
+
+def _request_role(request) -> str:
+    return str(getattr(request, "user_role", "") or getattr(request.user, "role", "") or "").upper()
+
+
+def _can_use_assistant(request) -> bool:
+    """Chỉ người có quyền Truyền thông (mô-đun social-dashboard) hoặc ADMIN."""
+    if _request_role(request) == "ADMIN":
+        return True
+    modules = getattr(request, "access_modules", None)
+    if modules is None:
+        modules = getattr(request.user, "access_modules", []) or []
+    return "social-dashboard" in set(modules or [])
+
+
+def _assistant_forbidden():
+    return Response(
+        {"error": "Chỉ người có quyền Truyền thông mới được dùng trợ lý này."},
+        status=status.HTTP_403_FORBIDDEN,
+    )
+
+
+def _serialize_rule(rule: AgentRule) -> Dict[str, Any]:
+    return {
+        "id": rule.id,
+        "content": rule.content,
+        "source": rule.source,
+        "isActive": rule.is_active,
+        "is_active": rule.is_active,
+        "createdAt": rule.created_at.isoformat(),
+        "created_at": rule.created_at.isoformat(),
+        "updatedAt": rule.updated_at.isoformat(),
+        "updated_at": rule.updated_at.isoformat(),
+    }
+
+
+def _serialize_agent_message(message: AgentMessage) -> Dict[str, Any]:
+    return {
+        "id": message.id,
+        "role": message.role,
+        "content": message.content,
+        "kind": message.kind,
+        "jobId": message.job_id,
+        "job_id": message.job_id,
+        "createdAt": message.created_at.isoformat(),
+        "created_at": message.created_at.isoformat(),
+    }
+
+
+def _serialize_job(job: CoordinatorJob, *, include_messages: bool = False) -> Dict[str, Any]:
+    data: Dict[str, Any] = {
+        "id": job.id,
+        "title": job.title,
+        "requestText": job.request_text,
+        "request_text": job.request_text,
+        "jobType": job.job_type,
+        "job_type": job.job_type,
+        "status": job.status,
+        "statusDisplay": job.get_status_display(),
+        "status_display": job.get_status_display(),
+        "steps": job.steps or [],
+        "result": job.result or {},
+        "resultSummary": job.result_summary,
+        "result_summary": job.result_summary,
+        "errorMessage": job.error_message,
+        "error_message": job.error_message,
+        "startedAt": job.started_at.isoformat() if job.started_at else None,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "completedAt": job.completed_at.isoformat() if job.completed_at else None,
+        "completed_at": job.completed_at.isoformat() if job.completed_at else None,
+        "createdAt": job.created_at.isoformat(),
+        "created_at": job.created_at.isoformat(),
+        "updatedAt": job.updated_at.isoformat(),
+        "updated_at": job.updated_at.isoformat(),
+    }
+    if include_messages:
+        messages = list(job.messages.all().order_by("created_at", "id"))
+        data["messages"] = [_serialize_agent_message(m) for m in messages]
+    return data
+
+
+def _serialize_schedule(schedule: AgentSchedule) -> Dict[str, Any]:
+    return {
+        "id": schedule.id,
+        "title": schedule.title,
+        "prompt": schedule.prompt,
+        "scheduleType": schedule.schedule_type,
+        "schedule_type": schedule.schedule_type,
+        "weekday": schedule.weekday,
+        "weekdayLabel": describe_schedule(schedule).split(" ", 1)[1] if schedule.schedule_type == AgentSchedule.TYPE_WEEKLY else "",
+        "timeOfDay": schedule.time_of_day.strftime("%H:%M"),
+        "time_of_day": schedule.time_of_day.strftime("%H:%M"),
+        "action": schedule.action,
+        "isActive": schedule.is_active,
+        "is_active": schedule.is_active,
+        "isDefault": schedule.is_default,
+        "is_default": schedule.is_default,
+        "lastRunAt": schedule.last_run_at.isoformat() if schedule.last_run_at else None,
+        "last_run_at": schedule.last_run_at.isoformat() if schedule.last_run_at else None,
+        "repeatLabel": describe_schedule(schedule),
+        "createdAt": schedule.created_at.isoformat(),
+        "created_at": schedule.created_at.isoformat(),
+        "updatedAt": schedule.updated_at.isoformat(),
+        "updated_at": schedule.updated_at.isoformat(),
+    }
+
+
+ASSISTANT_REQUEST_STALE_SECONDS = 90
+
+
+def _client_request_id(payload: Dict[str, Any]) -> str:
+    """Lấy id thử lại do client tạo (camelCase hoặc snake_case); rỗng nếu không gửi."""
+    raw = (
+        payload.get("clientRequestId")
+        or payload.get("client_request_id")
+        or payload.get("requestId")
+        or payload.get("request_id")
+        or ""
+    )
+    return str(raw).strip()[:120]
+
+
+def _claim_assistant_request(user, scope: str, request_id: str):
+    """Giành quyền xử lý một client request id (không giữ transaction khi gọi AI).
+
+    Trả về (log, state):
+    - state=True: vừa giành được, được phép xử lý và lưu kết quả vào log.
+    - state=False: đã có kết quả trước đó, trả lại đúng kết quả (replay).
+    - state=None: một yêu cầu cùng id đang xử lý dở (chưa quá hạn), không tạo trùng.
+    """
+    from datetime import timedelta
+
+    for _ in range(3):
+        try:
+            with transaction.atomic():
+                log = AssistantRequestLog.objects.create(
+                    user=user,
+                    scope=scope,
+                    request_id=request_id,
+                    response={},
+                )
+            return log, True
+        except IntegrityError:
+            now = timezone.now()
+            with transaction.atomic():
+                existing = AssistantRequestLog.objects.select_for_update().filter(
+                    user=user, scope=scope, request_id=request_id
+                ).first()
+                if existing is None:
+                    continue
+                if existing.response:
+                    return existing, False
+                if existing.created_at <= now - timedelta(seconds=ASSISTANT_REQUEST_STALE_SECONDS):
+                    # Tiếp quản nguyên tử (đổi created_at làm token) thay vì xóa rồi tạo lại:
+                    # tiến trình chậm cũ sẽ không ghi đè kết quả của lượt mới.
+                    existing.created_at = now
+                    existing.save(update_fields=["created_at"])
+                    return existing, True
+                return existing, None
+    return None, None
+
+
+def _assistant_chat_payload(
+    user_message: Optional[AgentMessage],
+    assistant_message: Optional[AgentMessage],
+    rule: Optional[AgentRule],
+    schedule: Optional[AgentSchedule],
+    job: Optional[CoordinatorJob],
+) -> Dict[str, Any]:
+    return {
+        "userMessage": _serialize_agent_message(user_message) if user_message else None,
+        "assistantMessage": _serialize_agent_message(assistant_message) if assistant_message else None,
+        "reply": assistant_message.content if assistant_message else "",
+        "rule": _serialize_rule(rule) if rule else None,
+        "schedule": _serialize_schedule(schedule) if schedule else None,
+        "job": _serialize_job(job, include_messages=True) if job else None,
+    }
+
+
+def _assistant_response_from_refs(user, refs: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Dựng lại phản hồi cũ từ các id đã lưu (replay). None nếu thiếu bản ghi."""
+    user_message = AgentMessage.objects.filter(pk=refs.get("userMessageId"), user=user).first()
+    assistant_message = AgentMessage.objects.filter(
+        pk=refs.get("assistantMessageId"), user=user
+    ).first()
+    if not user_message or not assistant_message:
+        return None
+    rule = None
+    if refs.get("ruleId"):
+        rule = AgentRule.objects.filter(pk=refs["ruleId"], user=user).first()
+    schedule = None
+    if refs.get("scheduleId"):
+        schedule = AgentSchedule.objects.filter(pk=refs["scheduleId"], user=user).first()
+    job = None
+    if refs.get("jobId"):
+        job = CoordinatorJob.objects.filter(pk=refs["jobId"], user=user).first()
+    return _assistant_chat_payload(user_message, assistant_message, rule, schedule, job)
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_messages(request):
+    """Lịch sử chat của trợ lý theo người dùng / gửi tin nhắn mới."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    if request.method == "GET":
+        try:
+            limit = min(max(int(request.query_params.get("limit") or 100), 1), 300)
+        except (TypeError, ValueError):
+            limit = 100
+        qs = list(
+            AgentMessage.objects.filter(user=request.user)
+            .select_related("job")
+            .order_by("-created_at", "-id")[:limit]
+        )
+        qs.reverse()
+        return Response([_serialize_agent_message(m) for m in qs])
+
+    payload = request.data if isinstance(request.data, dict) else {}
+    text = str(payload.get("message") or payload.get("text") or payload.get("content") or "").strip()
+    if not text:
+        return Response({"error": "Vui lòng nhập tin nhắn."}, status=status.HTTP_400_BAD_REQUEST)
+
+    client_request_id = _client_request_id(payload)
+    request_log = None
+    if client_request_id:
+        request_log, claim_state = _claim_assistant_request(
+            request.user, AssistantRequestLog.SCOPE_ASSISTANT, client_request_id
+        )
+        if claim_state is False:
+            replayed = _assistant_response_from_refs(request.user, request_log.response or {})
+            if replayed is not None:
+                return Response(replayed, status=status.HTTP_201_CREATED)
+            # Bản ghi cũ đã bị xóa: nhả khóa và xử lý lại như tin mới.
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            request_log, claim_state = _claim_assistant_request(
+                request.user, AssistantRequestLog.SCOPE_ASSISTANT, client_request_id
+            )
+        if claim_state is None:
+            return Response(
+                {"error": "Tin nhắn này đang được xử lý, chị chờ một chút rồi bấm Thử lại nhé."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+    try:
+        result = handle_assistant_message(request.user, text, request_log=request_log)
+    except ValueError as exc:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception as exc:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
+        logger.exception("Lỗi xử lý tin nhắn trợ lý truyền thông: %s", exc)
+        return Response(
+            {"error": "Không xử lý được tin nhắn lúc này, chị thử lại sau."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    if result is None:
+        return Response(
+            {"error": "Tin nhắn này đang được xử lý ở một lượt khác, chị chờ một chút rồi thử lại nhé."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
+    data = _assistant_chat_payload(
+        result.get("userMessage"),
+        result.get("assistantMessage"),
+        result.get("rule"),
+        result.get("schedule"),
+        result.get("job"),
+    )
+    return Response(data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_rules(request):
+    """Danh sách / thêm quy tắc ghi nhớ của agent."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    if request.method == "GET":
+        rules = AgentRule.objects.filter(user=request.user).order_by("-created_at", "-id")
+        return Response([_serialize_rule(r) for r in rules])
+    payload = request.data if isinstance(request.data, dict) else {}
+    content = str(payload.get("content") or payload.get("text") or "").strip()
+    if not content:
+        return Response({"error": "Vui lòng nhập nội dung quy tắc/ghi nhớ."}, status=status.HTTP_400_BAD_REQUEST)
+    rule, _created = create_or_get_rule(request.user, content[:1000], source=AgentRule.SOURCE_MANUAL)
+    return Response(_serialize_rule(rule), status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_rule_detail(request, pk: int):
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    rule = get_object_or_404(AgentRule, pk=pk, user=request.user)
+    if request.method == "GET":
+        return Response(_serialize_rule(rule))
+    if request.method == "DELETE":
+        rule.delete()
+        return Response({"success": True})
+    payload = request.data if isinstance(request.data, dict) else {}
+    if "content" in payload or "text" in payload:
+        content = str(payload.get("content") if "content" in payload else payload.get("text") or "").strip()
+        if not content:
+            return Response({"error": "Nội dung quy tắc không được để trống."}, status=status.HTTP_400_BAD_REQUEST)
+        rule.content = content[:1000]
+    if "isActive" in payload or "is_active" in payload:
+        rule.is_active = _payload_bool(payload, "isActive", "is_active", default=rule.is_active)
+    rule.save()
+    return Response(_serialize_rule(rule))
+
+
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_jobs(request):
+    """Danh sách phiếu ẩn của người dùng (mới nhất trước)."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    jobs = list(
+        CoordinatorJob.objects.filter(user=request.user)
+        .select_related("user")
+        .order_by("-created_at", "-id")[:50]
+    )
+    return Response([_serialize_job(j) for j in jobs])
+
+
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_job_detail(request, pk: int):
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    job = get_object_or_404(CoordinatorJob, pk=pk, user=request.user)
+    return Response(_serialize_job(job, include_messages=True))
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_job_messages(request, pk: int):
+    """Xem / gửi chỉ đạo trong một phiếu (hỏi lại hoặc ra lệnh thêm)."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    job = get_object_or_404(CoordinatorJob, pk=pk, user=request.user)
+    if request.method == "GET":
+        messages = list(job.messages.all().order_by("created_at", "id"))
+        return Response([_serialize_agent_message(m) for m in messages])
+    payload = request.data if isinstance(request.data, dict) else {}
+    text = str(payload.get("message") or payload.get("text") or payload.get("content") or "").strip()
+    if not text:
+        return Response({"error": "Vui lòng nhập nội dung chỉ đạo."}, status=status.HTTP_400_BAD_REQUEST)
+
+    scope = f"job:{job.pk}"
+    client_request_id = _client_request_id(payload)
+    request_log = None
+    if client_request_id:
+        request_log, claim_state = _claim_assistant_request(request.user, scope, client_request_id)
+        if claim_state is False:
+            refs = request_log.response or {}
+            ack = AgentMessage.objects.filter(
+                pk=refs.get("ackId"), user=request.user, job=job
+            ).first()
+            if ack is not None:
+                job.refresh_from_db()
+                return Response(
+                    {
+                        "ack": _serialize_agent_message(ack),
+                        "job": _serialize_job(job, include_messages=True),
+                    },
+                    status=status.HTTP_201_CREATED,
+                )
+            AssistantRequestLog.objects.filter(pk=request_log.pk).delete()
+            request_log, claim_state = _claim_assistant_request(request.user, scope, client_request_id)
+        if claim_state is None:
+            return Response(
+                {"error": "Chỉ đạo này đang được xử lý, chị chờ một chút rồi bấm Thử lại nhé."},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+    try:
+        if request_log is not None:
+            with transaction.atomic():
+                locked = AssistantRequestLog.objects.select_for_update().filter(pk=request_log.pk).first()
+                if (
+                    locked is None
+                    or locked.created_at != request_log.created_at
+                    or locked.response
+                ):
+                    return Response(
+                        {"error": "Chỉ đạo này đang được xử lý ở một lượt khác, chị chờ một chút rồi thử lại nhé."},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                ack = add_message_to_job(request.user, job, text)
+                job.refresh_from_db()
+                locked.response = {"ackId": ack.pk, "jobId": job.pk}
+                locked.save(update_fields=["response"])
+        else:
+            with transaction.atomic():
+                ack = add_message_to_job(request.user, job, text)
+            job.refresh_from_db()
+    except ValueError as exc:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception:
+        if request_log is not None:
+            AssistantRequestLog.objects.filter(
+                pk=request_log.pk, created_at=request_log.created_at
+            ).delete()
+        raise
+    return Response(
+        {
+            "ack": _serialize_agent_message(ack),
+            "job": _serialize_job(job, include_messages=True),
+        },
+        status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_job_cancel(request, pk: int):
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    job = get_object_or_404(CoordinatorJob, pk=pk, user=request.user)
+    now = timezone.now()
+    updated = CoordinatorJob.objects.filter(
+        pk=job.pk,
+        user=request.user,
+        status__in=(CoordinatorJob.STATUS_QUEUED, CoordinatorJob.STATUS_RUNNING),
+    ).update(
+        status=CoordinatorJob.STATUS_CANCELLED,
+        completed_at=now,
+        result_summary="Phiếu đã hủy.",
+        updated_at=now,
+    )
+    job.refresh_from_db()
+    if not updated:
+        return Response(
+            {"error": "Chỉ hủy được phiếu đang chờ hoặc đang xử lý."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    return Response(_serialize_job(job, include_messages=True))
+
+
+def _parse_schedule_time(value) -> Optional[timezone.datetime]:
+    """Parse HH:MM (hoặc HH:MM:SS) to datetime.time; None nếu sai."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    from datetime import time as dt_time
+
+    parts = raw.split(":")
+    if len(parts) < 2:
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+        second = int(parts[2]) if len(parts) > 2 else 0
+    except ValueError:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        return None
+    return dt_time(hour, minute, second)
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_schedules(request):
+    """Danh sách lịch định kỳ (kèm lịch mặc định nhắc sót bài 08:00) / thêm lịch."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    if request.method == "GET":
+        ensure_default_schedule(request.user)
+        schedules = AgentSchedule.objects.filter(user=request.user, deleted_at__isnull=True).order_by("-is_default", "time_of_day", "id")
+        return Response([_serialize_schedule(s) for s in schedules])
+
+    payload = request.data if isinstance(request.data, dict) else {}
+    text = str(payload.get("text") or payload.get("message") or "").strip()
+    if text:
+        parsed = parse_schedule_command(text)
+        if not parsed:
+            return Response(
+                {"error": "Chưa hiểu câu đặt lịch. Ví dụ: '8h sáng thứ 2 nhắc tôi kế hoạch tuần'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        schedule = create_schedule_from_text(request.user, text)
+        return Response(_serialize_schedule(schedule), status=status.HTTP_201_CREATED)
+
+    title = str(payload.get("title") or payload.get("prompt") or "").strip()
+    if not title:
+        return Response({"error": "Vui lòng nhập tên lịch nhắc."}, status=status.HTTP_400_BAD_REQUEST)
+    schedule_type = str(payload.get("scheduleType") or payload.get("schedule_type") or AgentSchedule.TYPE_DAILY).strip()
+    if schedule_type not in (AgentSchedule.TYPE_DAILY, AgentSchedule.TYPE_WEEKLY):
+        return Response({"error": "Loại lịch không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+    weekday = payload.get("weekday")
+    if schedule_type == AgentSchedule.TYPE_WEEKLY:
+        try:
+            weekday = int(weekday)
+        except (TypeError, ValueError):
+            return Response({"error": "Lịch hằng tuần cần chọn thứ (0 = Thứ 2 ... 6 = Chủ nhật)."}, status=status.HTTP_400_BAD_REQUEST)
+        if not (0 <= weekday <= 6):
+            return Response({"error": "Thứ không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+    else:
+        weekday = None
+    time_value = _parse_schedule_time(payload.get("timeOfDay") or payload.get("time_of_day") or "08:00")
+    if time_value is None:
+        return Response({"error": "Giờ không hợp lệ, dùng định dạng HH:MM."}, status=status.HTTP_400_BAD_REQUEST)
+    action = str(payload.get("action") or AgentSchedule.ACTION_REMINDER).strip()
+    if action not in (AgentSchedule.ACTION_REMINDER, AgentSchedule.ACTION_CHECK_POSTS):
+        action = AgentSchedule.ACTION_REMINDER
+    schedule = AgentSchedule.objects.create(
+        user=request.user,
+        title=title[:255],
+        prompt=str(payload.get("prompt") or title)[:1000],
+        schedule_type=schedule_type,
+        weekday=weekday,
+        time_of_day=time_value,
+        action=action,
+        is_active=_payload_bool(payload, "isActive", "is_active", default=True),
+        is_default=False,
+    )
+    return Response(_serialize_schedule(schedule), status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_schedule_detail(request, pk: int):
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    schedule = get_object_or_404(AgentSchedule, pk=pk, user=request.user, deleted_at__isnull=True)
+    if request.method == "GET":
+        return Response(_serialize_schedule(schedule))
+    if request.method == "DELETE":
+        schedule.deleted_at = timezone.now()
+        schedule.is_active = False
+        schedule.save(update_fields=["deleted_at", "is_active", "updated_at"])
+        return Response({"success": True})
+    payload = request.data if isinstance(request.data, dict) else {}
+    if "title" in payload:
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            return Response({"error": "Tên lịch không được để trống."}, status=status.HTTP_400_BAD_REQUEST)
+        schedule.title = title[:255]
+    if "prompt" in payload:
+        schedule.prompt = str(payload.get("prompt") or "")[:1000]
+    if "scheduleType" in payload or "schedule_type" in payload:
+        schedule_type = str(payload.get("scheduleType") or payload.get("schedule_type") or "").strip()
+        if schedule_type not in (AgentSchedule.TYPE_DAILY, AgentSchedule.TYPE_WEEKLY):
+            return Response({"error": "Loại lịch không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+        schedule.schedule_type = schedule_type
+        if schedule_type == AgentSchedule.TYPE_DAILY:
+            schedule.weekday = None
+    if "weekday" in payload:
+        raw_weekday = payload.get("weekday")
+        if raw_weekday in (None, ""):
+            schedule.weekday = None
+        else:
+            try:
+                weekday = int(raw_weekday)
+            except (TypeError, ValueError):
+                return Response({"error": "Thứ không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+            if not (0 <= weekday <= 6):
+                return Response({"error": "Thứ không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+            schedule.weekday = weekday
+    if "timeOfDay" in payload or "time_of_day" in payload:
+        time_value = _parse_schedule_time(payload.get("timeOfDay") if "timeOfDay" in payload else payload.get("time_of_day"))
+        if time_value is None:
+            return Response({"error": "Giờ không hợp lệ, dùng định dạng HH:MM."}, status=status.HTTP_400_BAD_REQUEST)
+        schedule.time_of_day = time_value
+    if "action" in payload:
+        action = str(payload.get("action") or "").strip()
+        if action in (AgentSchedule.ACTION_REMINDER, AgentSchedule.ACTION_CHECK_POSTS):
+            schedule.action = action
+    if "isActive" in payload or "is_active" in payload:
+        schedule.is_active = _payload_bool(payload, "isActive", "is_active", default=schedule.is_active)
+    if schedule.schedule_type == AgentSchedule.TYPE_WEEKLY and schedule.weekday is None:
+        schedule.weekday = 0
+    schedule.save()
+    return Response(_serialize_schedule(schedule))
