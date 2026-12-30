@@ -1023,7 +1023,7 @@ const AssistantActionBar: FC = () => {
       </AuiIf>
       <ActionBarPrimitive.Reload asChild>
         <TooltipIconButton
-          tooltip="Thử lại"
+          tooltip="Tạo lại"
           aria-label="Tạo lại câu trả lời"
           className="size-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
         >
