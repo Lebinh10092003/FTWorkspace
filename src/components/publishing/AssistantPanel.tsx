@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import type {
   AgentMessageItem,
+  AgentJobStep,
   AgentRuleItem,
   AgentScheduleItem,
   CoordinatorJobItem,
@@ -102,6 +103,46 @@ const SUGGESTIONS = [
   '8h sáng thứ 2 nhắc tôi kế hoạch tuần',
 ];
 
+/** Id idempotency cho một lượt gửi; giữ nguyên khi bấm "Thử lại" để server không tạo trùng. */
+function newClientRequestId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // Bỏ qua, dùng mã dự phòng bên dưới.
+  }
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const JobProgress: React.FC<{ steps: AgentJobStep[]; className?: string }> = ({ steps, className = '' }) => {
+  const total = steps.length;
+  const done = steps.filter(step => step.status === 'done').length;
+  const failed = steps.some(step => step.status === 'failed');
+  const percent = total > 0 ? Math.round((done / total) * 100) : 0;
+  return (
+    <div className={className} data-testid="assistant-job-progress">
+      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+        <span data-testid="assistant-job-progress-label">{done}/{total} bước xong</span>
+        <span>{percent}%</span>
+      </div>
+      <div
+        className="mt-1 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700"
+        role="progressbar"
+        aria-label={`Tiến độ phiếu ${done}/${total} bước`}
+        aria-valuemin={0}
+        aria-valuemax={total}
+        aria-valuenow={done}
+      >
+        <div
+          className={`h-full rounded-full transition-all ${failed ? 'bg-rose-500' : 'bg-[#0B72CE] dark:bg-[#3B93E0]'}`}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  );
+};
+
 // ---------------------------------------------------------------------------
 // Khung chat dùng @assistant-ui/react (Thread/Message/Composer/ActionBar/
 // Error + MarkdownTextPrimitive). Phần tự viết chỉ là adapter nối API backend
@@ -130,13 +171,13 @@ const CopyMessageButton: React.FC<{ inverted?: boolean }> = ({ inverted = false 
     <ActionBarPrimitive.Copy
       aria-label={copied ? 'Đã sao chép' : 'Sao chép tin nhắn'}
       title="Sao chép"
-      className={`p-1 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+      className={`inline-flex h-[40px] w-[40px] items-center justify-center rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-default ${
         inverted
-          ? 'text-blue-100 hover:bg-[#075CA8]'
-          : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600'
+          ? 'text-blue-50 hover:bg-[#075CA8]'
+          : 'text-slate-500 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-600'
       }`}
     >
-      {copied ? <Check className="w-3 h-3" /> : <CopyIcon className="w-3 h-3" />}
+      {copied ? <Check className="w-4 h-4" /> : <CopyIcon className="w-4 h-4" />}
     </ActionBarPrimitive.Copy>
   );
 };
@@ -173,21 +214,21 @@ const ChatMessageItem: React.FC = () => {
             <ActionBarPrimitive.Root className="mt-1.5 flex items-center gap-1">
               <ActionBarPrimitive.Reload
                 aria-label="Thử lại"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 dark:border-rose-800 bg-white/70 dark:bg-rose-950/60 text-[11px] font-bold text-rose-700 dark:text-rose-200 hover:bg-white dark:hover:bg-rose-900/60 cursor-pointer disabled:opacity-40"
+                className="inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-white/70 dark:bg-rose-950/60 text-xs font-bold text-rose-700 dark:text-rose-200 hover:bg-white dark:hover:bg-rose-900/60 cursor-pointer disabled:opacity-40"
               >
-                <RefreshCw className="w-3 h-3" />
+                <RefreshCw className="w-4 h-4" />
                 <span>Thử lại</span>
               </ActionBarPrimitive.Reload>
             </ActionBarPrimitive.Root>
           </div>
         </MessagePrimitive.Error>
         <div
-          className={`mt-1 flex items-center gap-1.5 ${
-            isUser ? 'justify-end text-blue-100' : 'text-slate-400 dark:text-slate-400'
+          className={`mt-1 flex items-center gap-1 ${
+            isUser ? 'justify-end text-blue-50' : 'text-slate-600 dark:text-slate-300'
           }`}
         >
-          <span className="text-[10px]">{formatDateTime(createdAt)}</span>
-          <ActionBarPrimitive.Root className="flex items-center gap-0.5">
+          <span className="text-[11px] font-medium" data-testid="assistant-message-time">{formatDateTime(createdAt)}</span>
+          <ActionBarPrimitive.Root className="flex items-center">
             <CopyMessageButton inverted={isUser} />
           </ActionBarPrimitive.Root>
         </div>
@@ -206,13 +247,13 @@ const ComposerSendButton: React.FC<{ label: string; compact?: boolean }> = ({ la
   return (
     <ComposerPrimitive.Send
       aria-label={label}
-      className={`inline-flex items-center gap-1.5 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${
+      className={`inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${
         compact
           ? 'px-3 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600'
           : 'px-4 py-2.5 bg-[#0B72CE] hover:bg-[#075CA8]'
       }`}
     >
-      {isRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+      {isRunning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
       <span>{label}</span>
     </ComposerPrimitive.Send>
   );
@@ -221,7 +262,7 @@ const ComposerSendButton: React.FC<{ label: string; compact?: boolean }> = ({ la
 const SuggestionChips: React.FC<{ suggestions: string[] }> = ({ suggestions }) => {
   const aui = useAui();
   return (
-    <div className="px-4 pb-2 flex flex-wrap gap-1.5">
+    <div className="px-3 sm:px-4 pb-2 flex flex-wrap gap-1.5">
       {suggestions.map((text) => (
         <button
           key={text}
@@ -240,12 +281,13 @@ interface PendingTurn {
   userId: string;
   userText: string;
   assistantId: string;
+  clientRequestId: string;
   error: string | null;
 }
 
 interface ChatThreadProps {
   messages: AgentMessageItem[];
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, clientRequestId: string) => Promise<void>;
   placeholder: string;
   inputLabel: string;
   sendLabel?: string;
@@ -298,22 +340,25 @@ const ChatThread: React.FC<ChatThreadProps> = ({
   const turnSeqRef = useRef(0);
 
   const runSend = useCallback(
-    async (rawText: string, reuse?: { userId: string; assistantId: string }) => {
+    async (rawText: string, reuse?: { userId: string; assistantId: string; clientRequestId: string }) => {
       const text = rawText.trim();
       if (!text) return;
       turnSeqRef.current += 1;
       const userId = reuse?.userId || `local-user-${turnSeqRef.current}`;
       const assistantId = reuse?.assistantId || `local-error-${turnSeqRef.current}`;
-      setPendingTurn({ userId, userText: text, assistantId, error: null });
+      // Cùng một clientRequestId cho lần gửi và các lần "Thử lại" của nó.
+      const clientRequestId = reuse?.clientRequestId || newClientRequestId();
+      setPendingTurn({ userId, userText: text, assistantId, clientRequestId, error: null });
       setSending(true);
       try {
-        await onSend(text);
+        await onSend(text, clientRequestId);
         setPendingTurn(null);
       } catch (err: any) {
         setPendingTurn({
           userId,
           userText: text,
           assistantId,
+          clientRequestId,
           error: readErrorMessage(err, 'Không gửi được tin nhắn.'),
         });
       } finally {
@@ -340,6 +385,7 @@ const ChatThread: React.FC<ChatThreadProps> = ({
       await runSend(pendingTurn.userText, {
         userId: pendingTurn.userId,
         assistantId: pendingTurn.assistantId,
+        clientRequestId: pendingTurn.clientRequestId,
       });
     },
     [pendingTurn, runSend],
@@ -374,12 +420,12 @@ const ChatThread: React.FC<ChatThreadProps> = ({
       <ThreadPrimitive.Root className={`flex flex-col min-h-0 ${className}`}>
         <ThreadPrimitive.Viewport
           data-testid={testId}
-          className={`flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3 ${
-            compact ? 'max-h-48' : 'max-h-[440px]'
+          className={`overflow-y-auto px-3 sm:px-4 py-3 sm:py-4 flex flex-col gap-3 ${
+            compact ? 'max-h-[135px]' : 'max-h-[30vh] sm:max-h-[440px]'
           }`}
         >
           <AuiIf condition={(state) => state.thread.isEmpty}>
-            <div className="text-center text-xs text-slate-500 dark:text-slate-400 py-10">
+            <div className="text-center text-xs text-slate-500 dark:text-slate-400 py-5">
               {emptyContent}
             </div>
           </AuiIf>
@@ -399,7 +445,7 @@ const ChatThread: React.FC<ChatThreadProps> = ({
         {suggestions && suggestions.length > 0 && <SuggestionChips suggestions={suggestions} />}
         <ComposerPrimitive.Root
           className={`border-t border-slate-100 dark:border-slate-700 flex items-end gap-2 ${
-            compact ? 'pt-3' : 'p-4'
+            compact ? 'pt-3' : 'p-3 sm:p-4'
           }`}
         >
           <ComposerPrimitive.Input
@@ -408,7 +454,7 @@ const ChatThread: React.FC<ChatThreadProps> = ({
             submitMode="enter"
             placeholder={placeholder}
             aria-label={inputLabel}
-            className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE] resize-none"
+            className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0B72CE] resize-none"
           />
           <ComposerSendButton label={sendLabel} compact={compact} />
         </ComposerPrimitive.Root>
@@ -501,9 +547,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   }, [selectedJobId, loadJobDetail, jobs]);
 
-  const handleSendChatMessage = useCallback(async (text: string) => {
+  const handleSendChatMessage = useCallback(async (text: string, clientRequestId: string) => {
     try {
-      const res = await agentService.sendAssistantMessage(idToken, text);
+      const res = await agentService.sendAssistantMessage(idToken, text, clientRequestId);
       setMessages(prev => {
         const merged = [...prev, res.userMessage, res.assistantMessage].filter(Boolean);
         const seen = new Set<number>();
@@ -589,10 +635,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   };
 
-  const handleSendJobMessage = useCallback(async (text: string) => {
+  const handleSendJobMessage = useCallback(async (text: string, clientRequestId: string) => {
     if (!selectedJob) return;
     try {
-      const res = await agentService.sendJobMessage(idToken, selectedJob.id, text);
+      const res = await agentService.sendJobMessage(idToken, selectedJob.id, text, clientRequestId);
       setSelectedJob(res.job);
       setJobs(prev => prev.map(j => (j.id === res.job.id ? res.job : j)));
       notice('ok', `Đã gửi chỉ đạo vào phiếu #${selectedJob.id}.`);
@@ -653,7 +699,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
   }
 
   return (
-    <div className="flex flex-col gap-4" data-testid="assistant-panel">
+    <div
+      className="flex flex-col gap-4 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0"
+      data-testid="assistant-panel"
+    >
       {localNotice && (
         <div
           role="status"
@@ -667,7 +716,12 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
             {localNotice.type === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
             <span>{localNotice.text}</span>
           </div>
-          <button type="button" onClick={() => setLocalNotice(null)} className="opacity-60 hover:opacity-100 cursor-pointer">
+          <button
+            type="button"
+            aria-label="Đóng thông báo"
+            onClick={() => setLocalNotice(null)}
+            className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg opacity-70 hover:opacity-100 cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -698,8 +752,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
             type="button"
             onClick={() => loadAll(true)}
             disabled={refreshing}
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            aria-label="Làm mới"
             title="Làm mới"
+            className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-[#0B72CE]' : ''}`} />
           </button>
@@ -708,7 +763,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* CHAT */}
-        <section className="xl:col-span-7 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col min-h-[560px]">
+        <section
+          className="xl:col-span-7 scroll-mt-16 lg:scroll-mt-0 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col"
+          data-testid="assistant-chat-section"
+        >
           <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-700">
             <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-[#0B72CE]" /> Hội thoại
@@ -723,7 +781,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
             sendLabel="Gửi"
             suggestions={SUGGESTIONS}
             testId="assistant-chat-messages"
-            className="flex-1"
             emptyContent={
               <>
                 Chị nhắn để dạy quy tắc (vd “giọng nhẹ hơn”), giao việc dài (vd “soạn cả tuần cho Fanpage Fermat”)
@@ -757,9 +814,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
               <button
                 type="submit"
                 disabled={addingRule || !newRule.trim()}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="inline-flex min-h-[40px] items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
               >
-                {addingRule ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                {addingRule ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
                 <span>Thêm</span>
               </button>
             </form>
@@ -790,7 +847,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                             <button
                               type="button"
                               onClick={() => { setEditingRuleId(null); setEditingRuleText(''); }}
-                              className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                              className="inline-flex min-h-[40px] items-center px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
                             >
                               Hủy
                             </button>
@@ -798,9 +855,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                               type="button"
                               disabled={ruleBusy}
                               onClick={() => handleSaveRule(rule)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#0B72CE] text-white font-bold cursor-pointer disabled:opacity-50"
+                              className="inline-flex min-h-[40px] items-center gap-1 px-3 py-1 rounded-lg bg-[#0B72CE] text-white font-bold cursor-pointer disabled:opacity-50"
                             >
-                              {ruleBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                              {ruleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                               Lưu
                             </button>
                           </div>
@@ -817,28 +874,31 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                             <button
                               type="button"
                               title={rule.isActive ? 'Tắt quy tắc' : 'Bật quy tắc'}
+                              aria-label={rule.isActive ? 'Tắt quy tắc' : 'Bật quy tắc'}
                               disabled={ruleBusy}
                               onClick={() => handleToggleRule(rule)}
-                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
+                              className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
                             >
-                              {rule.isActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                              {rule.isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                             </button>
                             <button
                               type="button"
                               title="Sửa quy tắc"
+                              aria-label="Sửa quy tắc"
                               onClick={() => { setEditingRuleId(rule.id); setEditingRuleText(rule.content); }}
-                              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
+                              className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
                             >
-                              <Edit3 className="w-3 h-3" />
+                              <Edit3 className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
                               title="Xóa quy tắc"
+                              aria-label="Xóa quy tắc"
                               disabled={ruleBusy}
                               onClick={() => handleDeleteRule(rule)}
-                              className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
                         </div>
@@ -898,22 +958,24 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                       <button
                         type="button"
                         title={schedule.isActive ? 'Tạm dừng lịch' : 'Bật lại lịch'}
+                        aria-label={schedule.isActive ? 'Tạm dừng lịch' : 'Bật lại lịch'}
                         disabled={scheduleBusyId === schedule.id}
                         onClick={() => handleToggleSchedule(schedule)}
-                        className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
+                        className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
                       >
                         {scheduleBusyId === schedule.id
-                          ? <Loader2 className="w-3 h-3 animate-spin" />
-                          : schedule.isActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                          ? <Loader2 className="w-4 h-4 animate-spin" />
+                          : schedule.isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                       </button>
                       <button
                         type="button"
                         title="Xóa lịch"
+                        aria-label="Xóa lịch"
                         disabled={scheduleBusyId === schedule.id}
                         onClick={() => handleDeleteSchedule(schedule)}
-                        className="p-1.5 rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                        className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                       >
-                        <Trash2 className="w-3 h-3" />
+                        <Trash2 className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -961,9 +1023,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">{job.requestText}</p>
-                  <div className="mt-1.5 flex items-center gap-2 text-[10px] text-slate-400">
-                    <span>{job.steps.filter(s => s.status === 'done').length}/{job.steps.length} bước xong</span>
-                    <span>· {formatDateTime(job.createdAt)}</span>
+                  <JobProgress steps={job.steps} className="mt-2" />
+                  <div className="mt-1.5 flex items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-300">
+                    <span>{formatDateTime(job.createdAt)}</span>
                   </div>
                   {job.resultSummary && (
                     <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">{job.resultSummary}</p>
@@ -990,13 +1052,15 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                           type="button"
                           disabled={jobBusy}
                           onClick={() => handleCancelJob(selectedJob)}
-                          className="px-2 py-1 rounded-lg border border-rose-200 dark:border-rose-900 text-[11px] font-semibold text-rose-600 dark:text-rose-300 cursor-pointer disabled:opacity-50"
+                          className="inline-flex min-h-[40px] items-center px-3 py-1 rounded-lg border border-rose-200 dark:border-rose-900 text-[11px] font-semibold text-rose-600 dark:text-rose-300 cursor-pointer disabled:opacity-50"
                         >
                           Hủy phiếu
                         </button>
                       )}
                     </div>
                   </div>
+
+                  <JobProgress steps={selectedJob.steps} />
 
                   <div className="flex flex-col gap-1.5">
                     {selectedJob.steps.map((step, index) => (
@@ -1040,7 +1104,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                   <ChatThread
                     messages={selectedJob.messages || []}
                     onSend={handleSendJobMessage}
-                    placeholder="Hỏi lại hoặc ra lệnh trong phiếu này..."
+                    placeholder="Hỏi lại/ra lệnh..."
                     inputLabel="Tin nhắn trong phiếu"
                     sendLabel="Gửi chỉ đạo"
                     compact

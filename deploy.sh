@@ -54,6 +54,13 @@ fi
 "$VENV_DIR/bin/pip" install --upgrade pip
 "$VENV_DIR/bin/pip" install -r backend/requirements.txt
 
+# @assistant-ui kéo theo nanoid 6 (yêu cầu Node 22+). Báo sớm nếu máy build/deploy còn Node cũ.
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+if [ "$NODE_MAJOR" -lt 22 ]; then
+  echo "ERROR: Cần Node.js >= 22 để build frontend (hiện có: $(node -v 2>/dev/null || echo 'chưa cài Node')). Nâng Node trên máy build/deploy rồi chạy lại." >&2
+  exit 1
+fi
+
 npm ci
 VITE_API_URL=/api npm run build
 

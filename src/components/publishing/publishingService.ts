@@ -502,10 +502,10 @@ export const agentService = {
     return (Array.isArray(data) ? data : []).map(normalizeMessage);
   },
 
-  async sendAssistantMessage(idToken: string, message: string): Promise<AssistantChatResponse> {
+  async sendAssistantMessage(idToken: string, message: string, clientRequestId?: string): Promise<AssistantChatResponse> {
     const data = await request<any>(`${API_BASE}/assistant/messages/`, idToken, {
       method: 'POST',
-      body: JSON.stringify({ message }),
+      body: JSON.stringify(clientRequestId ? { message, clientRequestId } : { message }),
     });
     return {
       reply: data.reply ?? data.assistantMessage?.content ?? '',
@@ -552,10 +552,10 @@ export const agentService = {
     return normalizeJob(data);
   },
 
-  async sendJobMessage(idToken: string, id: number, text: string): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
+  async sendJobMessage(idToken: string, id: number, text: string, clientRequestId?: string): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
     const data = await request<any>(`${API_BASE}/assistant/jobs/${id}/messages/`, idToken, {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(clientRequestId ? { text, clientRequestId } : { text }),
     });
     return { job: normalizeJob(data.job), ack: normalizeMessage(data.ack) };
   },
