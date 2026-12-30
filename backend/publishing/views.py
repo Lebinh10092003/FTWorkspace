@@ -10,12 +10,14 @@ from urllib.parse import urlparse
 import zipfile
 
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.db import IntegrityError, transaction
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, parser_classes, permission_classes
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from authentication.models import WorkspaceNotification
@@ -39,6 +41,8 @@ from .models import (
     AgentMessage,
     AgentRule,
     AgentSchedule,
+    AssistantAttachment,
+    AssistantConversation,
     AssistantRequestLog,
     CoordinatorJob,
     PostPlan,
@@ -57,6 +61,16 @@ from .coordinator import (
     ensure_default_schedule,
     handle_assistant_message,
     parse_schedule_command,
+)
+from .attachments import (
+    ALLOWED_ATTACHMENTS,
+    AttachmentError,
+    MAX_ATTACHMENT_BYTES,
+    MAX_FILES_PER_MESSAGE,
+    extract_attachment_text,
+    filename_extension,
+    sanitize_filename,
+    sniff_and_validate,
 )
 from .knowledge import infer_draft_type_from_text
 from .prompts import CONTENT_VARIABLE_KEYS, VALID_DRAFT_TYPES
@@ -1606,17 +1620,97 @@ def _serialize_rule(rule: AgentRule) -> Dict[str, Any]:
     }
 
 
+def _serialize_attachment(attachment: AssistantAttachment) -> Dict[str, Any]:
+    return {
+        "id": attachment.id,
+        "name": attachment.original_name,
+        "originalName": attachment.original_name,
+        "mimeType": attachment.mime_type,
+        "mime_type": attachment.mime_type,
+        "size": attachment.size,
+        "kind": attachment.kind,
+        "isImage": attachment.kind == AssistantAttachment.KIND_IMAGE,
+        "hasText": bool(attachment.extracted_text),
+        "downloadUrl": f"/api/publishing/assistant/attachments/{attachment.id}/download/",
+        "download_url": f"/api/publishing/assistant/attachments/{attachment.id}/download/",
+    }
+
+
 def _serialize_agent_message(message: AgentMessage) -> Dict[str, Any]:
     return {
         "id": message.id,
         "role": message.role,
         "content": message.content,
         "kind": message.kind,
+        "conversationId": message.conversation_id,
+        "conversation_id": message.conversation_id,
         "jobId": message.job_id,
         "job_id": message.job_id,
+        "attachments": [_serialize_attachment(a) for a in message.attachments.all().order_by("created_at", "id")],
         "createdAt": message.created_at.isoformat(),
         "created_at": message.created_at.isoformat(),
     }
+
+
+def _serialize_conversation(conversation: AssistantConversation) -> Dict[str, Any]:
+    messages = list(conversation.messages.all())
+    preview = ""
+    for message in reversed(messages):
+        if message.content:
+            preview = str(message.content).strip().replace("\n", " ")[:120]
+            break
+        attachments = list(message.attachments.all())
+        if attachments:
+            preview = f"[Tệp] {attachments[0].original_name}"
+            break
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "isTitleAuto": conversation.is_title_auto,
+        "is_title_auto": conversation.is_title_auto,
+        "preview": preview,
+        "messageCount": len(messages),
+        "message_count": len(messages),
+        "createdAt": conversation.created_at.isoformat(),
+        "created_at": conversation.created_at.isoformat(),
+        "updatedAt": conversation.updated_at.isoformat(),
+        "updated_at": conversation.updated_at.isoformat(),
+    }
+
+
+def _collect_message_attachments(user, payload: Dict[str, Any]) -> List[AssistantAttachment]:
+    raw = payload.get("attachmentIds")
+    if raw is None:
+        raw = payload.get("attachment_ids")
+    if raw is None:
+        raw = payload.get("attachments")
+    if raw in (None, ""):
+        return []
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()]
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("Danh sách tệp đính kèm không hợp lệ.")
+    ids: List[int] = []
+    for item in raw:
+        if isinstance(item, dict):
+            item = item.get("id")
+        try:
+            pk = int(item)
+        except (TypeError, ValueError):
+            raise ValueError("Danh sách tệp đính kèm không hợp lệ.")
+        if pk not in ids:
+            ids.append(pk)
+    if not ids:
+        return []
+    if len(ids) > MAX_FILES_PER_MESSAGE:
+        raise ValueError(f"Mỗi tin nhắn chỉ đính kèm tối đa {MAX_FILES_PER_MESSAGE} tệp.")
+    found = {
+        att.pk: att
+        for att in AssistantAttachment.objects.filter(pk__in=ids, user=user, message__isnull=True)
+    }
+    if len(found) != len(ids):
+        raise ValueError("Tệp đính kèm không hợp lệ hoặc đã được gửi ở tin khác.")
+    return [found[pk] for pk in ids]
 
 
 def _serialize_job(job: CoordinatorJob, *, include_messages: bool = False) -> Dict[str, Any]:
@@ -1738,7 +1832,10 @@ def _assistant_chat_payload(
     rule: Optional[AgentRule],
     schedule: Optional[AgentSchedule],
     job: Optional[CoordinatorJob],
+    conversation: Optional[AssistantConversation] = None,
 ) -> Dict[str, Any]:
+    if conversation is None and user_message is not None:
+        conversation = user_message.conversation
     return {
         "userMessage": _serialize_agent_message(user_message) if user_message else None,
         "assistantMessage": _serialize_agent_message(assistant_message) if assistant_message else None,
@@ -1746,6 +1843,7 @@ def _assistant_chat_payload(
         "rule": _serialize_rule(rule) if rule else None,
         "schedule": _serialize_schedule(schedule) if schedule else None,
         "job": _serialize_job(job, include_messages=True) if job else None,
+        "conversation": _serialize_conversation(conversation) if conversation else None,
     }
 
 
@@ -1766,7 +1864,14 @@ def _assistant_response_from_refs(user, refs: Dict[str, Any]) -> Optional[Dict[s
     job = None
     if refs.get("jobId"):
         job = CoordinatorJob.objects.filter(pk=refs["jobId"], user=user).first()
-    return _assistant_chat_payload(user_message, assistant_message, rule, schedule, job)
+    return _assistant_chat_payload(
+        user_message,
+        assistant_message,
+        rule,
+        schedule,
+        job,
+        conversation=user_message.conversation,
+    )
 
 
 @api_view(["GET", "POST"])
@@ -1780,9 +1885,15 @@ def assistant_messages(request):
             limit = min(max(int(request.query_params.get("limit") or 100), 1), 300)
         except (TypeError, ValueError):
             limit = 100
+        conversation_id = request.query_params.get("conversationId") or request.query_params.get("conversation_id")
+        qs_filter = {"user": request.user}
+        if conversation_id:
+            conversation = get_object_or_404(AssistantConversation, pk=conversation_id, user=request.user)
+            qs_filter["conversation"] = conversation
         qs = list(
-            AgentMessage.objects.filter(user=request.user)
-            .select_related("job")
+            AgentMessage.objects.filter(**qs_filter)
+            .select_related("job", "conversation")
+            .prefetch_related("attachments")
             .order_by("-created_at", "-id")[:limit]
         )
         qs.reverse()
@@ -1790,8 +1901,32 @@ def assistant_messages(request):
 
     payload = request.data if isinstance(request.data, dict) else {}
     text = str(payload.get("message") or payload.get("text") or payload.get("content") or "").strip()
-    if not text:
+    try:
+        attachments = _collect_message_attachments(request.user, payload)
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if not text and not attachments:
         return Response({"error": "Vui lòng nhập tin nhắn."}, status=status.HTTP_400_BAD_REQUEST)
+
+    conversation = None
+    raw_conversation_id = payload.get("conversationId") or payload.get("conversation_id")
+    if raw_conversation_id not in (None, ""):
+        conversation = AssistantConversation.objects.filter(
+            pk=raw_conversation_id, user=request.user
+        ).first() if str(raw_conversation_id).isdigit() else None
+        if conversation is None:
+            return Response(
+                {"error": "Không tìm thấy cuộc trò chuyện này."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+    else:
+        conversation = (
+            AssistantConversation.objects.filter(user=request.user)
+            .order_by("-updated_at", "-id")
+            .first()
+        )
+        if conversation is None:
+            conversation = AssistantConversation.objects.create(user=request.user)
 
     client_request_id = _client_request_id(payload)
     request_log = None
@@ -1815,7 +1950,13 @@ def assistant_messages(request):
             )
 
     try:
-        result = handle_assistant_message(request.user, text, request_log=request_log)
+        result = handle_assistant_message(
+            request.user,
+            text,
+            request_log=request_log,
+            conversation=conversation,
+            attachments=attachments,
+        )
     except ValueError as exc:
         if request_log is not None:
             AssistantRequestLog.objects.filter(
@@ -1844,8 +1985,126 @@ def assistant_messages(request):
         result.get("rule"),
         result.get("schedule"),
         result.get("job"),
+        conversation=conversation,
     )
     return Response(data, status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_conversations(request):
+    """Danh sách / tạo cuộc trò chuyện của trợ lý (theo người dùng)."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    if request.method == "GET":
+        conversations = list(
+            AssistantConversation.objects.filter(user=request.user)
+            .prefetch_related("messages__attachments")
+            .order_by("-updated_at", "-id")[:200]
+        )
+        return Response([_serialize_conversation(c) for c in conversations])
+    payload = request.data if isinstance(request.data, dict) else {}
+    title = str(payload.get("title") or "").strip()[:200]
+    conversation = AssistantConversation.objects.create(
+        user=request.user,
+        title=title or AssistantConversation.DEFAULT_TITLE,
+        is_title_auto=not bool(title),
+    )
+    return Response(_serialize_conversation(conversation), status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET", "PUT", "PATCH", "DELETE"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_conversation_detail(request, pk: int):
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    conversation = get_object_or_404(AssistantConversation, pk=pk, user=request.user)
+    if request.method == "GET":
+        return Response(_serialize_conversation(conversation))
+    if request.method == "DELETE":
+        conversation.delete()
+        return Response({"success": True})
+    payload = request.data if isinstance(request.data, dict) else {}
+    if "title" in payload:
+        title = str(payload.get("title") or "").strip()[:200]
+        if not title:
+            return Response({"error": "Tên cuộc trò chuyện không được để trống."}, status=status.HTTP_400_BAD_REQUEST)
+        conversation.title = title
+        conversation.is_title_auto = False
+        conversation.save(update_fields=["title", "is_title_auto", "updated_at"])
+    return Response(_serialize_conversation(conversation))
+
+
+@api_view(["POST"])
+@parser_classes([MultiPartParser, FormParser])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_attachment_upload(request):
+    """Tải một tệp đính kèm lên kho tạm; gắn vào tin nhắn khi gửi kèm attachmentIds."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    uploaded = request.FILES.get("file") or request.FILES.get("attachment")
+    if uploaded is None:
+        return Response({"error": "Chưa chọn tệp để tải lên."}, status=status.HTTP_400_BAD_REQUEST)
+    if uploaded.size is not None and uploaded.size > MAX_ATTACHMENT_BYTES:
+        return Response(
+            {"error": "Tệp vượt quá dung lượng cho phép (tối đa 10MB)."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    raw_name = str(uploaded.name or "")
+    ext = filename_extension(raw_name)
+    if ext not in ALLOWED_ATTACHMENTS:
+        return Response(
+            {"error": "Loại tệp không được hỗ trợ. Chỉ nhận ảnh PNG/JPG/WEBP, PDF, DOCX, XLSX, CSV, TXT, MD."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    data = uploaded.read(MAX_ATTACHMENT_BYTES + 1)
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        return Response(
+            {"error": "Tệp vượt quá dung lượng cho phép (tối đa 10MB)."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    try:
+        sniff_and_validate(data, ext)
+    except AttachmentError as exc:
+        return Response({"error": str(exc)}, status=exc.status_code)
+    kind, mime_type = ALLOWED_ATTACHMENTS[ext]
+    clean_name = sanitize_filename(raw_name)
+    extracted_text, extraction_error = extract_attachment_text(data, ext)
+    attachment = AssistantAttachment(
+        user=request.user,
+        original_name=clean_name,
+        mime_type=mime_type,
+        size=len(data),
+        kind=kind,
+        extracted_text=extracted_text,
+        extraction_error=extraction_error,
+    )
+    attachment.file.save(f"upload.{ext}", ContentFile(data), save=False)
+    attachment.save()
+    return Response(_serialize_attachment(attachment), status=status.HTTP_201_CREATED)
+
+
+@api_view(["GET"])
+@permission_classes([IsWorkspaceAuthenticated])
+def assistant_attachment_download(request, pk: int):
+    """Tải tệp đính kèm: chỉ chủ tệp mới tải được."""
+    if not _can_use_assistant(request):
+        return _assistant_forbidden()
+    attachment = get_object_or_404(AssistantAttachment, pk=pk, user=request.user)
+    if not attachment.file or not attachment.file.name:
+        return Response({"error": "Không tìm thấy tệp đính kèm."}, status=status.HTTP_404_NOT_FOUND)
+    try:
+        handle = attachment.file.open("rb")
+    except FileNotFoundError:
+        return Response({"error": "Tệp đính kèm không còn trên máy chủ."}, status=status.HTTP_404_NOT_FOUND)
+    response = FileResponse(
+        handle,
+        content_type=attachment.mime_type or "application/octet-stream",
+        as_attachment=True,
+        filename=attachment.original_name or "tep-dinh-kem",
+    )
+    response["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @api_view(["GET", "POST"])
@@ -1923,7 +2182,11 @@ def assistant_job_messages(request, pk: int):
         return Response([_serialize_agent_message(m) for m in messages])
     payload = request.data if isinstance(request.data, dict) else {}
     text = str(payload.get("message") or payload.get("text") or payload.get("content") or "").strip()
-    if not text:
+    try:
+        attachments = _collect_message_attachments(request.user, payload)
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    if not text and not attachments:
         return Response({"error": "Vui lòng nhập nội dung chỉ đạo."}, status=status.HTTP_400_BAD_REQUEST)
 
     scope = f"job:{job.pk}"
@@ -1966,13 +2229,13 @@ def assistant_job_messages(request, pk: int):
                         {"error": "Chỉ đạo này đang được xử lý ở một lượt khác, chị chờ một chút rồi thử lại nhé."},
                         status=status.HTTP_409_CONFLICT,
                     )
-                ack = add_message_to_job(request.user, job, text)
+                ack = add_message_to_job(request.user, job, text, attachments=attachments)
                 job.refresh_from_db()
                 locked.response = {"ackId": ack.pk, "jobId": job.pk}
                 locked.save(update_fields=["response"])
         else:
             with transaction.atomic():
-                ack = add_message_to_job(request.user, job, text)
+                ack = add_message_to_job(request.user, job, text, attachments=attachments)
             job.refresh_from_db()
     except ValueError as exc:
         if request_log is not None:

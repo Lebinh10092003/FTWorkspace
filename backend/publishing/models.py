@@ -9,6 +9,7 @@ Includes:
 
 from __future__ import annotations
 
+import uuid
 from datetime import time
 from typing import Any, Dict, Optional
 
@@ -538,6 +539,36 @@ class AgentRule(models.Model):
         return f"AgentRule #{self.pk} · {self.user_id} · {self.content[:60]}"
 
 
+class AssistantConversation(models.Model):
+    """Một cuộc trò chuyện của Trợ lý truyền thông, lưu riêng theo người dùng."""
+
+    TITLE_MAX_LENGTH = 160
+    DEFAULT_TITLE = "Cuộc trò chuyện mới"
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_assistant_conversations",
+    )
+    title = models.CharField(max_length=200, default=DEFAULT_TITLE)
+    is_title_auto = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True, db_index=True)
+
+    class Meta:
+        ordering = ["-updated_at", "-id"]
+        indexes = [
+            models.Index(fields=["user", "updated_at"], name="pub_conv_user_updated"),
+        ]
+
+    def __str__(self) -> str:
+        return f"AssistantConversation #{self.pk} · {self.user_id} · {self.title[:50]}"
+
+
+def assistant_attachment_upload_to(instance, filename: str) -> str:
+    return f"assistant-attachments/{timezone.now():%Y/%m}/{uuid.uuid4().hex}-{filename}"
+
+
 class AgentMessage(models.Model):
     """Lịch sử hội thoại giữa người dùng và trợ lý chính (theo từng người dùng)."""
 
@@ -571,6 +602,13 @@ class AgentMessage(models.Model):
     role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_USER)
     content = models.TextField()
     kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_CHAT)
+    conversation = models.ForeignKey(
+        AssistantConversation,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="messages",
+    )
     job = models.ForeignKey(
         "CoordinatorJob",
         on_delete=models.SET_NULL,
@@ -588,6 +626,52 @@ class AgentMessage(models.Model):
 
     def __str__(self) -> str:
         return f"AgentMessage #{self.pk} · {self.user_id} · {self.role}"
+
+
+class AssistantAttachment(models.Model):
+    """Tệp đính kèm trong chat Trợ lý truyền thông (lưu ngoài git trong MEDIA_ROOT)."""
+
+    KIND_IMAGE = "image"
+    KIND_PDF = "pdf"
+    KIND_DOCX = "docx"
+    KIND_XLSX = "xlsx"
+    KIND_CSV = "csv"
+    KIND_TXT = "txt"
+    KIND_MD = "md"
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_assistant_attachments",
+    )
+    message = models.ForeignKey(
+        AgentMessage,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="attachments",
+    )
+    file = models.FileField(upload_to=assistant_attachment_upload_to, max_length=500)
+    original_name = models.CharField(max_length=255)
+    mime_type = models.CharField(max_length=120)
+    size = models.PositiveIntegerField(default=0)
+    kind = models.CharField(max_length=20, default="")
+    extracted_text = models.TextField(blank=True, default="")
+    extraction_error = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=["user", "created_at"], name="pub_attach_user_created"),
+        ]
+
+    def __str__(self) -> str:
+        return f"AssistantAttachment #{self.pk} · {self.original_name}"
+
+    @property
+    def is_image(self) -> bool:
+        return self.kind == self.KIND_IMAGE
 
 
 class AssistantRequestLog(models.Model):
@@ -721,3 +805,16 @@ class AgentSchedule(models.Model):
 
     def __str__(self) -> str:
         return f"AgentSchedule #{self.pk} · {self.title} · {self.time_of_day}"
+
+
+from django.db.models.signals import post_delete as _post_delete
+from django.dispatch import receiver as _receiver
+
+
+@_receiver(_post_delete, sender=AssistantAttachment)
+def _delete_assistant_attachment_file(sender, instance, **kwargs):
+    if instance.file and instance.file.name:
+        try:
+            instance.file.delete(save=False)
+        except Exception:
+            pass
