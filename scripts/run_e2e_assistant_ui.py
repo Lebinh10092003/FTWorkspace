@@ -48,6 +48,7 @@ JOB_TEXTAREA = 'textarea[aria-label="Tin nhắn trong phiếu"]'
 MESSAGES = '[data-testid="assistant-chat-messages"]'
 CHAT_SECTION = '[data-testid="assistant-chat-section"]'
 SIDE_PANEL = '[data-testid="assistant-side-panel"]'
+SIDE_TOGGLE = '[data-testid="assistant-side-toggle"]'
 PANEL = '[data-testid="assistant-panel"]'
 JOB_DETAIL = '[data-testid="assistant-job-detail"]'
 WELCOME = '[data-testid="assistant-welcome"]'
@@ -488,6 +489,9 @@ def run_theme(browser, theme: str):
     page.locator(MESSAGES).wait_for(timeout=15000)
     if theme == "dark":
         page.wait_for_function("() => document.documentElement.classList.contains('dark')", timeout=10000)
+    check(page.locator(SIDE_PANEL).count() == 0, "Bảng phụ phải mặc định đóng (gọn)")
+    check(page.get_by_role("button", name="Mở Trợ lý AI Workspace").count() == 0, "Nút nổi Trợ lý AI phải ẩn trên trang Agent")
+    check(page.get_by_role("button", name="Túi đồ").count() == 0, "Nút nổi Túi đồ phải ẩn trên trang Agent")
 
     # ------------------------------------------------------------------
     # 1. Mặc định mở tab Trợ lý; màn chào + gợi ý; bấm gợi ý gửi luôn (dạy quy tắc)
@@ -504,6 +508,8 @@ def run_theme(browser, theme: str):
 
     page.locator(CHAT_SECTION).get_by_role("button", name="giọng nhẹ hơn").click()
     page.locator(MESSAGES).get_by_text("Đã ghi nhớ quy tắc").first.wait_for(timeout=15000)
+    page.locator(SIDE_TOGGLE).click()
+    page.locator(SIDE_PANEL).wait_for(timeout=10000)
     page.locator('[data-testid="assistant-rules"]').get_by_text("giọng nhẹ hơn").first.wait_for(timeout=15000)
     rules = api_get(token, "/api/publishing/assistant/rules/")
     check(sum(1 for r in rules if r["content"] == "giọng nhẹ hơn") == 1, "Gợi ý/bấm gửi tạo quy tắc sai")
@@ -528,6 +534,7 @@ def run_theme(browser, theme: str):
     messages.get_by_text("Chào chị Phương!").last.wait_for(timeout=15000)
     messages.locator("strong").last.wait_for(timeout=10000)
     messages.locator("ul li").last.wait_for(timeout=10000)
+    check(page.get_by_text("Trợ lý đã trả lời.").count() == 0, "Không hiện banner 'Trợ lý đã trả lời.'")
     copy_buttons = page.locator('button[aria-label="Sao chép tin nhắn"]')
     check(copy_buttons.count() >= 1, "Thiếu nút Sao chép cho tin nhắn trợ lý")
 

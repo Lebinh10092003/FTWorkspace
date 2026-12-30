@@ -327,10 +327,9 @@ const ThreadRoot: FC<{
         className,
       )}
       style={{
-        ["--thread-max-width" as string]: "44rem",
-        ["--composer-bg" as string]:
-          "color-mix(in oklab, var(--color-muted) 30%, transparent)",
-        ["--composer-radius" as string]: "1rem",
+        ["--thread-max-width" as string]: "48rem",
+        ["--composer-bg" as string]: "var(--background)",
+        ["--composer-radius" as string]: "1.5rem",
         ["--composer-padding" as string]: "8px",
       }}
     >
@@ -358,7 +357,7 @@ const ThreadRoot: FC<{
 
           <div
             data-slot="aui_message-group"
-            className="mb-14 flex flex-col gap-y-6 empty:hidden"
+            className="mb-8 flex flex-col gap-y-7 empty:hidden"
           >
             <ThreadPrimitive.Messages>
               {() => <ThreadMessage />}
@@ -638,12 +637,12 @@ const Composer: FC<{
       <ComposerPrimitive.AttachmentDropzone asChild>
         <div
           data-slot="aui_composer-shell"
-          className="border-foreground/10 focus-within:border-foreground/25 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))]"
+          className="border-slate-300/80 focus-within:border-primary/50 data-[dragging=true]:border-ring flex w-full cursor-text flex-col gap-2 rounded-(--composer-radius) border bg-(--composer-bg) p-(--composer-padding) shadow-[0_2px_14px_rgba(15,23,42,0.06)] transition-[border-color] data-[dragging=true]:border-dashed data-[dragging=true]:bg-[color-mix(in_oklab,var(--color-accent)_50%,var(--color-background))] dark:border-slate-600/80 dark:shadow-none"
         >
           <ComposerAttachments />
           <ComposerPrimitive.Input
             placeholder={placeholder}
-            className="aui-composer-input caret-primary placeholder:text-muted-foreground/70 max-h-48 min-h-10 w-full resize-none bg-transparent px-2.5 py-1 text-base leading-6 outline-none"
+            className="aui-composer-input caret-primary placeholder:text-muted-foreground/70 max-h-48 min-h-10 w-full resize-none bg-transparent px-3 py-1 text-base leading-6 outline-none"
             rows={1}
             autoFocus={autoFocus}
             enterKeyHint="send"
@@ -727,10 +726,10 @@ const ComposerAction: FC = () => {
               type="button"
               variant="default"
               size="icon"
-              className="aui-composer-send size-8 rounded-full"
+              className="aui-composer-send size-9 rounded-full"
               aria-label="Gửi tin nhắn"
             >
-              <ArrowUpIcon className="aui-composer-send-icon size-4" />
+              <ArrowUpIcon className="aui-composer-send-icon size-5" />
             </TooltipIconButton>
           </ComposerPrimitive.Send>
         </AuiIf>
@@ -873,19 +872,15 @@ const AssistantMessage: FC = () => {
   } = AssistantParts ?? {};
   const groupBy = TaskGroupComponent ? taskAwareGroupBy : messageGroupBy;
 
-  const ACTION_BAR_PT = "pt-1.5";
-  // Keep the action bar inside the contained root's paint box, then cancel its reserved space in flow.
-  const ACTION_BAR_HEIGHT = `min-h-7.5 ${ACTION_BAR_PT}`;
-
   return (
     <MessagePrimitive.Root
       data-slot="aui_assistant-message-root"
       data-role="assistant"
-      className="fade-in slide-in-from-bottom-1 animate-in relative -mb-7.5 pb-7.5 duration-150 contain-content motion-reduce:animate-none"
+      className="fade-in slide-in-from-bottom-1 animate-in relative duration-150 contain-content motion-reduce:animate-none"
     >
       <div
         data-slot="aui_assistant-message-content"
-        className="text-foreground px-2 leading-relaxed wrap-break-word"
+        className="text-foreground leading-7 wrap-break-word"
       >
         <MessagePrimitive.GroupedParts groupBy={groupBy}>
           {({ part, children }) => {
@@ -968,7 +963,7 @@ const AssistantMessage: FC = () => {
 
       <div
         data-slot="aui_assistant-message-footer"
-        className={cn("ms-2 flex items-center", ACTION_BAR_HEIGHT)}
+        className="mt-1.5 flex items-center gap-1"
       >
         <BranchPicker />
         <AssistantActionBar />
@@ -985,7 +980,7 @@ const AssistantActionBar: FC = () => {
     <ActionBarPrimitive.Root
       hideWhenRunning
       className={cn(
-        "aui-assistant-action-bar-root text-muted-foreground col-start-3 row-start-2 -ms-1 flex gap-1 transition-opacity duration-200 motion-reduce:transition-none",
+        "aui-assistant-action-bar-root text-slate-500 dark:text-slate-400 flex gap-1 transition-opacity duration-200 motion-reduce:transition-none",
         visibility === "last" &&
           "animate-in fade-in motion-reduce:animate-none",
         visibility === "hidden" &&
@@ -993,46 +988,56 @@ const AssistantActionBar: FC = () => {
       )}
     >
       <ActionBarPrimitive.Copy asChild>
-        <TooltipIconButton tooltip="Sao chép tin nhắn" aria-label="Sao chép tin nhắn">
+        <TooltipIconButton
+          tooltip="Sao chép"
+          aria-label="Sao chép tin nhắn"
+          className="size-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+        >
           <AuiIf condition={(s) => s.message.isCopied}>
-            <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
+            <CheckIcon className="size-4 animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
           </AuiIf>
           <AuiIf condition={(s) => !s.message.isCopied}>
-            <CopyIcon className="animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
+            <CopyIcon className="size-4 animate-in zoom-in-75 fade-in duration-150 motion-reduce:animate-none" />
           </AuiIf>
         </TooltipIconButton>
       </ActionBarPrimitive.Copy>
       <AuiIf condition={(s) => s.thread.capabilities.feedback}>
         <ActionBarPrimitive.FeedbackPositive asChild>
           <TooltipIconButton
-            tooltip="Helpful"
-            className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground"
+            tooltip="Hữu ích"
+            aria-label="Đánh giá hữu ích"
+            className="size-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900 data-[submitted=true]:bg-primary/10 data-[submitted=true]:text-primary dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
           >
-            <ThumbsUpIcon />
+            <ThumbsUpIcon className="size-4" />
           </TooltipIconButton>
         </ActionBarPrimitive.FeedbackPositive>
         <ActionBarPrimitive.FeedbackNegative asChild>
           <TooltipIconButton
-            tooltip="Not helpful"
-            className="data-[submitted=true]:bg-accent data-[submitted=true]:text-accent-foreground"
+            tooltip="Không hữu ích"
+            aria-label="Đánh giá không hữu ích"
+            className="size-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900 data-[submitted=true]:bg-primary/10 data-[submitted=true]:text-primary dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
           >
-            <ThumbsDownIcon />
+            <ThumbsDownIcon className="size-4" />
           </TooltipIconButton>
         </ActionBarPrimitive.FeedbackNegative>
       </AuiIf>
       <ActionBarPrimitive.Reload asChild>
-        <TooltipIconButton tooltip="Tạo lại câu trả lời" aria-label="Tạo lại câu trả lời">
-          <RefreshCwIcon />
+        <TooltipIconButton
+          tooltip="Thử lại"
+          aria-label="Tạo lại câu trả lời"
+          className="size-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
+        >
+          <RefreshCwIcon className="size-4" />
         </TooltipIconButton>
       </ActionBarPrimitive.Reload>
       <ActionBarMorePrimitive.Root>
         <ActionBarMorePrimitive.Trigger asChild>
           <TooltipIconButton
-            tooltip="Thêm"
+            tooltip="Thêm thao tác"
             aria-label="Thêm thao tác"
-            className="data-[state=open]:bg-accent"
+            className="size-9 text-slate-500 hover:bg-slate-100 hover:text-slate-900 data-[state=open]:bg-accent dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-slate-100"
           >
-            <MoreHorizontalIcon />
+            <MoreHorizontalIcon className="size-4" />
           </TooltipIconButton>
         </ActionBarMorePrimitive.Trigger>
         <ActionBarMorePrimitive.Content
@@ -1087,13 +1092,13 @@ const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
       data-slot="aui_user-message-root"
-      className="fade-in slide-in-from-bottom-1 animate-in grid auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 duration-150 contain-content motion-reduce:animate-none [&:where(>*)]:col-start-2"
+      className="fade-in slide-in-from-bottom-1 animate-in flex flex-col items-end gap-y-2 duration-150 contain-content motion-reduce:animate-none"
       data-role="user"
     >
       <UserMessageAttachments />
 
-      <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-primary text-primary-foreground rounded-(--composer-radius) px-4 py-2 wrap-break-word empty:hidden">
+      <div className="aui-user-message-content-wrapper relative max-w-[85%] min-w-0">
+        <div className="aui-user-message-content peer bg-slate-100 text-slate-900 dark:bg-slate-700 dark:text-slate-100 rounded-3xl px-4 py-2.5 leading-relaxed wrap-break-word empty:hidden">
           <MessagePrimitive.Parts
             components={{ File: UserFilePart, Image: UserImagePart }}
           />
@@ -1105,7 +1110,7 @@ const UserMessage: FC = () => {
 
       <BranchPicker
         data-slot="aui_user-branch-picker"
-        className="col-span-full col-start-1 -me-1 justify-end"
+        className="-me-1 justify-end"
       />
     </MessagePrimitive.Root>
   );
@@ -1123,8 +1128,12 @@ const UserActionBar: FC = () => {
       )}
     >
       <ActionBarPrimitive.Edit asChild>
-        <TooltipIconButton tooltip="Chỉnh sửa tin nhắn" aria-label="Chỉnh sửa tin nhắn" className="aui-user-action-edit">
-          <PencilIcon />
+        <TooltipIconButton
+          tooltip="Chỉnh sửa tin nhắn"
+          aria-label="Chỉnh sửa tin nhắn"
+          className="aui-user-action-edit size-9 text-slate-500 dark:text-slate-400"
+        >
+          <PencilIcon className="size-4" />
         </TooltipIconButton>
       </ActionBarPrimitive.Edit>
     </ActionBarPrimitive.Root>

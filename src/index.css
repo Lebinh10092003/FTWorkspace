@@ -3680,11 +3680,11 @@ time {
   opacity: 1;
 }
 
-/* Mobile: chừa khoảng bên phải cho 2 nút nổi (Túi đồ, Trợ lý AI) để không che ô nhập/nút Gửi. */
-@media (max-width: 1023px) {
-  [data-testid="assistant-panel"] .aui-composer-root {
-    padding-right: 3.5rem;
-  }
+/* Hai nút nổi đã ẩn trên trang Agent truyền thông nên ô nhập dùng hết chiều ngang. */
+
+/* Ẩn bộ chọn nhánh 2/2 của assistant-ui (chat một nhánh như ChatGPT). */
+[data-testid="assistant-panel"] .aui-branch-picker-root {
+  display: none !important;
 }
 
 /* Cuộn tới tin mới ngay lập tức (kiểu ChatGPT), tránh ảnh chụp/người dùng thấy trạng thái cuộn dở dang. */
