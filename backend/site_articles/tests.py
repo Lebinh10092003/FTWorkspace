@@ -273,3 +273,105 @@ class EditorRoundTripTests(TestCase):
     def test_tiptap_output_stable(self):
         h = '<h2 style="text-align: center"><strong><u><mark>X</mark></u></strong></h2><table><tbody><tr><th colspan="1" rowspan="1"><p>a</p></th></tr></tbody></table>'
         self.assertEqual(sanitize_html(h), h)
+
+
+class SiteArticleOrderAndEditTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.admin = UserProfile.objects.create(email="admin.site@fermat.vn", name="Admin", role="ADMIN")
+        self.other = UserProfile.objects.create(email="other.site@fermat.vn", name="Khác", role="EMPLOYEE")
+        self.client.force_authenticate(user=self.admin)
+
+    @staticmethod
+    def _at(year, month, day, hour=8):
+        return timezone.datetime(year, month, day, hour, 0, tzinfo=timezone.get_fixed_timezone(420))
+
+    def _article(self, **kwargs):
+        defaults = {
+            "owner": self.admin,
+            "title": "Bài viết",
+            "body_html": "<p>Nội dung</p>",
+            "category": "tin-ft",
+        }
+        defaults.update(kwargs)
+        return SiteArticle.objects.create(**defaults)
+
+    def test_list_newest_first_falls_back_to_created_and_breaks_ties_by_id(self):
+        from .models import SiteArticle as SA
+        pub_a = self._article(title="Đăng tháng 12", status=SA.STATUS_PUBLISHED,
+                              published_at=self._at(2026, 12, 10))
+        tie_1 = self._article(title="Trùng ngày 1", status=SA.STATUS_PUBLISHED,
+                              published_at=self._at(2026, 12, 20, 10))
+        tie_2 = self._article(title="Trùng ngày 2", status=SA.STATUS_PUBLISHED,
+                              published_at=self._at(2026, 12, 20, 10))
+        draft_new = self._article(title="Nháp mới", status=SA.STATUS_DRAFT, published_at=None)
+        SA.objects.filter(pk=draft_new.pk).update(created_at=self._at(2026, 12, 25))
+        old_july = self._article(title="Bài cũ tháng 7", status=SA.STATUS_PUBLISHED,
+                                 published_at=self._at(2026, 7, 1))
+        # Dù được nhập/tạo tháng 12, bài đăng tháng 7 vẫn xếp theo ngày đăng tháng 7.
+        SA.objects.filter(pk=old_july.pk).update(created_at=self._at(2026, 12, 14))
+        draft_old = self._article(title="Nháp cũ", status=SA.STATUS_DRAFT, published_at=None)
+        SA.objects.filter(pk=draft_old.pk).update(created_at=self._at(2026, 6, 1))
+
+        resp = self.client.get("/api/publishing/articles/")
+        self.assertEqual(resp.status_code, 200)
+        ids = [item["id"] for item in resp.data["items"]]
+        self.assertEqual(ids, [draft_new.id, tie_2.id, tie_1.id, pub_a.id, old_july.id, draft_old.id])
+        # Frontend cần createdAt để hiển thị ngày tạo cho bài chưa đăng.
+        self.assertTrue(resp.data["items"][0]["createdAt"])
+
+    def test_patch_editable_for_draft_scheduled_archived_but_published_needs_republish(self):
+        from .models import SiteArticle as SA
+        for st in (SA.STATUS_DRAFT, SA.STATUS_SCHEDULED, SA.STATUS_ARCHIVED):
+            art = self._article(title=f"Bài {st}", status=st,
+                                published_at=self._at(2027, 1, 1) if st == SA.STATUS_SCHEDULED else None)
+            resp = self.client.patch(f"/api/publishing/articles/{art.id}/", {"title": f"Đã sửa {st}"}, format="json")
+            self.assertEqual(resp.status_code, 200, resp.data)
+            art.refresh_from_db()
+            self.assertEqual(art.title, f"Đã sửa {st}")
+
+        published = self._article(title="Bài đã đăng", status=SA.STATUS_PUBLISHED,
+                                  published_at=self._at(2026, 12, 1))
+        blocked = self.client.patch(f"/api/publishing/articles/{published.id}/", {"title": "Sửa lén"}, format="json")
+        self.assertEqual(blocked.status_code, 409)
+        published.refresh_from_db()
+        self.assertEqual(published.title, "Bài đã đăng")
+
+        # Gỡ bài (lưu trữ) vẫn phải hoạt động với bài đã đăng.
+        self.assertEqual(self.client.delete(f"/api/publishing/articles/{published.id}/").status_code, 204)
+        published.refresh_from_db()
+        self.assertEqual(published.status, SA.STATUS_ARCHIVED)
+
+    def test_republish_payload_updates_published_legacy_article_and_keeps_slug(self):
+        from .models import SiteArticle as SA
+        long_slug = "bai-cu-" + "x" * 120
+        long_title = "Tiêu đề bài cũ " + "a" * 380
+        legacy = SA(
+            owner=self.admin, title=long_title, h1=long_title, slug=long_slug,
+            body_html="<p>Bản cũ</p>", category="tin-ft", status=SA.STATUS_PUBLISHED,
+            published_at=self._at(2026, 7, 24), first_published_at=self._at(2026, 7, 24),
+        )
+        # Như lệnh import_legacy_articles: giữ nguyên slug dài đúng nguyên văn.
+        legacy._keep_slug = True
+        legacy.save()
+        new_title = "Tiêu đề cập nhật " + "b" * 400
+
+        resp = self.client.post(
+            f"/api/publishing/articles/{legacy.id}/publish/",
+            {"title": new_title, "bodyHtml": "<p>Bản mới</p>", "slug": long_slug},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.data)
+        legacy.refresh_from_db()
+        self.assertEqual(legacy.slug, long_slug)
+        self.assertEqual(legacy.title, new_title)
+        self.assertEqual(legacy.body_html, "<p>Bản mới</p>")
+        self.assertEqual(legacy.status, SA.STATUS_PUBLISHED)
+        self.assertEqual(legacy.first_published_at, self._at(2026, 7, 24))
+        self.assertEqual(legacy.revisions.count(), 1)
+
+        self.client.force_authenticate(user=self.other)
+        self.assertEqual(
+            self.client.post(f"/api/publishing/articles/{legacy.id}/publish/", {"title": "Đổi trộm"}, format="json").status_code,
+            403,
+        )
