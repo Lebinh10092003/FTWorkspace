@@ -61,12 +61,19 @@ const DRAFT_TYPE_OPTIONS: Array<{ value: AgentDraftType; label: string; hint: st
     label: 'One Lesson a Day',
     hint: 'Giọng nói với phụ huynh, nhắc an toàn, KHÔNG kêu gọi đăng ký.',
   },
+  {
+    value: 'video_script',
+    label: 'Kịch bản video ngắn 30s',
+    hint: 'Hook 0-3 giây, Thân giải thích từng bước, CTA cuối; theo video.md (9:16, phụ đề, logo Fermat).',
+  },
 ];
 
 const DRAFT_TYPE_LABEL: Record<string, string> = {
   reel: 'Reel 20-30s + caption',
   caption: 'Caption',
   one_lesson_a_day: 'One Lesson a Day',
+  video_script: 'Kịch bản video ngắn',
+  weekly_plan: 'Kế hoạch nội dung tuần',
 };
 
 const QUEUE_STATUS_LABEL: Record<string, string> = {
@@ -156,6 +163,19 @@ const QueueCard: React.FC<QueueCardProps> = ({ idToken, plan, onRefresh, onNotic
   const isApproved = plan.status === 'approved' || plan.status === 'scheduled';
   const isPublished = plan.status === 'published';
   const canEdit = !isPublished && plan.status !== 'cancelled';
+  const quality = (
+    plan.quality_check && typeof plan.quality_check === 'object' && 'items' in plan.quality_check
+      ? plan.quality_check
+      : null
+  ) as {
+    passed: boolean;
+    summary: string;
+    items: Array<{ id: string; group: string; label: string; required: boolean; passed: boolean; detail: string }>;
+    requiredPassed?: number;
+    requiredTotal?: number;
+    revisionAttempted?: boolean;
+    revisionError?: string;
+  } | null;
 
   const handleSave = async () => {
     if (!variant) return;
@@ -251,6 +271,51 @@ const QueueCard: React.FC<QueueCardProps> = ({ idToken, plan, onRefresh, onNotic
           />
         </div>
       </div>
+
+      {quality && Array.isArray(quality.items) && quality.items.length > 0 && (
+        <div
+          className={`rounded-xl border p-3 text-[11px] ${
+            quality.passed
+              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900'
+              : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 mb-1.5">
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+              quality.passed
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                : 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200'
+            }`}>
+              Tự chấm checklist: {quality.passed ? 'ĐẠT' : 'KHÔNG ĐẠT'}
+            </span>
+            {quality.revisionAttempted && (
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">đã thử sửa 1 lần</span>
+            )}
+            {typeof quality.requiredPassed === 'number' && typeof quality.requiredTotal === 'number' && (
+              <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                {quality.requiredPassed}/{quality.requiredTotal} mục bắt buộc
+              </span>
+            )}
+          </div>
+          <p className={`font-semibold mb-1.5 ${quality.passed ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}`}>
+            {quality.summary}
+          </p>
+          {quality.revisionError && (
+            <p className="text-rose-600 dark:text-rose-400 mb-1.5">Lỗi khi sửa lần 1: {quality.revisionError}</p>
+          )}
+          <ul className="grid grid-cols-1 md:grid-cols-2 gap-1">
+            {quality.items.filter(item => item.required).map(item => (
+              <li key={item.id} className="flex items-start gap-1.5">
+                <span className={item.passed ? 'text-emerald-600' : 'text-rose-600'}>{item.passed ? '✓' : '✗'}</span>
+                <span className="text-slate-700 dark:text-slate-300">
+                  <span className="font-semibold">[{item.group}] {item.label}</span>
+                  {!item.passed && item.detail ? <span className="block text-rose-600 dark:text-rose-400">{item.detail}</span> : null}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {isApproved && !isPublished && (
         <div className="flex flex-col sm:flex-row gap-2 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900">
@@ -374,6 +439,12 @@ const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idTok
   const [pageLastPosted, setPageLastPosted] = useState('');
   const [pageActive, setPageActive] = useState(true);
   const [savingPage, setSavingPage] = useState(false);
+
+  // Chat với agent
+  const [chatMessage, setChatMessage] = useState('');
+  const [chatChannelId, setChatChannelId] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatResult, setChatResult] = useState<string | null>(null);
 
   // Draft modal
   const [draftPage, setDraftPage] = useState<PublishChannel | null>(null);
@@ -541,6 +612,40 @@ const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idTok
       showNotice('error', err?.message || 'Không thể soạn nháp.');
     } finally {
       setGeneratingDraft(false);
+    }
+  };
+
+  const handleAgentChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const message = chatMessage.trim();
+    if (!message) return;
+    setChatBusy(true);
+    setChatResult(null);
+    try {
+      const res = await agentService.chat(idToken, {
+        message,
+        channelId: chatChannelId ? Number(chatChannelId) : null,
+      });
+      if (res?.plan && typeof res.plan === 'object') {
+        const qc = res.qualityCheck || res.plan.quality_check;
+        setChatResult(
+          `Đã soạn nháp "${res.plan.title}" (${DRAFT_TYPE_LABEL[res.plan.draft_type] || res.plan.draft_type}).` +
+          (qc?.summary ? ` Tự chấm: ${qc.summary}` : ''),
+        );
+        setActiveTab('queue');
+        await loadData(true);
+      } else if (res?.result?.reply) {
+        setChatResult(res.result.reply);
+      } else if (res?.result?.plan) {
+        setChatResult(`${res.result.title}:\n${res.result.plan}`);
+      } else {
+        setChatResult('Đã xử lý yêu cầu.');
+      }
+      setChatMessage('');
+    } catch (err: any) {
+      showNotice('error', err?.message || 'Không thể gửi yêu cầu cho agent.');
+    } finally {
+      setChatBusy(false);
     }
   };
 
@@ -717,6 +822,53 @@ const CommunicationAgentPanel: React.FC<CommunicationAgentPanelProps> = ({ idTok
       {activeTab === 'assistant' && canUseAssistant && (
         <AssistantPanel idToken={idToken} />
       )}
+
+      {/* ---------------- CHAT VỚI AGENT ---------------- */}
+      <form
+        onSubmit={handleAgentChat}
+        className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-xs flex flex-col gap-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Chat với agent truyền thông</h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              VD: "soạn kịch bản video 30s về kỳ thi", "lập kế hoạch nội dung tuần", "trả lời bình luận ...". Agent chỉ soạn nháp.
+            </p>
+          </div>
+          <select
+            value={chatChannelId}
+            onChange={e => setChatChannelId(e.target.value)}
+            className="px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#0B72CE]"
+          >
+            <option value="">(Chọn Page/Group cho bài/kịch bản)</option>
+            {channels.map(ch => (
+              <option key={ch.id} value={ch.id}>{ch.name}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={chatMessage}
+            onChange={e => setChatMessage(e.target.value)}
+            placeholder="soạn kịch bản video 30s về kỳ thi"
+            className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE]"
+          />
+          <button
+            type="submit"
+            disabled={chatBusy || !chatMessage.trim()}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-[#0B72CE] hover:bg-[#075CA8] text-white cursor-pointer disabled:opacity-50"
+          >
+            {chatBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+            <span>Gửi agent</span>
+          </button>
+        </div>
+        {chatResult && (
+          <pre className="whitespace-pre-wrap text-[11px] text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-900 rounded-xl p-3 border border-slate-200 dark:border-slate-700">
+            {chatResult}
+          </pre>
+        )}
+      </form>
 
       {/* ---------------- PAGE / GROUP ---------------- */}
       {activeTab === 'pages' && (

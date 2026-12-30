@@ -1483,14 +1483,19 @@ export default function App() {
         <>
           <InvigilationReminders key={user.email} token={idToken} email={user.email} canPreview={userRole === 'ADMIN' || userRole === 'MANAGER'} />
           <Suspense fallback={null}>
-            {viewMode !== 'office' && <ItemBag />}
-            <ChatbotAssistant
-              token={idToken}
-              userName={user.displayName}
-              userEmail={user.email}
-              userRole={userRole}
-              onNavigate={handleChatbotNavigate}
-            />
+            {/* Trang Agent truyền thông đã có khung chat riêng: ẩn 2 nút nổi để không đè bảng Quy tắc/ô nhập. */}
+            {activeTab !== 'publishing' && (
+              <>
+                {viewMode !== 'office' && <ItemBag />}
+                <ChatbotAssistant
+                  token={idToken}
+                  userName={user.displayName}
+                  userEmail={user.email}
+                  userRole={userRole}
+                  onNavigate={handleChatbotNavigate}
+                />
+              </>
+            )}
           </Suspense>
         </>
       )}

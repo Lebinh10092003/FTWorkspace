@@ -24,6 +24,7 @@ from authentication.permissions import IsWorkspaceAuthenticated
 from news_posts.models import NewsPost
 from .adapters import dispatch_variant, test_channel_connection
 from .agent import (
+    agent_chat as run_agent_chat,
     analyze_inbox_item,
     approval_content_issues,
     channel_schedule_rows,
@@ -57,6 +58,7 @@ from .coordinator import (
     handle_assistant_message,
     parse_schedule_command,
 )
+from .knowledge import infer_draft_type_from_text
 from .prompts import CONTENT_VARIABLE_KEYS, VALID_DRAFT_TYPES
 from .security import mask_config_for_display
 from .service import (
@@ -288,6 +290,8 @@ def _serialize_plan(plan: PostPlan) -> Dict[str, Any]:
         "scheduled_at": plan.scheduled_at.isoformat() if plan.scheduled_at else None,
         "metaNotes": plan.meta_notes,
         "meta_notes": plan.meta_notes,
+        "qualityCheck": plan.quality_check or {},
+        "quality_check": plan.quality_check or {},
         "variants": [_serialize_variant(v) for v in plan.variants.select_related("channel").all()],
         "activeJob": active_job_dict,
         "active_job": active_job_dict,
@@ -1171,7 +1175,14 @@ def channel_generate_draft(request, pk: int):
         return Response({"error": "Bạn không có quyền soạn nháp cho kênh này."}, status=status.HTTP_403_FORBIDDEN)
 
     payload = request.data or {}
-    draft_type = str(payload.get("draftType") or payload.get("draft_type") or payload.get("format") or "reel").strip()
+    raw_draft_type = payload.get("draftType") or payload.get("draft_type") or payload.get("format")
+    topic_for_infer = str(payload.get("topic") or payload.get("message") or "").strip()
+    if raw_draft_type:
+        draft_type = str(raw_draft_type).strip()
+    elif topic_for_infer and "kịch bản video" in topic_for_infer.lower():
+        draft_type = infer_draft_type_from_text(topic_for_infer)
+    else:
+        draft_type = "reel"
     if draft_type not in VALID_DRAFT_TYPES:
         return Response(
             {"error": "Loại bản nháp không hợp lệ (reel, caption, one_lesson_a_day)."},
@@ -1198,7 +1209,12 @@ def channel_generate_draft(request, pk: int):
 
     plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=plan.pk)
     return Response(
-        {"plan": _serialize_plan(plan), "warnings": warnings},
+        {
+            "plan": _serialize_plan(plan),
+            "warnings": warnings,
+            "qualityCheck": plan.quality_check or {},
+            "quality_check": plan.quality_check or {},
+        },
         status=status.HTTP_201_CREATED,
     )
 
@@ -1482,6 +1498,43 @@ def inbox_mark_handled(request, pk: int):
     item.handled_at = timezone.now()
     item.save(update_fields=["status", "handled_at"])
     return Response(_serialize_inbox_item(item))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
+def agent_chat(request):
+    """Chat với agent truyền thông: soạn kịch bản video / trả lời bình luận / kế hoạch tuần / caption."""
+    payload = request.data if isinstance(request.data, dict) else {}
+    message = str(payload.get("message") or payload.get("text") or "").strip()
+    if not message:
+        return Response({"error": "Vui lòng nhập yêu cầu cho agent truyền thông."}, status=status.HTTP_400_BAD_REQUEST)
+
+    channel = None
+    channel_id = payload.get("channelId") or payload.get("channel_id")
+    if channel_id not in (None, ""):
+        if not str(channel_id).isdigit():
+            return Response({"error": "channelId không hợp lệ."}, status=status.HTTP_400_BAD_REQUEST)
+        channel = get_object_or_404(PublishChannel.objects.select_related("owner"), pk=int(channel_id))
+        is_admin = _is_manager_or_admin(request)
+        if not is_admin and not channel.is_shared and channel.owner_id != request.user.pk:
+            return Response({"error": "Bạn không có quyền soạn nháp cho kênh này."}, status=status.HTTP_403_FORBIDDEN)
+
+    scheduled_at = _parse_datetime(payload.get("scheduledAt") or payload.get("scheduled_at"))
+    try:
+        res = run_agent_chat(channel, request.user, message, scheduled_at=scheduled_at)
+    except ValueError as exc:
+        return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception as exc:
+        logger.exception("Lỗi chat agent truyền thông: %s", exc)
+        return Response({"error": f"Không thể soạn nháp: {exc}"}, status=status.HTTP_502_BAD_GATEWAY)
+
+    if res.get("plan") is not None:
+        plan = PostPlan.objects.select_related("creator", "approved_by").prefetch_related("variants__channel").get(pk=res["plan"].pk)
+        res["plan"] = _serialize_plan(plan)
+        res["qualityCheck"] = plan.quality_check or {}
+        res["quality_check"] = plan.quality_check or {}
+        return Response(res, status=status.HTTP_201_CREATED)
+    return Response(res, status=status.HTTP_200_OK)
 
 
 @api_view(["GET"])

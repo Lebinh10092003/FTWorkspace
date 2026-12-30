@@ -94,12 +94,36 @@ export interface PublishAiJob {
   created_at: string;
 }
 
+export interface QualityCheckItem {
+  id: string;
+  group: string;
+  label: string;
+  required: boolean;
+  passed: boolean;
+  detail: string;
+}
+
+export interface QualityCheck {
+  passed: boolean;
+  status: 'passed' | 'failed' | string;
+  summary: string;
+  items: QualityCheckItem[];
+  failures: string[];
+  requiredTotal?: number;
+  requiredPassed?: number;
+  revisionAttempted?: boolean;
+  revisionError?: string;
+  remainingFailures?: string[];
+}
+
 export interface PostPlan {
   id: number;
   title: string;
   base_content: string;
   draft_type: string;
   reel_script: string;
+  meta_notes?: string;
+  quality_check?: QualityCheck | Record<string, never>;
   news_post_id: number | null;
   news_post_title?: string;
   created_by_email: string;
@@ -255,7 +279,7 @@ export const VARIANT_STATUS_MAP: Record<VariantStatus, { label: string; color: s
 
 // ---- GĐ1 Agent truyền thông ----
 
-export type AgentDraftType = 'reel' | 'caption' | 'one_lesson_a_day';
+export type AgentDraftType = 'reel' | 'caption' | 'one_lesson_a_day' | 'video_script';
 
 export interface PublishingVariables {
   hotline: string;

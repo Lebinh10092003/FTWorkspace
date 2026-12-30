@@ -65,6 +65,8 @@ const normalizePlan = (item: any): PostPlan => ({
   base_content: item.base_content ?? item.baseContent ?? '',
   draft_type: item.draft_type ?? item.draftType ?? '',
   reel_script: item.reel_script ?? item.reelScript ?? '',
+  meta_notes: item.meta_notes ?? item.metaNotes ?? '',
+  quality_check: item.quality_check ?? item.qualityCheck ?? {},
   news_post_id: item.news_post_id ?? item.newsPostId ?? null,
   news_post_title: item.news_post_title ?? item.newsPostTitle,
   created_by_email: item.created_by_email ?? item.creatorEmail ?? '',
@@ -442,6 +444,20 @@ export const agentService = {
     };
   },
 
+  async chat(
+    idToken: string,
+    payload: { message: string; channelId?: number | null },
+  ): Promise<any> {
+    const data = await request<any>(`${API_BASE}/agent/chat/`, idToken, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (data?.plan && typeof data.plan === 'object') {
+      data.plan = normalizePlan(data.plan);
+    }
+    return data;
+  },
+
   async submitDraft(idToken: string, planId: number): Promise<PostPlan> {
     const data = await request<any>(`${API_BASE}/drafts/${planId}/submit/`, idToken, { method: 'POST' });
     return normalizePlan(data?.plan || data);
@@ -502,10 +518,11 @@ export const agentService = {
     return (Array.isArray(data) ? data : []).map(normalizeMessage);
   },
 
-  async sendAssistantMessage(idToken: string, message: string, clientRequestId?: string): Promise<AssistantChatResponse> {
+  async sendAssistantMessage(idToken: string, message: string, clientRequestId?: string, signal?: AbortSignal): Promise<AssistantChatResponse> {
     const data = await request<any>(`${API_BASE}/assistant/messages/`, idToken, {
       method: 'POST',
       body: JSON.stringify(clientRequestId ? { message, clientRequestId } : { message }),
+      signal,
     });
     return {
       reply: data.reply ?? data.assistantMessage?.content ?? '',
@@ -552,10 +569,11 @@ export const agentService = {
     return normalizeJob(data);
   },
 
-  async sendJobMessage(idToken: string, id: number, text: string, clientRequestId?: string): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
+  async sendJobMessage(idToken: string, id: number, text: string, clientRequestId?: string, signal?: AbortSignal): Promise<{ job: CoordinatorJobItem; ack: AgentMessageItem }> {
     const data = await request<any>(`${API_BASE}/assistant/jobs/${id}/messages/`, idToken, {
       method: 'POST',
       body: JSON.stringify(clientRequestId ? { text, clientRequestId } : { text }),
+      signal,
     });
     return { job: normalizeJob(data.job), ack: normalizeMessage(data.ack) };
   },

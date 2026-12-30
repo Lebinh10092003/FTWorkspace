@@ -1,42 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AuiIf,
-  ActionBarPrimitive,
+  AuiConfig,
   AssistantRuntimeProvider,
-  ComposerPrimitive,
-  ErrorPrimitive,
-  MessagePartPrimitive,
-  MessagePrimitive,
-  ThreadPrimitive,
-  useAui,
-  useAuiState,
+  Suggestions,
   useExternalStoreRuntime,
   type AppendMessage,
+  type SuggestionConfig,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown';
-import remarkGfm from 'remark-gfm';
+import { Thread, type ThreadComponents } from '@/components/assistant-ui/elements/thread.aui';
 import {
   AlertCircle,
   Bell,
   Bot,
-  CalendarClock,
-  Check,
   CheckCircle2,
-  Clock,
-  Copy as CopyIcon,
   Edit3,
   Loader2,
-  MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Play,
   Plus,
   RefreshCw,
   Save,
-  Send,
   Sparkles,
   Trash2,
-  User,
   X,
 } from 'lucide-react';
 import type {
@@ -52,6 +40,8 @@ interface AssistantPanelProps {
   idToken: string;
   onNotice?: (type: 'ok' | 'error', text: string) => void;
 }
+
+type AssistantSideTab = 'jobs' | 'rules' | 'schedules';
 
 const JOB_STATUS_STYLE: Record<string, string> = {
   queued: 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
@@ -76,6 +66,14 @@ const STEP_STATUS_LABEL: Record<string, string> = {
   failed: 'Lỗi',
 };
 
+const CHAT_SUGGESTIONS: SuggestionConfig[] = [
+  { title: 'giọng nhẹ hơn', label: 'Dạy giọng văn mềm hơn', prompt: 'giọng nhẹ hơn' },
+  { title: 'soạn cả tuần cho Fanpage…', label: 'Giao phiếu việc nền', prompt: 'soạn cả tuần cho Fanpage Fermat' },
+  { title: '8h sáng thứ 2 nhắc tôi kế hoạch tuần', label: 'Đặt lịch nhắc việc', prompt: '8h sáng thứ 2 nhắc tôi kế hoạch tuần' },
+];
+
+const NO_SUGGESTIONS: SuggestionConfig[] = [];
+
 function readErrorMessage(err: any, fallback: string): string {
   const raw = err?.message || fallback;
   return /failed to fetch|networkerror|load failed|network request failed/i.test(raw)
@@ -96,13 +94,6 @@ function formatDateTime(value?: string | Date | null): string {
   });
 }
 
-const SUGGESTIONS = [
-  'giọng nhẹ hơn',
-  'bài nào cũng có hotline',
-  'soạn cả tuần cho Fanpage Fermat',
-  '8h sáng thứ 2 nhắc tôi kế hoạch tuần',
-];
-
 /** Id idempotency cho một lượt gửi; giữ nguyên khi bấm "Thử lại" để server không tạo trùng. */
 function newClientRequestId(): string {
   try {
@@ -122,7 +113,7 @@ const JobProgress: React.FC<{ steps: AgentJobStep[]; className?: string }> = ({ 
   const percent = total > 0 ? Math.round((done / total) * 100) : 0;
   return (
     <div className={className} data-testid="assistant-job-progress">
-      <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+      <div className="flex items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
         <span data-testid="assistant-job-progress-label">{done}/{total} bước xong</span>
         <span>{percent}%</span>
       </div>
@@ -135,7 +126,7 @@ const JobProgress: React.FC<{ steps: AgentJobStep[]; className?: string }> = ({ 
         aria-valuenow={done}
       >
         <div
-          className={`h-full rounded-full transition-all ${failed ? 'bg-rose-500' : 'bg-[#0B72CE] dark:bg-[#3B93E0]'}`}
+          className={`h-full rounded-full transition-all ${failed ? 'bg-rose-500' : 'bg-primary'}`}
           style={{ width: `${percent}%` }}
         />
       </div>
@@ -144,137 +135,46 @@ const JobProgress: React.FC<{ steps: AgentJobStep[]; className?: string }> = ({ 
 };
 
 // ---------------------------------------------------------------------------
-// Khung chat dùng @assistant-ui/react (Thread/Message/Composer/ActionBar/
-// Error + MarkdownTextPrimitive). Phần tự viết chỉ là adapter nối API backend
-// publishing và dữ liệu hiển thị theo Workspace.
+// Nối runtime @assistant-ui/react với API publishing; giao diện là bộ Thread
+// dựng sẵn của assistant-ui (shadcn registry). Chỉ còn adapter dữ liệu và các
+// slot nhỏ (chào/đang trả lời/gợi ý).
 // ---------------------------------------------------------------------------
 
-const ASSISTANT_REMARK_PLUGINS = [remarkGfm];
-
-const PlainTextPart: React.FC = () => (
-  <p className="whitespace-pre-wrap break-words">
-    <MessagePartPrimitive.Text smooth={false} />
-  </p>
+const ChatWelcome: React.FC = () => (
+  <div
+    className="aui-thread-welcome-root mb-3 flex flex-col items-center gap-1.5 px-2 text-center sm:mb-6 sm:gap-2"
+    data-testid="assistant-welcome"
+  >
+    <span className="grid size-9 place-items-center rounded-2xl bg-primary/10 text-primary sm:size-11">
+      <Sparkles className="size-4 sm:size-5" />
+    </span>
+    <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">Hôm nay em giúp gì cho chị?</h1>
+    <p className="hidden max-w-md text-sm leading-relaxed text-muted-foreground sm:block">
+      Dạy quy tắc bằng chat, giao việc dài cho agent nền hoặc đặt lịch nhắc việc.
+      Mọi bài đăng đều qua người duyệt.
+    </p>
+  </div>
 );
 
-const AssistantMarkdownPart: React.FC = () => (
-  <MarkdownTextPrimitive
-    remarkPlugins={ASSISTANT_REMARK_PLUGINS}
-    smooth={false}
-    className="assistant-markdown"
-  />
+const ChatIndicator: React.FC = () => (
+  <span
+    className="inline-flex items-center gap-1 py-1"
+    aria-label="Trợ lý đang trả lời"
+    data-testid="assistant-typing"
+  >
+    {[0, 150, 300].map(delay => (
+      <span
+        key={delay}
+        className="size-1.5 animate-bounce rounded-full bg-muted-foreground"
+        style={{ animationDelay: `${delay}ms` }}
+      />
+    ))}
+  </span>
 );
 
-const CopyMessageButton: React.FC<{ inverted?: boolean }> = ({ inverted = false }) => {
-  const copied = useAuiState((state) => state.message.isCopied);
-  return (
-    <ActionBarPrimitive.Copy
-      aria-label={copied ? 'Đã sao chép' : 'Sao chép tin nhắn'}
-      title="Sao chép"
-      className={`inline-flex h-[40px] w-[40px] items-center justify-center rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-default ${
-        inverted
-          ? 'text-blue-50 hover:bg-[#075CA8]'
-          : 'text-slate-500 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-600'
-      }`}
-    >
-      {copied ? <Check className="w-4 h-4" /> : <CopyIcon className="w-4 h-4" />}
-    </ActionBarPrimitive.Copy>
-  );
-};
-
-const ChatMessageItem: React.FC = () => {
-  const role = useAuiState((state) => state.message.role);
-  const createdAt = useAuiState((state) => state.message.createdAt);
-  const isUser = role === 'user';
-  return (
-    <MessagePrimitive.Root className={`flex gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}>
-      {!isUser && (
-        <span className="mt-1 w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 grid place-items-center shrink-0">
-          <Bot className="w-3.5 h-3.5" />
-        </span>
-      )}
-      <div
-        className={`max-w-[82%] min-w-0 px-3 py-2 rounded-2xl text-xs leading-relaxed ${
-          isUser
-            ? 'bg-[#0B72CE] text-white rounded-br-sm'
-            : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-sm'
-        }`}
-      >
-        {isUser ? (
-          <MessagePrimitive.Parts components={{ Text: PlainTextPart }} />
-        ) : (
-          <MessagePrimitive.Parts components={{ Text: AssistantMarkdownPart }} />
-        )}
-        <MessagePrimitive.Error>
-          <div className="mt-1 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-2 text-rose-700 dark:text-rose-300">
-            <ErrorPrimitive.Root className="flex items-start gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              <ErrorPrimitive.Message className="text-[11px] font-semibold break-words" />
-            </ErrorPrimitive.Root>
-            <ActionBarPrimitive.Root className="mt-1.5 flex items-center gap-1">
-              <ActionBarPrimitive.Reload
-                aria-label="Thử lại"
-                className="inline-flex min-h-[40px] items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-white/70 dark:bg-rose-950/60 text-xs font-bold text-rose-700 dark:text-rose-200 hover:bg-white dark:hover:bg-rose-900/60 cursor-pointer disabled:opacity-40"
-              >
-                <RefreshCw className="w-4 h-4" />
-                <span>Thử lại</span>
-              </ActionBarPrimitive.Reload>
-            </ActionBarPrimitive.Root>
-          </div>
-        </MessagePrimitive.Error>
-        <div
-          className={`mt-1 flex items-center gap-1 ${
-            isUser ? 'justify-end text-blue-50' : 'text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <span className="text-[11px] font-medium" data-testid="assistant-message-time">{formatDateTime(createdAt)}</span>
-          <ActionBarPrimitive.Root className="flex items-center">
-            <CopyMessageButton inverted={isUser} />
-          </ActionBarPrimitive.Root>
-        </div>
-      </div>
-      {isUser && (
-        <span className="mt-1 w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 grid place-items-center shrink-0">
-          <User className="w-3.5 h-3.5" />
-        </span>
-      )}
-    </MessagePrimitive.Root>
-  );
-};
-
-const ComposerSendButton: React.FC<{ label: string; compact?: boolean }> = ({ label, compact = false }) => {
-  const isRunning = useAuiState((state) => state.thread.isRunning);
-  return (
-    <ComposerPrimitive.Send
-      aria-label={label}
-      className={`inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${
-        compact
-          ? 'px-3 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600'
-          : 'px-4 py-2.5 bg-[#0B72CE] hover:bg-[#075CA8]'
-      }`}
-    >
-      {isRunning ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-      <span>{label}</span>
-    </ComposerPrimitive.Send>
-  );
-};
-
-const SuggestionChips: React.FC<{ suggestions: string[] }> = ({ suggestions }) => {
-  const aui = useAui();
-  return (
-    <div className="px-3 sm:px-4 pb-2 flex flex-wrap gap-1.5">
-      {suggestions.map((text) => (
-        <button
-          key={text}
-          type="button"
-          onClick={() => aui.composer.setText(text)}
-          className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 cursor-pointer"
-        >
-          {text}
-        </button>
-      ))}
-    </div>
-  );
+const THREAD_COMPONENTS: ThreadComponents = {
+  Welcome: ChatWelcome,
+  Indicator: ChatIndicator,
 };
 
 interface PendingTurn {
@@ -282,19 +182,19 @@ interface PendingTurn {
   userText: string;
   assistantId: string;
   clientRequestId: string;
+  createdAt: number;
+  baseCount: number;
   error: string | null;
 }
 
-interface ChatThreadProps {
+interface AssistantThreadProps {
   messages: AgentMessageItem[];
-  onSend: (text: string, clientRequestId: string) => Promise<void>;
-  placeholder: string;
-  inputLabel: string;
-  sendLabel?: string;
-  suggestions?: string[];
-  emptyContent?: React.ReactNode;
+  onSend: (text: string, clientRequestId: string, signal?: AbortSignal) => Promise<void>;
+  placeholder?: string;
+  inputLabel?: string;
+  suggestions?: SuggestionConfig[];
   testId?: string;
-  compact?: boolean;
+  viewportTestId?: string;
   className?: string;
 }
 
@@ -305,64 +205,75 @@ const toMessageLike = (message: AgentMessageItem): ThreadMessageLike => ({
   createdAt: new Date(message.createdAt),
 });
 
-const toErrorAssistantMessage = (turn: PendingTurn): ThreadMessageLike => ({
-  id: turn.assistantId,
-  role: 'assistant',
-  content: '',
-  createdAt: new Date(),
-  status: {
-    type: 'incomplete',
-    reason: 'error',
-    error: { code: 'send-failed', message: turn.error || 'Không gửi được tin nhắn.' },
-  },
-});
+function textFromAppendMessage(message: AppendMessage): string {
+  return message.content
+    .map(part => (part.type === 'text' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+}
 
 /**
- * Adapter nối backend publishing (agentService) vào ExternalStoreRuntime của
- * @assistant-ui/react. Thư viện lo danh sách tin nhắn, cuộn tự động, ô nhập
- * Enter/Shift+Enter, trạng thái đang trả lời, markdown, sao chép, thử lại và
- * hiển thị lỗi; ở đây chỉ giữ trạng thái lượt gửi đang chờ/lỗi.
+ * Một khung Thread dựng sẵn của assistant-ui, nối vào API publishing.
+ * Giữ nguyên idempotency: lần gửi và các lần "Thử lại" dùng cùng clientRequestId.
  */
-const ChatThread: React.FC<ChatThreadProps> = ({
+const AssistantThread: React.FC<AssistantThreadProps> = ({
   messages,
   onSend,
-  placeholder,
-  inputLabel,
-  sendLabel = 'Gửi',
-  suggestions,
-  emptyContent,
+  placeholder = 'Nhắn cho trợ lý...',
+  inputLabel = 'Tin nhắn cho trợ lý',
+  suggestions = NO_SUGGESTIONS,
   testId,
-  compact = false,
-  className = '',
+  viewportTestId,
+  className = 'h-full',
 }) => {
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
   const [sending, setSending] = useState(false);
-  const turnSeqRef = useRef(0);
+  const seqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const messagesCountRef = useRef(messages.length);
+  messagesCountRef.current = messages.length;
 
   const runSend = useCallback(
-    async (rawText: string, reuse?: { userId: string; assistantId: string; clientRequestId: string }) => {
+    async (rawText: string, reuse?: PendingTurn) => {
       const text = rawText.trim();
       if (!text) return;
-      turnSeqRef.current += 1;
-      const userId = reuse?.userId || `local-user-${turnSeqRef.current}`;
-      const assistantId = reuse?.assistantId || `local-error-${turnSeqRef.current}`;
-      // Cùng một clientRequestId cho lần gửi và các lần "Thử lại" của nó.
-      const clientRequestId = reuse?.clientRequestId || newClientRequestId();
-      setPendingTurn({ userId, userText: text, assistantId, clientRequestId, error: null });
+      seqRef.current += 1;
+      const current: PendingTurn = reuse
+        ? { ...reuse, error: null, baseCount: messagesCountRef.current }
+        : {
+            userId: `local-user-${seqRef.current}`,
+            assistantId: `local-assistant-${seqRef.current}`,
+            userText: text,
+            clientRequestId: newClientRequestId(),
+            createdAt: Date.now(),
+            baseCount: messagesCountRef.current,
+            error: null,
+          };
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setPendingTurn(current);
       setSending(true);
       try {
-        await onSend(text, clientRequestId);
-        setPendingTurn(null);
+        await onSend(text, current.clientRequestId, controller.signal);
+        if (abortRef.current === controller) {
+          setPendingTurn(null);
+          setSending(false);
+        }
       } catch (err: any) {
-        setPendingTurn({
-          userId,
-          userText: text,
-          assistantId,
-          clientRequestId,
-          error: readErrorMessage(err, 'Không gửi được tin nhắn.'),
-        });
+        if (controller.signal.aborted || err?.name === 'AbortError') {
+          return;
+        }
+        if (abortRef.current === controller) {
+          setPendingTurn({
+            ...current,
+            error: readErrorMessage(err, 'Không gửi được tin nhắn.'),
+          });
+          setSending(false);
+        }
       } finally {
-        setSending(false);
+        if (abortRef.current === controller) abortRef.current = null;
       }
     },
     [onSend],
@@ -370,100 +281,164 @@ const ChatThread: React.FC<ChatThreadProps> = ({
 
   const handleNew = useCallback(
     async (message: AppendMessage) => {
-      const text = message.content
-        .map((part) => (part.type === 'text' ? part.text : ''))
-        .filter(Boolean)
-        .join('\n');
-      await runSend(text);
+      await runSend(textFromAppendMessage(message));
     },
     [runSend],
   );
 
   const handleReload = useCallback(
     async (parentId: string | null) => {
-      if (!pendingTurn?.error || parentId !== pendingTurn.userId) return;
-      await runSend(pendingTurn.userText, {
-        userId: pendingTurn.userId,
-        assistantId: pendingTurn.assistantId,
-        clientRequestId: pendingTurn.clientRequestId,
-      });
+      if (
+        pendingTurn?.error &&
+        (parentId === null || parentId === pendingTurn.userId || parentId === pendingTurn.assistantId)
+      ) {
+        await runSend(pendingTurn.userText, pendingTurn);
+        return;
+      }
+      // Bấm "Thử lại" trên một câu trả lời đã lưu: gửi lại câu hỏi ngay trước đó.
+      const index = parentId ? messages.findIndex(m => `msg-${m.id}` === parentId) : messages.length - 1;
+      if (index < 0) return;
+      let userText = '';
+      if (messages[index].role === 'user') {
+        userText = messages[index].content;
+      } else {
+        for (let i = index - 1; i >= 0; i -= 1) {
+          if (messages[i].role === 'user') {
+            userText = messages[i].content;
+            break;
+          }
+        }
+      }
+      if (userText) await runSend(userText);
     },
-    [pendingTurn, runSend],
+    [messages, pendingTurn, runSend],
   );
+
+  const handleEdit = useCallback(
+    async (message: AppendMessage) => {
+      // Backend publishing chỉ lưu lịch sử dạng thêm mới: nội dung đã sửa được gửi thành lượt mới.
+      await runSend(textFromAppendMessage(message));
+    },
+    [runSend],
+  );
+
+  const handleCancel = useCallback(async () => {
+    const controller = abortRef.current;
+    abortRef.current = null;
+    if (controller) controller.abort();
+    setPendingTurn(null);
+    setSending(false);
+  }, []);
 
   const runtimeMessages = useMemo<ThreadMessageLike[]>(() => {
     const list: ThreadMessageLike[] = messages.map(toMessageLike);
-    if (pendingTurn) {
+    // Khi phản hồi đã về store (messages tăng) mà pending chưa kịp xoá ở render
+    // này, không chèn thêm bản tạm để tránh runtime tạo nhánh trùng.
+    const turnAlreadyStored = pendingTurn ? messages.length > pendingTurn.baseCount : false;
+    if (pendingTurn && (pendingTurn.error || !turnAlreadyStored)) {
       list.push({
         id: pendingTurn.userId,
         role: 'user',
         content: pendingTurn.userText,
-        createdAt: new Date(),
+        createdAt: new Date(pendingTurn.createdAt),
       });
       if (pendingTurn.error) {
-        list.push(toErrorAssistantMessage(pendingTurn));
+        list.push({
+          id: pendingTurn.assistantId,
+          role: 'assistant',
+          content: '',
+          createdAt: new Date(pendingTurn.createdAt),
+          status: {
+            type: 'incomplete',
+            reason: 'error',
+            error: { code: 'send-failed', message: pendingTurn.error },
+          },
+        });
+      } else if (sending) {
+        list.push({
+          id: pendingTurn.assistantId,
+          role: 'assistant',
+          content: '',
+          createdAt: new Date(pendingTurn.createdAt),
+          status: { type: 'running' },
+        });
       }
     }
     return list;
-  }, [messages, pendingTurn]);
+  }, [messages, pendingTurn, sending]);
 
+  const [, setFeedback] = useState<Record<string, 'positive' | 'negative'>>({});
+  const handleFeedback = useCallback(
+    (feedback: { message: { id: string }; type: 'positive' | 'negative' }) => {
+      setFeedback(prev => ({ ...prev, [feedback.message.id]: feedback.type }));
+    },
+    [],
+  );
   const runtime = useExternalStoreRuntime<ThreadMessageLike>({
     messages: runtimeMessages,
-    convertMessage: (message) => message,
+    convertMessage: message => message,
     isRunning: sending,
     onNew: handleNew,
     onReload: handleReload,
+    onEdit: handleEdit,
+    onCancel: handleCancel,
+    adapters: {
+      feedback: { submit: handleFeedback },
+    },
   });
 
+  const config = useMemo(
+    () => AuiConfig({ suggestions: Suggestions(suggestions) }),
+    [suggestions],
+  );
+
+  // Giữ khung chat bám đáy như ChatGPT: theo tin mới và theo đổi kích thước
+  // (xoay màn hình, chuyển desktop/mobile), trừ khi người dùng đang cuộn lên xem.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  useEffect(() => {
+    const viewport = rootRef.current?.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]');
+    if (!viewport) return;
+    const updateStick = () => {
+      stickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
+    };
+    updateStick();
+    viewport.addEventListener('scroll', updateStick, { passive: true });
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) viewport.scrollTop = viewport.scrollHeight;
+    });
+    observer.observe(viewport);
+    return () => {
+      viewport.removeEventListener('scroll', updateStick);
+      observer.disconnect();
+    };
+  }, []);
+  useEffect(() => {
+    const viewport = rootRef.current?.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]');
+    if (!viewport) return;
+    if (sending || (messages.length > 0 && stickToBottomRef.current)) {
+      viewport.scrollTop = viewport.scrollHeight;
+      stickToBottomRef.current = true;
+    }
+  }, [messages.length, sending]);
+
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className={`flex flex-col min-h-0 ${className}`}>
-        <ThreadPrimitive.Viewport
-          data-testid={testId}
-          className={`overflow-y-auto px-3 sm:px-4 py-3 sm:py-4 flex flex-col gap-3 ${
-            compact ? 'max-h-[135px]' : 'max-h-[30vh] sm:max-h-[440px]'
-          }`}
-        >
-          <AuiIf condition={(state) => state.thread.isEmpty}>
-            <div className="text-center text-xs text-slate-500 dark:text-slate-400 py-5">
-              {emptyContent}
-            </div>
-          </AuiIf>
-          <ThreadPrimitive.Messages>{() => <ChatMessageItem />}</ThreadPrimitive.Messages>
-          <AuiIf condition={(state) => state.thread.isRunning}>
-            <div className="flex gap-2 justify-start" data-testid="assistant-typing">
-              <span className="mt-1 w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 grid place-items-center shrink-0">
-                <Bot className="w-3.5 h-3.5" />
-              </span>
-              <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl rounded-bl-sm bg-slate-100 dark:bg-slate-700 text-xs text-slate-500 dark:text-slate-300">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Đang trả lời...</span>
-              </div>
-            </div>
-          </AuiIf>
-        </ThreadPrimitive.Viewport>
-        {suggestions && suggestions.length > 0 && <SuggestionChips suggestions={suggestions} />}
-        <ComposerPrimitive.Root
-          className={`border-t border-slate-100 dark:border-slate-700 flex items-end gap-2 ${
-            compact ? 'pt-3' : 'p-3 sm:p-4'
-          }`}
-        >
-          <ComposerPrimitive.Input
-            minRows={2}
-            maxRows={6}
-            submitMode="enter"
-            placeholder={placeholder}
-            aria-label={inputLabel}
-            className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none focus:border-[#0B72CE] resize-none scroll-mb-[calc(6rem+env(safe-area-inset-bottom,0px))]"
-          />
-          <ComposerSendButton label={sendLabel} compact={compact} />
-        </ComposerPrimitive.Root>
-      </ThreadPrimitive.Root>
+    <AssistantRuntimeProvider runtime={runtime} config={config}>
+      <div ref={rootRef} className={`flex min-h-0 flex-col ${className}`} data-testid={testId}>
+        <Thread
+          components={THREAD_COMPONENTS}
+          placeholder={placeholder}
+          inputLabel={inputLabel}
+          viewportTestId={viewportTestId}
+        />
+      </div>
     </AssistantRuntimeProvider>
   );
 };
 
 const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) => {
+  const [sideTab, setSideTab] = useState<AssistantSideTab>('jobs');
+  const [sideOpen, setSideOpen] = useState(false);
   const [messages, setMessages] = useState<AgentMessageItem[]>([]);
   const [rules, setRules] = useState<AgentRuleItem[]>([]);
   const [jobs, setJobs] = useState<CoordinatorJobItem[]>([]);
@@ -522,7 +497,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     loadAll();
   }, [loadAll]);
 
-  // Poll nhẹ để thấy phiếu ẩn đổi trạng thái mà không cần tải lại trang.
+  // Poll nhẹ để thấy phiếu nền đổi trạng thái mà không cần tải lại trang.
   useEffect(() => {
     const timer = window.setInterval(() => {
       loadAll(true);
@@ -547,9 +522,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   }, [selectedJobId, loadJobDetail, jobs]);
 
-  const handleSendChatMessage = useCallback(async (text: string, clientRequestId: string) => {
+  const handleSendChatMessage = useCallback(async (text: string, clientRequestId: string, signal?: AbortSignal) => {
     try {
-      const res = await agentService.sendAssistantMessage(idToken, text, clientRequestId);
+      const res = await agentService.sendAssistantMessage(idToken, text, clientRequestId, signal);
       setMessages(prev => {
         const merged = [...prev, res.userMessage, res.assistantMessage].filter(Boolean);
         const seen = new Set<number>();
@@ -557,21 +532,25 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       });
       if (res.rule) {
         setRules(prev => (prev.some(r => r.id === res.rule!.id) ? prev : [res.rule!, ...prev]));
+        setSideTab('rules');
       }
       if (res.schedule) {
         setSchedules(prev => (prev.some(s => s.id === res.schedule!.id) ? prev : [...prev, res.schedule!]));
+        setSideTab('schedules');
       }
       if (res.job) {
         setJobs(prev => [res.job!, ...prev.filter(j => j.id !== res.job!.id)]);
         setSelectedJobId(res.job.id);
         setSelectedJob(res.job);
+        setSideTab('jobs');
+        setSideOpen(true);
       }
-      notice('ok', 'Trợ lý đã trả lời.');
     } catch (err: any) {
-      notice('error', readErrorMessage(err, 'Không gửi được tin nhắn.'));
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
+      // Lỗi hiện ngay trong bong bóng chat kèm nút Thử lại; không rải thêm banner trùng ở đầu trang.
       throw err;
     }
-  }, [idToken, notice]);
+  }, [idToken]);
 
   const handleAddRule = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -635,15 +614,15 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   };
 
-  const handleSendJobMessage = useCallback(async (text: string, clientRequestId: string) => {
+  const handleSendJobMessage = useCallback(async (text: string, clientRequestId: string, signal?: AbortSignal) => {
     if (!selectedJob) return;
     try {
-      const res = await agentService.sendJobMessage(idToken, selectedJob.id, text, clientRequestId);
+      const res = await agentService.sendJobMessage(idToken, selectedJob.id, text, clientRequestId, signal);
       setSelectedJob(res.job);
       setJobs(prev => prev.map(j => (j.id === res.job.id ? res.job : j)));
       notice('ok', `Đã gửi chỉ đạo vào phiếu #${selectedJob.id}.`);
     } catch (err: any) {
-      notice('error', readErrorMessage(err, 'Không gửi được chỉ đạo trong phiếu.'));
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
       throw err;
     }
   }, [idToken, notice, selectedJob]);
@@ -698,426 +677,441 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     );
   }
 
+  const sideTabs: Array<{ id: AssistantSideTab; label: string; count: number; icon: React.ReactNode }> = [
+    { id: 'jobs', label: 'Phiếu nền', count: jobs.length, icon: <Bot className="w-3.5 h-3.5" /> },
+    { id: 'rules', label: 'Quy tắc', count: rules.length, icon: <Sparkles className="w-3.5 h-3.5" /> },
+    { id: 'schedules', label: 'Lịch', count: schedules.length, icon: <Bell className="w-3.5 h-3.5" /> },
+  ];
+
   return (
     <div
-      className="flex flex-col gap-4 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:pb-0"
+      className="flex flex-col gap-4 pb-[calc(8rem+env(safe-area-inset-bottom,0px))] lg:pb-0"
       data-testid="assistant-panel"
     >
       {localNotice && (
         <div
           role="status"
-          className={`flex items-start justify-between gap-3 px-4 py-3 rounded-2xl border text-xs font-semibold ${
+          className={`flex items-center justify-between gap-3 px-3 py-1.5 rounded-xl border text-xs font-semibold ${
             localNotice.type === 'ok'
               ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
               : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-900 text-rose-800 dark:text-rose-300'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {localNotice.type === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
-            <span>{localNotice.text}</span>
+            <span className="truncate">{localNotice.text}</span>
           </div>
           <button
             type="button"
             aria-label="Đóng thông báo"
             onClick={() => setLocalNotice(null)}
-            className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg opacity-70 hover:opacity-100 cursor-pointer"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-70 hover:opacity-100 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs">
-        <div>
-          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-indigo-500" />
-            Trợ lý truyền thông chính
-          </h2>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Chị chỉ cần nói chuyện ở đây. Trợ lý ghi nhớ quy tắc, giao việc dài cho agent nền và tự đặt lịch nhắc việc.
-            Không tự đăng bài, không tự trả lời bình luận; mọi bài đăng đều qua người duyệt.
-          </p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles className="w-4 h-4 shrink-0 text-[#0B72CE]" />
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">Trợ lý truyền thông</h2>
+          <span className="hidden lg:inline truncate text-xs text-slate-500 dark:text-slate-400">
+            Trò chuyện để dạy quy tắc, giao việc dài và đặt lịch. Mọi bài đăng đều qua người duyệt.
+          </span>
         </div>
-        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 font-bold">
-            <Bot className="w-3.5 h-3.5" /> {rules.length} quy tắc
-          </span>
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300 font-bold">
-            <Clock className="w-3.5 h-3.5" /> {activeJobs} phiếu đang chạy
-          </span>
-          <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 font-bold">
-            <CalendarClock className="w-3.5 h-3.5" /> {schedules.filter(s => s.isActive).length} lịch
-          </span>
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => loadAll(true)}
             disabled={refreshing}
             aria-label="Làm mới"
             title="Làm mới"
-            className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-[#0B72CE]' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSideOpen(open => !open)}
+            aria-expanded={sideOpen}
+            aria-label={sideOpen ? 'Đóng bảng phụ' : 'Mở bảng phụ'}
+            data-testid="assistant-side-toggle"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-bold transition cursor-pointer ${
+              sideOpen
+                ? 'border-[#0B72CE] bg-[#0B72CE]/10 text-[#0B72CE] dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+            }`}
+          >
+            {sideOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+            <span className="hidden sm:inline">Bảng phụ</span>
+            <span className="hidden xl:inline font-semibold text-slate-500 dark:text-slate-400">
+              {rules.length} quy tắc · {schedules.length} lịch · {activeJobs} phiếu
+            </span>
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* CHAT */}
+      <div className="flex flex-col xl:flex-row gap-4 items-stretch">
+        {/* CHAT — màn chính */}
         <section
-          className="xl:col-span-7 scroll-mt-16 lg:scroll-mt-0 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col"
+          className="min-w-0 shrink-0 xl:flex-1 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(60dvh,520px)] sm:h-[620px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px] scroll-mt-16 lg:scroll-mt-4"
           data-testid="assistant-chat-section"
+          aria-label="Hội thoại"
         >
-          <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-700">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-[#0B72CE]" /> Hội thoại
-            </h3>
-            <span className="text-[11px] text-slate-400">Nhớ theo tài khoản của chị</span>
+          <div className="min-h-0 flex-1">
+            <AssistantThread
+              messages={messages}
+              onSend={handleSendChatMessage}
+              placeholder="Nhắn cho trợ lý..."
+              inputLabel="Tin nhắn cho trợ lý"
+              suggestions={CHAT_SUGGESTIONS}
+              viewportTestId="assistant-chat-messages"
+              className="h-full"
+            />
           </div>
-          <ChatThread
-            messages={messages}
-            onSend={handleSendChatMessage}
-            placeholder="Nhắn cho trợ lý..."
-            inputLabel="Tin nhắn cho trợ lý"
-            sendLabel="Gửi"
-            suggestions={SUGGESTIONS}
-            testId="assistant-chat-messages"
-            emptyContent={
-              <>
-                Chị nhắn để dạy quy tắc (vd “giọng nhẹ hơn”), giao việc dài (vd “soạn cả tuần cho Fanpage Fermat”)
-                hoặc đặt lịch (vd “8h sáng thứ 2 nhắc tôi kế hoạch tuần”).
-              </>
-            }
-          />
         </section>
 
-        <div className="xl:col-span-5 flex flex-col gap-4">
-          {/* RULES */}
-          <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-indigo-500" /> Quy tắc / ghi nhớ
-              </h3>
-              <span className="text-[11px] text-slate-400">{rules.filter(r => r.isActive).length} đang áp dụng</span>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
-              Chị có thể dạy bằng chat hoặc thêm/sửa/xóa tại đây. Quy tắc đang bật được áp vào lần soạn bài sau.
-            </p>
-            <form onSubmit={handleAddRule} className="flex gap-2 mb-3">
-              <input
-                type="text"
-                value={newRule}
-                onChange={e => setNewRule(e.target.value)}
-                placeholder="Thêm quy tắc, vd: mỗi bài nhắc kiểm tra thiết bị"
-                aria-label="Thêm quy tắc"
-                className="flex-1 px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE]"
-              />
+        {/* KHUNG PHỤ — phiếu nền / quy tắc / lịch (đóng/mở, mặc định gọn) */}
+        {sideOpen && (
+        <aside
+          className="w-full xl:w-[380px] xl:shrink-0 bg-background text-foreground rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[min(600px,calc(100dvh-12rem))] sm:h-[640px] xl:h-[calc(100dvh-14rem)] xl:min-h-[520px] xl:max-h-[860px]"
+          data-testid="assistant-side-panel"
+        >
+          <div className="flex items-center gap-1 p-2 border-b border-slate-100 dark:border-slate-700 shrink-0">
+            {sideTabs.map(tab => (
               <button
-                type="submit"
-                disabled={addingRule || !newRule.trim()}
-                className="inline-flex min-h-[40px] items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                key={tab.id}
+                type="button"
+                onClick={() => setSideTab(tab.id)}
+                aria-pressed={sideTab === tab.id}
+                className={`inline-flex flex-1 min-h-[40px] items-center justify-center gap-1 whitespace-nowrap rounded-xl px-1.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  sideTab === tab.id
+                    ? 'bg-[#0B72CE]/10 text-[#0B72CE] dark:bg-blue-950/50 dark:text-blue-300'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/60'
+                }`}
               >
-                {addingRule ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-                <span>Thêm</span>
+                {tab.icon}
+                <span>{tab.label}</span>
+                <span className="rounded-full bg-slate-100 dark:bg-slate-700 px-1.5 text-xs font-bold">
+                  {tab.count}
+                </span>
               </button>
-            </form>
-            <div className="flex flex-col gap-2 max-h-52 overflow-y-auto" data-testid="assistant-rules">
-              {rules.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có quy tắc nào. Thử nhắn “giọng nhẹ hơn”.</p>
-              ) : (
-                rules.map(rule => {
-                  const isEditing = editingRuleId === rule.id;
-                  return (
-                    <div
-                      key={rule.id}
-                      className={`rounded-xl border px-3 py-2 text-xs ${
-                        rule.isActive
-                          ? 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50'
-                          : 'border-slate-200 dark:border-slate-700 bg-slate-100/60 dark:bg-slate-900/30 opacity-70'
-                      }`}
-                    >
-                      {isEditing ? (
-                        <div className="flex flex-col gap-2">
-                          <textarea
-                            rows={2}
-                            value={editingRuleText}
-                            onChange={e => setEditingRuleText(e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
-                          />
-                          <div className="flex justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => { setEditingRuleId(null); setEditingRuleText(''); }}
-                              className="inline-flex min-h-[40px] items-center px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
-                            >
-                              Hủy
-                            </button>
-                            <button
-                              type="button"
-                              disabled={ruleBusy}
-                              onClick={() => handleSaveRule(rule)}
-                              className="inline-flex min-h-[40px] items-center gap-1 px-3 py-1 rounded-lg bg-[#0B72CE] text-white font-bold cursor-pointer disabled:opacity-50"
-                            >
-                              {ruleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-                              Lưu
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-slate-800 dark:text-slate-100 font-semibold break-words">{rule.content}</p>
-                            <span className="text-[10px] text-slate-400">
-                              {rule.source === 'chat' ? 'Dạy qua chat' : 'Tự nhập'} · {rule.isActive ? 'Đang áp dụng' : 'Đang tắt'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              title={rule.isActive ? 'Tắt quy tắc' : 'Bật quy tắc'}
-                              aria-label={rule.isActive ? 'Tắt quy tắc' : 'Bật quy tắc'}
-                              disabled={ruleBusy}
-                              onClick={() => handleToggleRule(rule)}
-                              className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
-                            >
-                              {rule.isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                            </button>
-                            <button
-                              type="button"
-                              title="Sửa quy tắc"
-                              aria-label="Sửa quy tắc"
-                              onClick={() => { setEditingRuleId(rule.id); setEditingRuleText(rule.content); }}
-                              className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
-                            >
-                              <Edit3 className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Xóa quy tắc"
-                              aria-label="Xóa quy tắc"
-                              disabled={ruleBusy}
-                              onClick={() => handleDeleteRule(rule)}
-                              className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </section>
+            ))}
+          </div>
 
-          {/* SCHEDULES */}
-          <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Bell className="w-4 h-4 text-emerald-600" /> Lịch định kỳ
-              </h3>
-            </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
-              Đặt bằng câu chat, vd “8h sáng thứ 2 nhắc tôi kế hoạch tuần”. Mặc định có nhắc sót bài 8h sáng.
-            </p>
-            <div className="flex flex-col gap-2" data-testid="assistant-schedules">
-              {schedules.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có lịch nào.</p>
-              ) : (
-                schedules.map(schedule => (
-                  <div
-                    key={schedule.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100">{schedule.title}</span>
-                        {schedule.isDefault && (
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                            Mặc định
-                          </span>
-                        )}
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                            schedule.isActive
-                              ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                              : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+          <div className="min-h-0 flex-1 overflow-y-auto p-3">
+            {sideTab === 'jobs' && (
+              <div className="flex flex-col gap-3" data-testid="assistant-jobs">
+                {jobs.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                    Chưa có phiếu nào. Thử nhắn “soạn cả tuần cho Fanpage Fermat”.
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-2">
+                      {jobs.map(job => (
+                        <button
+                          key={job.id}
+                          type="button"
+                          onClick={() => setSelectedJobId(job.id)}
+                          className={`text-left rounded-xl border p-3 transition cursor-pointer ${
+                            selectedJobId === job.id
+                              ? 'border-[#0B72CE] bg-blue-50/50 dark:bg-blue-950/20'
+                              : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/40'
                           }`}
                         >
-                          {schedule.isActive ? 'Đang bật' : 'Tạm dừng'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {schedule.repeatLabel} · {schedule.prompt || schedule.title}
-                      </p>
-                      {schedule.lastRunAt && (
-                        <p className="text-[10px] text-slate-400 mt-0.5">Chạy gần nhất: {formatDateTime(schedule.lastRunAt)}</p>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              #{job.id} · {job.title}
+                            </span>
+                            <span className={`shrink-0 text-xs font-bold px-2 py-0.5 rounded-md ${JOB_STATUS_STYLE[job.status] || JOB_STATUS_STYLE.queued}`}>
+                              {JOB_STATUS_LABEL[job.status] || job.statusDisplay || job.status}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">{job.requestText}</p>
+                          <JobProgress steps={job.steps} className="mt-2" />
+                          <div className="mt-1.5 text-xs font-medium text-slate-500 dark:text-slate-300">
+                            {formatDateTime(job.createdAt)}
+                          </div>
+                          {job.resultSummary && (
+                            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{job.resultSummary}</p>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 flex flex-col gap-3" data-testid="assistant-job-detail">
+                      {selectedJob ? (
+                        <>
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                Phiếu #{selectedJob.id} · {selectedJob.title}
+                              </h4>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{selectedJob.requestText}</p>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${JOB_STATUS_STYLE[selectedJob.status] || JOB_STATUS_STYLE.queued}`}>
+                                {JOB_STATUS_LABEL[selectedJob.status] || selectedJob.statusDisplay || selectedJob.status}
+                              </span>
+                              {(selectedJob.status === 'queued' || selectedJob.status === 'running') && (
+                                <button
+                                  type="button"
+                                  disabled={jobBusy}
+                                  onClick={() => handleCancelJob(selectedJob)}
+                                  className="inline-flex min-h-[40px] items-center px-3 py-1 rounded-lg border border-rose-200 dark:border-rose-900 text-xs font-semibold text-rose-600 dark:text-rose-300 cursor-pointer disabled:opacity-50"
+                                >
+                                  Hủy phiếu
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <JobProgress steps={selectedJob.steps} />
+
+                          <div className="flex flex-col gap-1.5">
+                            {selectedJob.steps.map((step, index) => (
+                              <div key={`${step.key}-${index}`} className="flex items-start gap-2 text-xs">
+                                <span className={`mt-0.5 w-4 h-4 rounded-full grid place-items-center shrink-0 text-xs font-bold ${
+                                  step.status === 'done'
+                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : step.status === 'failed'
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : step.status === 'running'
+                                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
+                                    : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
+                                }`}>
+                                  {index + 1}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-slate-700 dark:text-slate-200">
+                                    {step.label}
+                                    <span className="ml-1.5 text-xs font-normal text-slate-400">
+                                      ({STEP_STATUS_LABEL[step.status] || step.status})
+                                    </span>
+                                  </p>
+                                  {step.detail && (
+                                    <p className={`text-xs ${step.status === 'failed' ? 'text-rose-600 dark:text-rose-300' : 'text-slate-500 dark:text-slate-400'}`}>
+                                      {step.detail}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {selectedJob.resultSummary && (
+                            <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300 font-semibold">
+                              {selectedJob.resultSummary}
+                            </div>
+                          )}
+
+                          <div className="h-[160px] shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/40 overflow-hidden sm:h-[250px]">
+                            <AssistantThread
+                              messages={selectedJob.messages || []}
+                              onSend={handleSendJobMessage}
+                              placeholder="Hỏi lại/ra lệnh..."
+                              inputLabel="Tin nhắn trong phiếu"
+                              viewportTestId="assistant-job-messages"
+                              className="h-full"
+                            />
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                          Chọn một phiếu để xem tiến độ và chỉ đạo.
+                        </p>
                       )}
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        title={schedule.isActive ? 'Tạm dừng lịch' : 'Bật lại lịch'}
-                        aria-label={schedule.isActive ? 'Tạm dừng lịch' : 'Bật lại lịch'}
-                        disabled={scheduleBusyId === schedule.id}
-                        onClick={() => handleToggleSchedule(schedule)}
-                        className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
-                      >
-                        {scheduleBusyId === schedule.id
-                          ? <Loader2 className="w-4 h-4 animate-spin" />
-                          : schedule.isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                      </button>
-                      <button
-                        type="button"
-                        title="Xóa lịch"
-                        aria-label="Xóa lịch"
-                        disabled={scheduleBusyId === schedule.id}
-                        onClick={() => handleDeleteSchedule(schedule)}
-                        className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </section>
-        </div>
-      </div>
+                  </>
+                )}
+              </div>
+            )}
 
-      {/* JOBS */}
-      <section className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-4 shadow-xs">
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Bot className="w-4 h-4 text-amber-600" /> Phiếu việc nền ({jobs.length})
-            </h3>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Việc dài được giao agent nền; chị xem trạng thái, các bước, kết quả và hỏi lại/ra lệnh ngay trong phiếu.
-            </p>
-          </div>
-        </div>
-        {jobs.length === 0 ? (
-          <p className="text-xs text-slate-500 dark:text-slate-400 py-4">
-            Chưa có phiếu nào. Thử nhắn “soạn cả tuần cho Fanpage Fermat”.
-          </p>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-5 flex flex-col gap-2 max-h-[420px] overflow-y-auto" data-testid="assistant-jobs">
-              {jobs.map(job => (
-                <button
-                  key={job.id}
-                  type="button"
-                  onClick={() => setSelectedJobId(job.id)}
-                  className={`text-left rounded-xl border p-3 transition cursor-pointer ${
-                    selectedJobId === job.id
-                      ? 'border-[#0B72CE] bg-blue-50/50 dark:bg-blue-950/20'
-                      : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/40'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">#{job.id} · {job.title}</span>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${JOB_STATUS_STYLE[job.status] || JOB_STATUS_STYLE.queued}`}>
-                      {JOB_STATUS_LABEL[job.status] || job.statusDisplay || job.status}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">{job.requestText}</p>
-                  <JobProgress steps={job.steps} className="mt-2" />
-                  <div className="mt-1.5 flex items-center gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-300">
-                    <span>{formatDateTime(job.createdAt)}</span>
-                  </div>
-                  {job.resultSummary && (
-                    <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">{job.resultSummary}</p>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-700 p-3 flex flex-col gap-3" data-testid="assistant-job-detail">
-              {selectedJob ? (
-                <>
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        Phiếu #{selectedJob.id} · {selectedJob.title}
-                      </h4>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{selectedJob.requestText}</p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${JOB_STATUS_STYLE[selectedJob.status] || JOB_STATUS_STYLE.queued}`}>
-                        {JOB_STATUS_LABEL[selectedJob.status] || selectedJob.statusDisplay || selectedJob.status}
-                      </span>
-                      {(selectedJob.status === 'queued' || selectedJob.status === 'running') && (
+            {sideTab === 'rules' && (
+              <div className="flex flex-col gap-3" data-testid="assistant-rules">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Dạy bằng chat hoặc thêm/sửa/xóa tại đây. Quy tắc đang bật được áp vào lần soạn bài sau.
+                </p>
+                <form onSubmit={handleAddRule} className="flex flex-col gap-2">
+                  <input
+                    type="text"
+                    value={newRule}
+                    onChange={e => setNewRule(e.target.value)}
+                    placeholder="Thêm quy tắc, vd: nhắc kiểm tra thiết bị"
+                    aria-label="Thêm quy tắc"
+                    className="w-full min-w-0 px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={addingRule}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B72CE] hover:bg-[#075CA8] text-white text-sm font-bold cursor-pointer disabled:opacity-60 transition-colors"
+                  >
+                    {addingRule ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                    <span>Thêm</span>
+                  </button>
+                </form>
+                {rules.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có quy tắc nào. Thử nhắn “giọng nhẹ hơn”.</p>
+                ) : (
+                  rules.map(rule => {
+                    const isEditing = editingRuleId === rule.id;
+                    return (
+                      <div
+                        key={rule.id}
+                        className={`rounded-xl border px-3 py-2.5 text-xs ${
+                          rule.isActive
+                            ? 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-100/60 dark:bg-slate-900/30 opacity-70'
+                        }`}
+                      >
+                        {isEditing ? (
+                          <div className="flex flex-col gap-2">
+                            <textarea
+                              rows={2}
+                              value={editingRuleText}
+                              onChange={e => setEditingRuleText(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => { setEditingRuleId(null); setEditingRuleText(''); }}
+                                className="inline-flex min-h-[40px] items-center px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-semibold cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                              <button
+                                type="button"
+                                disabled={ruleBusy}
+                                onClick={() => handleSaveRule(rule)}
+                                className="inline-flex min-h-[40px] items-center gap-1 px-3 py-1 rounded-lg bg-[#0B72CE] text-white font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {ruleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                                Lưu
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            <div className="min-w-0">
+                              <p className="text-sm text-slate-800 dark:text-slate-100 font-semibold break-words">{rule.content}</p>
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                {rule.source === 'chat' ? 'Dạy qua chat' : 'Tự nhập'} · {rule.isActive ? 'Đang áp dụng' : 'Đang tắt'}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                title={rule.isActive ? 'Tắt quy tắc' : 'Bật quy tắc'}
+                                aria-label={rule.isActive ? 'Tắt quy tắc' : 'Bật quy tắc'}
+                                disabled={ruleBusy}
+                                onClick={() => handleToggleRule(rule)}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
+                              >
+                                {rule.isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                              </button>
+                              <button
+                                type="button"
+                                title="Sửa quy tắc"
+                                aria-label="Sửa quy tắc"
+                                onClick={() => { setEditingRuleId(rule.id); setEditingRuleText(rule.content); }}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Xóa quy tắc"
+                                aria-label="Xóa quy tắc"
+                                disabled={ruleBusy}
+                                onClick={() => handleDeleteRule(rule)}
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            )}
+
+            {sideTab === 'schedules' && (
+              <div className="flex flex-col gap-2" data-testid="assistant-schedules">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Đặt bằng câu chat, vd “8h sáng thứ 2 nhắc tôi kế hoạch tuần”. Mặc định có nhắc sót bài 8h sáng.
+                </p>
+                {schedules.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Chưa có lịch nào.</p>
+                ) : (
+                  schedules.map(schedule => (
+                    <div
+                      key={schedule.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-100">{schedule.title}</span>
+                          {schedule.isDefault && (
+                            <span className="text-xs font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              Mặc định
+                            </span>
+                          )}
+                          <span
+                            className={`text-xs font-bold px-1.5 py-0.5 rounded ${
+                              schedule.isActive
+                                ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                                : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {schedule.isActive ? 'Đang bật' : 'Tạm dừng'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                          {schedule.repeatLabel} · {schedule.prompt || schedule.title}
+                        </p>
+                        {schedule.lastRunAt && (
+                          <p className="text-xs text-slate-400 mt-0.5">Chạy gần nhất: {formatDateTime(schedule.lastRunAt)}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          disabled={jobBusy}
-                          onClick={() => handleCancelJob(selectedJob)}
-                          className="inline-flex min-h-[40px] items-center px-3 py-1 rounded-lg border border-rose-200 dark:border-rose-900 text-[11px] font-semibold text-rose-600 dark:text-rose-300 cursor-pointer disabled:opacity-50"
+                          title={schedule.isActive ? 'Tạm dừng lịch' : 'Bật lại lịch'}
+                          aria-label={schedule.isActive ? 'Tạm dừng lịch' : 'Bật lại lịch'}
+                          disabled={scheduleBusyId === schedule.id}
+                          onClick={() => handleToggleSchedule(schedule)}
+                          className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 cursor-pointer"
                         >
-                          Hủy phiếu
+                          {scheduleBusyId === schedule.id
+                            ? <Loader2 className="w-4 h-4 animate-spin" />
+                            : schedule.isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                         </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <JobProgress steps={selectedJob.steps} />
-
-                  <div className="flex flex-col gap-1.5">
-                    {selectedJob.steps.map((step, index) => (
-                      <div key={`${step.key}-${index}`} className="flex items-start gap-2 text-[11px]">
-                        <span
-                          className={`mt-0.5 w-4 h-4 rounded-full grid place-items-center shrink-0 text-[9px] font-bold ${
-                            step.status === 'done'
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : step.status === 'failed'
-                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                              : step.status === 'running'
-                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                              : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
-                          }`}
+                        <button
+                          type="button"
+                          title="Xóa lịch"
+                          aria-label="Xóa lịch"
+                          disabled={scheduleBusyId === schedule.id}
+                          onClick={() => handleDeleteSchedule(schedule)}
+                          className="inline-flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                         >
-                          {index + 1}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="font-semibold text-slate-700 dark:text-slate-200">
-                            {step.label}
-                            <span className="ml-1.5 text-[10px] font-normal text-slate-400">
-                              ({STEP_STATUS_LABEL[step.status] || step.status})
-                            </span>
-                          </p>
-                          {step.detail && (
-                            <p className={`text-[10px] ${step.status === 'failed' ? 'text-rose-600 dark:text-rose-300' : 'text-slate-500 dark:text-slate-400'}`}>
-                              {step.detail}
-                            </p>
-                          )}
-                        </div>
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
-                    ))}
-                  </div>
-
-                  {selectedJob.resultSummary && (
-                    <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 px-3 py-2 text-[11px] text-emerald-800 dark:text-emerald-300 font-semibold">
-                      {selectedJob.resultSummary}
                     </div>
-                  )}
-
-                  <ChatThread
-                    messages={selectedJob.messages || []}
-                    onSend={handleSendJobMessage}
-                    placeholder="Hỏi lại/ra lệnh..."
-                    inputLabel="Tin nhắn trong phiếu"
-                    sendLabel="Gửi chỉ đạo"
-                    compact
-                    emptyContent="Chưa có trao đổi trong phiếu này."
-                  />
-                </>
-              ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center">Chọn một phiếu để xem tiến độ và chỉ đạo.</p>
-              )}
-            </div>
+                  ))
+                )}
+              </div>
+            )}
           </div>
+        </aside>
         )}
-      </section>
+      </div>
     </div>
   );
 };

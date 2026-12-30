@@ -216,7 +216,8 @@ class AssistantJobTests(AssistantGd1bBase):
 
         with patch("publishing.agent.execute_ai_command", return_value=DRAFT_AI_OUTPUT) as mock_ai:
             out = self.run_agent("--jobs-only")
-            self.assertEqual(mock_ai.call_count, 7)
+            # 7 bản nháp, mỗi bản trượt tự chấm checklist (thiếu ngày thi/link form) nên sửa thêm 1 lần.
+            self.assertEqual(mock_ai.call_count, 14)
             self.assertIn("jobs_processed", out)
 
         job = CoordinatorJob.objects.get(pk=job_id)
