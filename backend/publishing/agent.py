@@ -31,6 +31,7 @@ from .prompts import (
     build_inbox_summary_prompt,
     build_page_draft_prompt,
     build_weekly_plan_prompt,
+    find_raw_template_variables,
     parse_comment_reply_output,
     parse_inbox_summary_output,
     parse_page_draft_output,
@@ -68,19 +69,19 @@ def missing_content_variables(variables: Dict[str, str]) -> List[str]:
 
 def approval_content_issues(plan: PostPlan) -> List[str]:
     """Return reasons a GĐ1 draft must not be approved yet (unfilled variables, One Lesson CTA)."""
-    texts = [plan.base_content or "", plan.reel_script or ""]
+    texts = [plan.title or "", plan.base_content or "", plan.reel_script or ""]
     for variant in plan.variants.all():
         texts.extend([variant.title or "", variant.content or ""])
     combined = "\n".join(texts)
     lowered = combined.lower()
     issues: List[str] = []
 
-    missing_placeholders = [
-        "{{" + key + "}}" for key in CONTENT_VARIABLE_KEYS if "{{" + key + "}}" in lowered
-    ]
-    if missing_placeholders:
+    # Chặn MỌI biến thô còn sót: cả {{ten}} và {ten} (hotline, zalo, form_link,
+    # link_dang_ky, ngay_thi, x...), không chỉ các biến cấu hình hiện có.
+    raw_variables = find_raw_template_variables(combined)
+    if raw_variables:
         issues.append(
-            "Nội dung còn biến chưa điền: " + ", ".join(missing_placeholders)
+            "Nội dung còn biến chưa điền: " + ", ".join(raw_variables)
             + ". Vui lòng cấu hình biến nội dung hoặc sửa bản nháp trước khi duyệt."
         )
 
@@ -226,6 +227,7 @@ def generate_page_draft(
     revision_attempted = False
     if not quality["passed"]:
         revision_attempted = True
+        original_failure_count = len(quality.get("failures") or [])
         feedback = quality_revision_feedback(quality)
         previous_json = json.dumps(
             {
@@ -243,19 +245,23 @@ def generate_page_draft(
         try:
             revised_raw = execute_ai_command(revision_prompt)
             revised = parse_page_draft_output(revised_raw, draft_type)
-            parsed = revised
-            quality = check_draft_quality(
-                title=parsed["title"],
-                caption=parsed["caption"],
-                reel_script=parsed["reel_script"],
+            revised_quality = check_draft_quality(
+                title=revised["title"],
+                caption=revised["caption"],
+                reel_script=revised["reel_script"],
                 draft_type=draft_type,
                 variables=variables,
                 topic=topic,
                 extra_context=extra_context,
             )
+            # Chỉ nhận bản sửa khi ít lỗi hơn bản đầu.
+            if len(revised_quality.get("failures") or []) < original_failure_count:
+                parsed = revised
+                quality = revised_quality
         except Exception as exc:  # giữ bản nháp đầu nếu bản sửa lỗi
-            logger.warning("Không sửa được bản nháp lần 1: %s", exc)
-            quality["revisionError"] = str(exc)
+            logger.warning("Không sửa được bản nháp lần 1: %s", type(exc).__name__)
+            # Không đưa str(exc) thô ra API; lý do an toàn cố định.
+            quality["revisionError"] = "Không sửa được bản nháp tự động; giữ bản nháp đầu."
 
     quality["revisionAttempted"] = revision_attempted
     quality["remainingFailures"] = list(quality.get("failures") or [])

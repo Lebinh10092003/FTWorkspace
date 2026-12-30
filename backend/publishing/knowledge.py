@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 KNOWLEDGE_DIR = Path(__file__).resolve().parent / "knowledge"
 
@@ -49,12 +49,12 @@ _SECTION_PRIORITY_BY_FILE: Dict[str, Tuple[str, ...]] = {
     "thuong-hieu": (
         "Giọng văn",
         "Từ nên",
-        "Xưng hô",
         "Kênh chính thức",
         "Cuộc thi",
+        "Xưng hô",
         "Fermat Tech là ai",
-        "Khách hàng",
         "Sản phẩm",
+        "Khách hàng",
         "Logo",
     ),
     "noi-dung-theo-kenh": (
@@ -62,12 +62,12 @@ _SECTION_PRIORITY_BY_FILE: Dict[str, Tuple[str, ...]] = {
         "Facebook",
         "Zalo",
         "Website",
-        "Ví dụ tạm",
         "Tần suất",
+        "Ví dụ tạm",
     ),
     "an-toan-phap-ly": (
-        "Không hứa kết quả",
         "Dữ liệu cá nhân",
+        "Không hứa kết quả",
         "Quy định quảng cáo",
         "Bản quyền",
         "Đính chính",
@@ -90,10 +90,10 @@ _SECTION_PRIORITY_BY_FILE: Dict[str, Tuple[str, ...]] = {
         "Nhạc, giọng",
     ),
     "tra-loi-binh-luan": (
+        "Mẫu theo chủ đề",
         "Nguyên tắc",
         "Khi nào CHUYỂN",
         "Khuôn nháp",
-        "Mẫu theo chủ đề",
     ),
     "lich-noi-dung": (
         "Mốc cuộc thi",
@@ -104,18 +104,49 @@ _SECTION_PRIORITY_BY_FILE: Dict[str, Tuple[str, ...]] = {
     ),
 }
 
-# Ngân sách chữ cho từng file (đủ ý chính, không nhồi cả 67KB).
-DEFAULT_FILE_BUDGET = 2400
-_FILE_BUDGET_OVERRIDES = {
-    "thuong-hieu": 2200,
-    "noi-dung-theo-kenh": 2200,
-    "an-toan-phap-ly": 2300,
-    "tieu-chi-chat-luong": 2400,
-    "video": 2600,
-    "tra-loi-binh-luan": 2400,
-    "lich-noi-dung": 2200,
+# Chọn mục của noi-dung-theo-kenh theo loại kênh (không để Facebook chiếm hết).
+_CHANNEL_SECTION_BY_KIND: Dict[str, str] = {
+    "facebook_page": "Facebook",
+    "manual_facebook_group": "Facebook",
+    "manual_zalo_group": "Zalo",
+    "zalo_personal_group": "Zalo",
+    "zalo_oa": "Zalo",
+    "web_webhook": "Website",
+    "web_wordpress": "Website",
+    "email_newsletter": "Website",
+    # bí danh ngắn dùng trong test/cấu hình
+    "facebook": "Facebook",
+    "zalo": "Zalo",
+    "website": "Website",
+    "web": "Website",
 }
-DEFAULT_TOTAL_BUDGET = 12000
+_CHANNEL_SECTION_KEYWORDS = ("Facebook", "Zalo", "Website")
+
+# Ngân sách chữ theo mục (đủ trọn quy tắc, không nhồi cả 67KB).
+DEFAULT_FILE_BUDGET = 5600
+_FILE_BUDGET_OVERRIDES = {
+    "thuong-hieu": 5800,
+    "noi-dung-theo-kenh": 4700,
+    "an-toan-phap-ly": 6400,
+    "tieu-chi-chat-luong": 3600,
+    "video": 5400,
+    "tra-loi-binh-luan": 8200,
+    "lich-noi-dung": 5800,
+}
+DEFAULT_TOTAL_BUDGET = 30000
+
+# Hotline còn để trong file gốc (chưa chốt) và số liệu CHỜ CHỦ không được đi vào prompt.
+_HOTLINE_PATTERN = re.compile(
+    r"0[\s.\-]?9[\s.\-]?6[\s.\-]?9[\s.\-]?6[\s.\-]?2[\s.\-]?7[\s.\-]?1[\s.\-]?6[\s.\-]?2"
+)
+_PENDING_FIGURE_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b20\s+cuộc thi(?:\s+ở\s+14\s+môn|\s*/\s*14\s+môn)?", re.IGNORECASE), "[số liệu CHỜ CHỦ]"),
+    (re.compile(r"\b14\s+môn\b", re.IGNORECASE), "[số liệu CHỜ CHỦ]"),
+    (re.compile(r"\b107\s+huy chương(?:\s+Vàng)?", re.IGNORECASE), "[số liệu CHỜ CHỦ]"),
+    (re.compile(r"\b97[.,]5\s*%"), "[số liệu CHỜ CHỦ]"),
+    (re.compile(r"\b273\s*/\s*280\b"), "[số liệu CHỜ CHỦ]"),
+)
+_SINGLE_BRACE_VAR = re.compile(r"(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)\}(?!\})")
 
 
 @lru_cache(maxsize=32)
@@ -171,47 +202,77 @@ def _is_source_section(title: str) -> bool:
     return title.strip().lower().startswith("nguồn")
 
 
-def _ordered_sections(name: str) -> List[Tuple[str, str]]:
+def _channel_section_keyword(channel_kind: str) -> str:
+    kind = str(channel_kind or "").strip().lower()
+    if not kind:
+        return ""
+    return _CHANNEL_SECTION_BY_KIND.get(kind, "")
+
+
+def _ordered_sections(name: str, *, channel_kind: str = "") -> List[Tuple[str, str]]:
     _, sections = _split_sections(name)
+    allowed_idx = set(range(len(sections)))
+    if name == "noi-dung-theo-kenh" and str(channel_kind or "").strip():
+        keyword = _channel_section_keyword(channel_kind)
+        filtered = set()
+        for idx, (title, _body) in enumerate(sections):
+            lowered = title.lower()
+            if "khung chung" in lowered or "tần suất" in lowered or "ví dụ tạm" in lowered:
+                filtered.add(idx)
+            elif any(k.lower() in lowered for k in _CHANNEL_SECTION_KEYWORDS):
+                if keyword and keyword.lower() in lowered:
+                    filtered.add(idx)
+        allowed_idx = filtered
     priority = _SECTION_PRIORITY_BY_FILE.get(name, ())
     ordered: List[Tuple[str, str]] = []
     used = set()
     for keyword in priority:
         for idx, (title, body) in enumerate(sections):
-            if idx in used:
+            if idx in used or idx not in allowed_idx:
                 continue
             if keyword.lower() in title.lower():
                 ordered.append((title, body))
                 used.add(idx)
                 break
     for idx, (title, body) in enumerate(sections):
-        if idx in used:
+        if idx in used or idx not in allowed_idx:
             continue
         if _is_source_section(title):
             continue
         ordered.append((title, body))
-    # CHỜ CHỦ luôn đi cuối để không bị cắt mất khi hết ngân sách
+    # CHỜ CHỦ luôn đi cuối để không bị trộn với nội dung chính
     ordered.sort(key=lambda item: 1 if _is_pending_section(item[0]) else 0)
     return ordered
 
 
-def get_file_excerpt(name: str, *, budget: int | None = None) -> str:
-    """Trích một file kiến thức theo thứ tự ưu tiên mục, giới hạn số ký tự."""
+def _sanitize_knowledge_text(text: str) -> str:
+    """Che bí mật/số liệu CHỜ CHỦ khi ghép prompt; không sửa file gốc."""
+    cleaned = _HOTLINE_PATTERN.sub("{{hotline}}", text)
+    for pattern, replacement in _PENDING_FIGURE_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    # Thống nhất mọi biến dạng một ngoặc {ten} thành {{ten}}.
+    cleaned = _SINGLE_BRACE_VAR.sub(lambda m: "{{" + m.group(1) + "}}", cleaned)
+    return cleaned
+
+
+def get_file_excerpt(name: str, *, budget: int | None = None, channel_kind: str = "") -> str:
+    """Trích một file kiến thức theo mục ## ưu tiên, KHÔNG cắt giữa một mục."""
     header, _ = _split_sections(name)
     if not header and not load_knowledge(name):
         return ""
     max_chars = int(budget or _FILE_BUDGET_OVERRIDES.get(name, DEFAULT_FILE_BUDGET))
     parts: List[str] = []
     if header:
-        parts.append(header)
-    used = len(header) + 2
-    for title, body in _ordered_sections(name):
-        block = f"## {title}\n{body}".strip()
+        parts.append(_sanitize_knowledge_text(header))
+    used = len(parts[0]) + 2 if parts else 0
+    for title, body in _ordered_sections(name, channel_kind=channel_kind):
+        if _is_pending_section(title) or _is_source_section(title):
+            continue
+        block = _sanitize_knowledge_text(f"## {title}\n{body}".strip())
         remaining = max_chars - used
-        if remaining <= 60:
-            break
+        # Chỉ nhận trọn mục; mục không đủ chỗ thì bỏ qua, không cắt giữa quy tắc.
         if len(block) > remaining:
-            block = block[: remaining - 1].rstrip() + "…"
+            continue
         parts.append(block)
         used += len(block) + 2
     return "\n\n".join(parts).strip()
@@ -228,20 +289,31 @@ def pending_items_for_task(task_type: str) -> List[str]:
             for line in body.splitlines():
                 clean = line.strip()
                 if clean.startswith("- "):
-                    clean = clean[2:].strip()
+                    clean = _sanitize_knowledge_text(clean[2:].strip())
                     if clean and clean not in items:
                         items.append(clean)
     return items
 
 
-def build_knowledge_prompt_block(task_type: str, *, total_budget: int = DEFAULT_TOTAL_BUDGET) -> str:
+def build_knowledge_prompt_block(
+    task_type: str,
+    *,
+    total_budget: int = DEFAULT_TOTAL_BUDGET,
+    channel_kind: str = "",
+    channel: Any = None,
+) -> str:
     """Ghép khối kiến thức cho prompt theo loại việc, có giới hạn tổng độ dài."""
+    if not str(channel_kind or "").strip() and channel is not None:
+        channel_kind = str(getattr(channel, "kind", "") or "")
     names = knowledge_files_for_task(task_type)
-    per_file_cap = max(1200, total_budget // max(len(names), 1))
     chunks: List[str] = []
     used = 0
     for name in names:
-        excerpt = get_file_excerpt(name, budget=min(per_file_cap, _FILE_BUDGET_OVERRIDES.get(name, DEFAULT_FILE_BUDGET)))
+        file_budget = _FILE_BUDGET_OVERRIDES.get(name, DEFAULT_FILE_BUDGET)
+        if name == "noi-dung-theo-kenh" and not str(channel_kind or "").strip():
+            # Không biết loại kênh: nạp cả ba mục kênh, không ưu tiên riêng Facebook.
+            file_budget = 7600
+        excerpt = get_file_excerpt(name, budget=file_budget, channel_kind=channel_kind)
         if not excerpt:
             continue
         block = f"### Nguồn: {name}.md\n{excerpt}"
@@ -255,14 +327,14 @@ def build_knowledge_prompt_block(task_type: str, *, total_budget: int = DEFAULT_
     pending = pending_items_for_task(task_type)
     pending_lines = []
     for item in pending[:20]:
-        pending_lines.append(f"- {item}")
+        pending_lines.append(f"- {_sanitize_knowledge_text(item)}")
     pending_block = ""
     if pending_lines:
         pending_block = (
             "\n\n### CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN\n"
             "Những thông tin dưới đây chưa có dữ liệu chốt từ chủ dự án. Tuyệt đối không tự bịa "
-            "hotline, lệ phí, ngày thi, địa chỉ, số liệu; nếu cần thì giữ nguyên dấu {biến} "
-            "(ví dụ {hotline}, {form_link}, {exam_date}, {zalo_link}) hoặc hỏi lại người soạn.\n"
+            "hotline, lệ phí, ngày thi, địa chỉ, số liệu; nếu cần thì giữ nguyên dấu {{biến}} "
+            "(ví dụ {{hotline}}, {{form_link}}, {{exam_date}}, {{zalo_link}}) hoặc hỏi lại người soạn.\n"
             + "\n".join(pending_lines)
         )
     return "KHO KIẾN THỨC BẮT BUỘC (nguồn trong repo backend/publishing/knowledge):\n\n" + "\n\n".join(chunks) + pending_block
@@ -284,12 +356,14 @@ def knowledge_task_for_draft_type(draft_type: str) -> str:
 def infer_task_type_from_text(text: str) -> str:
     """Nhận dạng loại việc từ câu người dùng nhập (chat), để chọn kiến thức phù hợp."""
     lowered = str(text or "").lower()
-    if any(k in lowered for k in ("kịch bản video", "video 30", "video ngắn", "reel", "video")):
-        return TASK_VIDEO_SCRIPT
+    # Ý định trả lời bình luận / kế hoạch tuần xét TRƯỚC video/reel
+    # (vd "trả lời bình luận về video", "kế hoạch tuần có 2 reel").
     if any(k in lowered for k in ("trả lời bình luận", "trả lời tin nhắn", "soạn trả lời", "phản hồi bình luận")):
         return TASK_COMMENT_REPLY
     if any(k in lowered for k in ("kế hoạch tuần", "lịch nội dung", "lịch đăng", "lên lịch tuần")):
         return TASK_WEEKLY_PLAN
+    if any(k in lowered for k in ("kịch bản video", "video 30", "video ngắn", "reel", "video")):
+        return TASK_VIDEO_SCRIPT
     return TASK_SOCIAL_POST
 
 

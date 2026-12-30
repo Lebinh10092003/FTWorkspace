@@ -4,6 +4,7 @@ kịch bản video qua chat (phiếu 30/12/2026)."""
 from __future__ import annotations
 
 import json
+import re
 from unittest.mock import patch
 
 from django.test import TestCase
@@ -12,6 +13,7 @@ from rest_framework.test import APIClient
 
 from authentication.models import UserProfile
 from .agent import (
+    approval_content_issues,
     generate_page_draft,
     set_content_variables,
 )
@@ -22,6 +24,8 @@ from .knowledge import (
     TASK_VIDEO_SCRIPT,
     TASK_WEEKLY_PLAN,
     build_knowledge_prompt_block,
+    infer_draft_type_from_text,
+    infer_task_type_from_text,
     knowledge_files_for_task,
     load_knowledge,
     max_prompt_chars,
@@ -32,6 +36,8 @@ from .prompts import (
     build_inbox_summary_prompt,
     build_page_draft_prompt,
     build_weekly_plan_prompt,
+    find_raw_template_variables,
+    parse_comment_reply_output,
 )
 from .quality import check_draft_quality
 
@@ -98,8 +104,109 @@ class KnowledgeBankTests(TestCase):
         for task in (TASK_SOCIAL_POST, TASK_VIDEO_SCRIPT, TASK_COMMENT_REPLY, TASK_WEEKLY_PLAN):
             block = build_knowledge_prompt_block(task)
             self.assertLess(len(block), 67000)
-            self.assertLess(len(block), 16000)
+            self.assertLess(len(block), 30000)
             self.assertIn("CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN", block)
+
+    def test_section_selection_keeps_key_rules_whole(self):
+        # tra-loi-binh-luan phải giữ trọn "Mẫu theo chủ đề"
+        reply_block = build_knowledge_prompt_block(TASK_COMMENT_REPLY)
+        self.assertIn("## 1. Mẫu theo chủ đề (nháp)", reply_block)
+        self.assertIn("Lệ phí bao nhiêu?", reply_block)
+        self.assertIn("Phúc khảo (khiếu nại điểm)", reply_block)
+        self.assertIn("## 2. Khi nào CHUYỂN NGƯỜI THẬT", reply_block)
+        # an-toan-phap-ly phải giữ trọn quy tắc dữ liệu học sinh ở mọi loại việc
+        for task in (TASK_SOCIAL_POST, TASK_VIDEO_SCRIPT, TASK_COMMENT_REPLY, TASK_WEEKLY_PLAN):
+            block = build_knowledge_prompt_block(task)
+            self.assertIn("## 2. Dữ liệu cá nhân học sinh", block)
+            self.assertIn("Không đăng tên đầy đủ, ảnh, video, điểm", block)
+            self.assertIn("Luật Bảo vệ dữ liệu cá nhân 91/2025", block)
+
+    def test_channel_sections_follow_channel_kind(self):
+        kind_section = {
+            PublishChannel.KIND_FACEBOOK_PAGE: "## 1. Facebook",
+            PublishChannel.KIND_MANUAL_FB_GROUP: "## 1. Facebook",
+            PublishChannel.KIND_MANUAL_ZALO_GROUP: "## 2. Zalo",
+            PublishChannel.KIND_ZALO_PERSONAL_GROUP: "## 2. Zalo",
+            PublishChannel.KIND_ZALO_OA: "## 2. Zalo",
+            PublishChannel.KIND_WEB_WEBHOOK: "## 3. Website",
+            PublishChannel.KIND_WEB_WORDPRESS: "## 3. Website",
+            PublishChannel.KIND_EMAIL_NEWSLETTER: "## 3. Website",
+        }
+        all_sections = ("## 1. Facebook", "## 2. Zalo", "## 3. Website")
+        for kind, expected in kind_section.items():
+            block = build_knowledge_prompt_block(TASK_SOCIAL_POST, channel_kind=kind)
+            self.assertIn("## 0. Khung chung", block, kind)
+            self.assertIn(expected, block, kind)
+            for other in all_sections:
+                if other != expected:
+                    self.assertNotIn(other, block, f"{kind} không được chứa {other}")
+
+    def test_hotline_and_pending_figures_never_enter_prompt_but_raw_file_kept(self):
+        raw = load_knowledge("thuong-hieu")
+        self.assertIn("0969 627 162", raw)
+        prompts = []
+        for kind in (
+            PublishChannel.KIND_FACEBOOK_PAGE,
+            PublishChannel.KIND_MANUAL_ZALO_GROUP,
+            PublishChannel.KIND_WEB_WORDPRESS,
+        ):
+            for draft_type in ("caption", "video_script"):
+                prompts.append(build_page_draft_prompt(
+                    PublishChannel(name="Kênh", kind=kind),
+                    draft_type,
+                    topic="FIMO",
+                    variables={},
+                    voice_notes=[],
+                ))
+        prompts.append(build_comment_reply_prompt("Hỏi lệ phí", None, variables={}))
+        prompts.append(build_weekly_plan_prompt("Tuần tới", variables={}))
+        prompts.append(build_inbox_summary_prompt("Bình luận", None))
+        for prompt in prompts:
+            self.assertNotIn("0969 627 162", prompt)
+            self.assertNotIn("0969.627.162", prompt)
+            self.assertNotIn("0969627162", prompt)
+            self.assertIn("{{hotline}}", prompt)
+            for pending in ("107 huy chương", "20 cuộc thi", "97,5%", "273/280"):
+                self.assertNotIn(pending, prompt)
+            # Không còn biến một ngoặc kiểu {hotline}/{x}
+            self.assertIsNone(re.search(r"(?<!\{)\{[A-Za-z_][A-Za-z0-9_]*\}(?!\})", prompt))
+
+    def test_prompt_variables_are_double_brace(self):
+        prompt = build_comment_reply_prompt("Hỏi", None, variables={})
+        self.assertIn("{{hotline}}", prompt)
+        self.assertIn("{{zalo_link}}", prompt)
+        self.assertIn("{{form_link}}", prompt)
+        self.assertIn("{{exam_date}}", prompt)
+        weekly = build_weekly_plan_prompt("Tuần tới", variables={})
+        self.assertIn("{{biến}}", weekly)
+        self.assertNotIn("{biến}", weekly.replace("{{biến}}", ""))
+        video = build_page_draft_prompt(None, "video_script", topic="video", variables={}, voice_notes=[])
+        self.assertNotIn("{hotline}", video.replace("{{hotline}}", ""))
+
+    def test_intent_classification_prefers_comment_reply_and_weekly_plan_over_video(self):
+        self.assertEqual(infer_task_type_from_text("trả lời bình luận về video"), TASK_COMMENT_REPLY)
+        self.assertEqual(infer_task_type_from_text("kế hoạch tuần có 2 reel"), TASK_WEEKLY_PLAN)
+        self.assertEqual(infer_task_type_from_text("soạn kịch bản video 30s về kỳ thi"), TASK_VIDEO_SCRIPT)
+        self.assertEqual(infer_draft_type_from_text("kế hoạch tuần có 2 reel"), "weekly_plan")
+        self.assertEqual(infer_draft_type_from_text("soạn kịch bản video 30s"), "video_script")
+
+    def test_approval_blocks_every_raw_variable_form(self):
+        user = UserProfile.objects.create(email="duyet@fermat.vn", name="Duyet", role="EMPLOYEE")
+        plan = PostPlan.objects.create(
+            title="Tin",
+            base_content="Hotline {hotline}, zalo {{zalo}}, link {link_dang_ky}, ngày {ngay_thi}, biến {x}",
+            creator=user,
+        )
+        issues = " ".join(approval_content_issues(plan))
+        for token in ("{hotline}", "{{zalo}}", "{link_dang_ky}", "{ngay_thi}", "{x}"):
+            self.assertIn(token, issues)
+        self.assertEqual(
+            find_raw_template_variables("A {{hotline}} B {x} C {{form_link}}"),
+            ["{{hotline}}", "{x}", "{{form_link}}"],
+        )
+        plan.base_content = "Không còn biến"
+        plan.save(update_fields=["base_content"])
+        self.assertEqual(approval_content_issues(plan), [])
 
 
 class PromptKnowledgeInjectionTests(TestCase):
@@ -144,6 +251,24 @@ class PromptKnowledgeInjectionTests(TestCase):
         self.assertIn("9:16", prompt)
         self.assertIn("phụ đề", prompt)
         self.assertNotIn("Nguồn: lich-noi-dung.md", prompt)
+
+    def test_key_content_present_in_prompt_for_each_task_type(self):
+        prompts = {
+            "social": build_page_draft_prompt(self.channel, "caption", topic="FIMO", variables={}, voice_notes=[]),
+            "video": build_page_draft_prompt(self.channel, "video_script", topic="FIMO", variables={}, voice_notes=[]),
+            "comment": build_comment_reply_prompt("Hỏi lệ phí", self.channel, variables={}),
+            "inbox": build_inbox_summary_prompt("Hỏi lệ phí", self.channel),
+            "weekly": build_weekly_plan_prompt("Tuần tới", variables={}),
+        }
+        for label, prompt in prompts.items():
+            self.assertIn("Dữ liệu cá nhân học sinh", prompt, label)
+            self.assertIn("Không đăng tên đầy đủ, ảnh, video, điểm", prompt, label)
+            self.assertNotIn("0969 627 162", prompt, label)
+        self.assertIn("Mẫu theo chủ đề", prompts["comment"])
+        self.assertIn("Lệ phí bao nhiêu?", prompts["comment"])
+        self.assertIn("Mẫu theo chủ đề", prompts["inbox"])
+        self.assertIn("Mốc cuộc thi đã công bố", prompts["weekly"])
+        self.assertIn("Cấu trúc kịch bản (mẫu)", prompts["video"])
 
     def test_comment_reply_and_weekly_plan_prompts_get_their_knowledge(self):
         reply_prompt = build_comment_reply_prompt("Phúc khảo thế nào?", self.channel, variables={})
@@ -229,6 +354,53 @@ class QualityCheckerTests(TestCase):
         ids = {it["id"]: it for it in res["items"]}
         self.assertFalse(ids["A6_dates_have_source"]["passed"])
         self.assertFalse(ids["A7_fees_have_source"]["passed"])
+
+    def test_dates_and_fees_must_match_competition_in_draft(self):
+        # FIMO dùng ngày của FIEO -> trượt A6, cảnh báo rõ cho người duyệt
+        wrong_date = check_draft_quality(
+            title="Tin",
+            caption="FIMO đợt 3 thi ngày 07/03/2027.",
+            draft_type="caption",
+            variables={},
+        )
+        ids = {it["id"]: it for it in wrong_date["items"]}
+        self.assertFalse(ids["A6_dates_have_source"]["passed"])
+        self.assertIn("07/03/2027", ids["A6_dates_have_source"]["detail"])
+        self.assertIn("FIEO", ids["A6_dates_have_source"]["detail"])
+        self.assertIn("FIMO", ids["A6_dates_have_source"]["detail"])
+        self.assertIn("cảnh báo người duyệt", wrong_date["summary"].lower())
+
+        # FIEO dùng đúng ngày của FIEO -> đạt A6
+        right_date = check_draft_quality(
+            title="Tin",
+            caption="FIEO đợt 3 thi ngày 07/03/2027.",
+            draft_type="caption",
+            variables={},
+        )
+        ids = {it["id"]: it for it in right_date["items"]}
+        self.assertTrue(ids["A6_dates_have_source"]["passed"], ids["A6_dates_have_source"]["detail"])
+
+        # FIMO dùng lệ phí của FIMO -> đạt A7; SICO dùng 250.000đ của FIMO -> trượt A7
+        right_fee = check_draft_quality(
+            title="Tin",
+            caption="FIMO đợt 3 lệ phí 250.000đ/thí sinh.",
+            draft_type="caption",
+            variables={},
+        )
+        ids = {it["id"]: it for it in right_fee["items"]}
+        self.assertTrue(ids["A7_fees_have_source"]["passed"], ids["A7_fees_have_source"]["detail"])
+
+        wrong_fee = check_draft_quality(
+            title="Tin",
+            caption="SICO đợt 1 thi ngày 31/01/2027, lệ phí 250.000đ/thí sinh.",
+            draft_type="caption",
+            variables={},
+        )
+        ids = {it["id"]: it for it in wrong_fee["items"]}
+        self.assertTrue(ids["A6_dates_have_source"]["passed"], ids["A6_dates_have_source"]["detail"])
+        self.assertFalse(ids["A7_fees_have_source"]["passed"])
+        self.assertIn("SICO", ids["A7_fees_have_source"]["detail"])
+        self.assertIn("250000", ids["A7_fees_have_source"]["detail"])
 
     def test_video_script_structure_checked(self):
         ok = check_draft_quality(
@@ -336,6 +508,57 @@ class DraftSelfCheckWorkflowTests(TestCase):
         self.assertEqual(mock_ai.call_count, 1)
 
 
+    @patch("publishing.agent.execute_ai_command")
+    def test_revision_with_more_failures_is_rejected(self, mock_ai):
+        original_bad = json.dumps({
+            "title": "One Lesson",
+            "caption": "Học sinh Fermat là số 1 Việt Nam.",
+            "reel_script": "",
+            "hashtags": [],
+        })
+        worse = json.dumps({
+            "title": "One Lesson",
+            "caption": "Con chắc chắn đạt giải! Gọi 0988 777 666. Em Nguyễn Văn A đạt Vàng. Số 1 Việt Nam.",
+            "reel_script": "",
+            "hashtags": [],
+        })
+        mock_ai.side_effect = [original_bad, worse]
+        plan, _ = generate_page_draft(
+            self.channel, self.user, "one_lesson_a_day", topic="an toàn online"
+        )
+        self.assertEqual(mock_ai.call_count, 2)
+        plan.refresh_from_db()
+        self.assertEqual(plan.base_content, "Học sinh Fermat là số 1 Việt Nam.")
+        self.assertTrue(plan.quality_check["revisionAttempted"])
+        self.assertFalse(plan.quality_check["passed"])
+        self.assertLess(len(plan.quality_check["remainingFailures"]), 3)
+        self.assertIn("số 1", " ".join(plan.quality_check["remainingFailures"]).lower())
+
+    @patch("publishing.agent.execute_ai_command")
+    def test_revision_error_does_not_expose_raw_exception(self, mock_ai):
+        original_bad = json.dumps({
+            "title": "🔥 FIMO",
+            "caption": "Con chắc chắn đạt giải! Gọi 0988 777 666. Em Nguyễn Văn A đạt Vàng.",
+            "reel_script": "",
+            "hashtags": ["#FIMO"],
+        })
+        mock_ai.side_effect = [original_bad, RuntimeError("secret-internal-token-xyz")]
+        plan, _ = generate_page_draft(self.channel, self.user, "caption", topic="Đăng ký FIMO")
+        self.assertEqual(mock_ai.call_count, 2)
+        plan.refresh_from_db()
+        self.assertIn("revisionError", plan.quality_check)
+        self.assertNotIn("secret-internal-token-xyz", json.dumps(plan.quality_check, ensure_ascii=False))
+
+        # Qua API cũng không lộ str(exc) thô
+        mock_ai.side_effect = [original_bad, RuntimeError("secret-api-token-xyz")]
+        res = self.client.post(f"/api/publishing/channels/{self.channel.id}/draft/", {
+            "draftType": "caption",
+            "topic": "Đăng ký FIMO",
+        }, format="json")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        self.assertNotIn("secret-api-token-xyz", res.content.decode("utf-8"))
+
+
 class VideoScriptChatTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -412,6 +635,26 @@ class VideoScriptChatTests(TestCase):
         data = res.json()
         self.assertEqual(data["taskType"], "comment_reply")
         self.assertTrue(data["result"]["escalate"])
-        self.assertIn("phúc khảo", data["result"]["reply"])
+        # escalate=true: chỉ gắn cờ, xóa nội dung nháp trả lời
+        self.assertEqual(data["result"]["reply"], "")
+        self.assertEqual(data["result"]["reason"], "Khiếu nại điểm")
         prompt = mock_ai.call_args[0][0]
         self.assertIn("tra-loi-binh-luan.md", prompt)
+
+    def test_parse_comment_reply_clears_reply_only_when_escalate(self):
+        escalated = parse_comment_reply_output(json.dumps({
+            "reply": "Nháp không được dùng",
+            "flags": ["needs_action"],
+            "escalate": True,
+            "reason": "Khiếu nại điểm",
+        }))
+        self.assertTrue(escalated["escalate"])
+        self.assertEqual(escalated["reply"], "")
+        self.assertEqual(escalated["flags"], ["needs_action"])
+        normal = parse_comment_reply_output(json.dumps({
+            "reply": "Chào bạn, Fermat hỗ trợ ạ.",
+            "flags": [],
+            "escalate": False,
+            "reason": "",
+        }))
+        self.assertEqual(normal["reply"], "Chào bạn, Fermat hỗ trợ ạ.")

@@ -1,72 +1,32 @@
-# KẾT QUẢ — Nạp kho kiến thức vào Agent truyền thông (backend/publishing)
+# KẾT QUẢ — Sửa 9 lỗi review việc nạp kiến thức Agent truyền thông
 
-Ngày: 30/12/2026. Phạm vi: `backend/publishing` (backend + migration), `src/components/publishing` (thẻ nháp + chat), file báo cáo này. Không đụng module khác.
+Ngày: 30/12/2026. Làm tiếp trong repo `ops/jobs/30060547-hq/repo`, sửa theo `../REVIEW.md`, không làm ngoài danh sách.
 
-## Đã làm gì / file nào đổi
+## File đã đổi
+- `backend/publishing/knowledge.py`
+- `backend/publishing/prompts.py`
+- `backend/publishing/agent.py`
+- `backend/publishing/quality.py`
+- `backend/publishing/test_knowledge_quality.py`
+- `KET-QUA.md`
 
-### 1. Kho kiến thức trong repo
-- Thêm `backend/publishing/knowledge/` gồm đúng các file từ `~/hermes-workspace/projects/ft-workspace/kien-thuc/`:
-  `INDEX.md`, `thuong-hieu.md`, `noi-dung-theo-kenh.md`, `lich-noi-dung.md`, `video.md`, `an-toan-phap-ly.md`, `tra-loi-binh-luan.md`, `tieu-chi-chat-luong.md`.
-- **Không** chép `YEU-CAU-TRO-LY.md`. Các mục `CHỜ CHỦ` giữ nguyên văn, không tự điền số liệu (đã `diff -rq` với thư mục nguồn: chỉ khác đúng file YEU-CAU bị loại).
+Không tạo file mới (không có file nào cần `git add -N`).
 
-### 2. Nạp kiến thức vào agent theo loại việc
-- Thêm `backend/publishing/knowledge.py`:
-  - `knowledge_files_for_task()` ánh xạ:
-    - `social_post` = thuong-hieu + noi-dung-theo-kenh + an-toan-phap-ly + tieu-chi-chat-luong
-    - `video_script` = social_post + video
-    - `comment_reply` = thuong-hieu + an-toan-phap-ly + tra-loi-binh-luan + tieu-chi-chat-luong
-    - `weekly_plan` = thuong-hieu + noi-dung-theo-kenh + lich-noi-dung + an-toan-phap-ly + tieu-chi-chat-luong
-  - Chọn đoạn theo thứ tự ưu tiên mục (##), giới hạn ngân sách chữ từng file ~2.200–2.600 ký tự và tổng ~9.000–12.000 ký tự (khối thực tế 11–14KB thay vì nhồi 67KB).
-  - Ghép khối `KHO KIẾN THỨC BẮT BUỘC` + khối `CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN` (nhắc tuyệt đối không bịa hotline, lệ phí, ngày thi, địa chỉ, số liệu; giữ `{{biến}}` và hỏi lại người soạn).
-  - `infer_task_type_from_text()` / `infer_draft_type_from_text()` nhận diện yêu cầu chat kiểu "soạn kịch bản video 30s…".
-- Sửa `backend/publishing/prompts.py`:
-  - `build_page_draft_prompt()` chèn khối kiến thức theo loại bản nháp; thêm quy tắc 5–7 về kho kiến thức/CHỜ CHỦ/checklist.
-  - Thêm loại bản nháp `video_script` (cấu trúc bắt buộc `HOOK (0-3 giây)` → `THÂN` → `CTA`, 9:16, logo, phụ đề theo video.md) và `weekly_plan`.
-  - Thêm `build_comment_reply_prompt()` (chỉ soạn nháp, có `escalate`, không tự gửi), `parse_comment_reply_output()`, `build_weekly_plan_prompt()`, `parse_weekly_plan_output()`.
-  - `build_inbox_summary_prompt()` nạp tri thức `tra-loi-binh-luan` để gắn cờ đúng trường hợp chuyển người thật, vẫn giữ quy tắc KHÔNG soạn câu trả lời.
-- Sửa `backend/publishing/agent.py`:
-  - `generate_page_draft()` gọi tự chấm sau khi soạn; nếu trượt mục bắt buộc thì gọi AI sửa đúng **1 lần**; còn lỗi thì lưu lý do vào `Plan.quality_check["remainingFailures"]` và `Plan.meta_notes`.
-  - Thêm `draft_comment_reply()`, `generate_weekly_plan()`, `agent_chat()`.
-- Sửa `backend/publishing/models.py` + migration `0006_postplan_quality_check_draft_types.py`: thêm `PostPlan.quality_check` (JSONField) và choices `video_script`, `weekly_plan`.
-- Sửa `backend/publishing/views.py`, `urls.py`:
-  - `_serialize_plan()` trả `qualityCheck`/`quality_check`; response soạn nháp trả thêm `qualityCheck`.
-  - Thêm `POST /api/publishing/agent/chat/` (chọn loại việc theo câu lệnh; không cần chọn kênh cho kịch bản video; vẫn kiểm quyền kênh nếu có `channelId`).
-  - `channels/<id>/draft/` nhận `draftType=video_script`; nếu thiếu `draftType` mà chủ đề có "kịch bản video" thì tự nhận `video_script`.
+## Đã làm / đối chiếu từng mục
 
-### 3. Tự chấm checklist chất lượng
-- Thêm `backend/publishing/quality.py` — `check_draft_quality()` kiểm các mục BẮT BUỘC từ `tieu-chi-chat-luong.md`:
-  - A: hứa kết quả/giải thưởng; "nhất/số 1/duy nhất" và số liệu chung chung; số % không có trong kho / số đang CHỜ CHỦ (107 huy chương, 20 cuộc thi, 97,5%); hotline/SĐT phải khớp biến cấu hình, chặn số cũ 0917 424 226 và "phím 2"; link phải thuộc kênh chính thức/biến; ngày thi/mốc thời gian phải có nguồn (kho kiến thức, biến `exam_date`, chủ đề); lệ phí phải có trong kiến thức; không bịa lời trích dẫn.
-  - B: từ ngữ nội bộ (Dev, Trợ lý AI, prompt…); One Lesson a Day không kêu gọi đăng ký/link form.
-  - C: bài đăng ký/cuộc thi có CTA, ngày thi, hotline, link form, hashtag; kịch bản video có Hook/Thân/CTA.
-  - D: không nêu tên học sinh (khi chưa có đồng ý), không email cá nhân/email cũ; ghi chú biến chưa điền.
-- Kết quả lưu `PostPlan.quality_check`, hiển thị trong thẻ nháp (nhãn ĐẠT/KHÔNG ĐẠT, số mục bắt buộc, danh sách từng mục, lý do còn lại; báo "đã thử sửa 1 lần").
-- Sửa `src/components/publishing/publishingTypes.ts`, `publishingService.ts`, `CommunicationAgentPanel.tsx`:
-  - kiểu `QualityCheck`, `PostPlan.quality_check/meta_notes`, `AgentDraftType` thêm `video_script`, option soạn "Kịch bản video ngắn 30s";
-  - thẻ nháp hiển thị khối "Tự chấm checklist";
-  - thêm ô "Chat với agent truyền thông" (chọn Page/Group + gõ "soạn kịch bản video 30s về kỳ thi", gọi `/agent/chat/`, tự chuyển sang Hàng chờ duyệt).
-
-### 4. Test
-- Thêm `backend/publishing/test_knowledge_quality.py` — **18 test**:
-  - Kho kiến thức: file đã chép, không có YEU-CAU, giữ CHỜ CHỦ; ánh xạ file theo loại việc; độ dài trích đoạn có giới hạn.
-  - Prompt: đúng mảnh kiến thức theo loại việc (social/video/comment reply/inbox/weekly plan); video có "Cấu trúc kịch bản (mẫu)", HOOK/CTA/9:16/phụ đề; không lẫn kiến thức loại khác; giữ `{{hotline}}`.
-  - Checker: bài đạt qua; bắt hứa kết quả, hotline bịa/số cũ, tên học sinh, sai giọng (One Lesson CTA, từ nội bộ, "số 1"), email cũ, số liệu/ngày/lệ phí/link bịa; kịch bản video thiếu Hook/Thân/CTA.
-  - Workflow: AI trả bài vi phạm rồi bài tốt → sửa 1 lần và đạt; vẫn vi phạm → chỉ gọi 2 lần (1 lần sửa), lưu lý do vào `meta_notes`; API trả `qualityCheck`.
-  - Chat: "soạn kịch bản video 30s về kỳ thi" → `draft_type=video_script`, `reel_script` có HOOK/THÂN/CTA, prompt có video.md; chạy được cả khi không chọn kênh; chat trả lời bình luận chỉ soạn nháp + `escalate`.
-
-## Đối chiếu từng tiêu chí "Xong"
-
-| Mục phiếu | Kết quả | Bằng chứng |
+| Mục | Kết quả | Đã làm gì / bằng chứng |
 |---|---|---|
-| 1. Sao chép kiến thức vào `backend/publishing/knowledge/*.md`, bỏ YEU-CAU, giữ nguyên CHỜ CHỦ | **ĐẠT** | 8 file .md trong `backend/publishing/knowledge/`; `diff -rq` chỉ khác YEU-CAU-TRO-LY.md ở nguồn; test `test_knowledge_files_copied_without_request_sheet_and_keep_cho_cho` |
-| 2. Ghép kiến thức theo loại việc, giới hạn độ dài, không bịa khi CHỜ CHỦ | **ĐẠT** | `knowledge.py` `TASK_FILES`, `build_knowledge_prompt_block`; prompt ~11–14KB khối kiến thức (test `test_excerpt_is_bounded_not_full_67kb`, `test_*_prompt_*`); khối `CHỜ CHỦ — KHÔNG ĐƯỢC TỰ ĐIỀN` trong mọi prompt |
-| 3. Tự chấm checklist BẮT BUỘC, sửa 1 lần, ghi lý do còn lại vào nháp, hiển thị thẻ nháp | **ĐẠT** | `quality.py`, `generate_page_draft`, `PostPlan.quality_check`, `meta_notes`, khối tự chấm trong `CommunicationAgentPanel.tsx`; test `DraftSelfCheckWorkflowTests` |
-| 4. Test mock bài vi phạm bị bắt, bài đạt qua, prompt đúng mảnh, test cũ đạt, chat kịch bản video 30s đúng hook/thân/CTA | **ĐẠT** | `test_knowledge_quality` 18 test; toàn module `publishing`: **Ran 100 tests — OK** (82 cũ + 18 mới); `VideoScriptChatTests` |
-| 5. Test publishing đạt, tsc/lint sạch, KET-QUA liệt kê file + số test + việc chưa làm được | **ĐẠT** | `python manage.py test publishing` → 100 OK; `npm run lint` exit 0 (tsc + eslint, 0 errors; còn 829 warnings có sẵn của repo) |
+| 1 (Cao). Thống nhất biến `{{ten}}`; checker duyệt chặn mọi biến thô | **ĐẠT** | `knowledge.py`: khi ghép excerpt/pending đổi mọi `{ten}` thành `{{ten}}`; `prompts.py`: sửa mọi chỗ hướng dẫn/khung mẫu sang `{{hotline}}`, `{{zalo_link}}`, `{{form_link}}`, `{{exam_date}}`, `{{biến}}`; thêm `find_raw_template_variables()` bắt cả `{x}` và `{{x}}`. `agent.py:approval_content_issues()` dùng hàm này chặn mọi biến thô còn sót (không chỉ 4 biến cấu hình). Test: `test_prompt_variables_are_double_brace`, `test_approval_blocks_every_raw_variable_form`, `test_hotline_and_pending_figures_never_enter_prompt_but_raw_file_kept` (quét prompt không còn biến một ngoặc). |
+| 2 (Cao). Chọn mục `##` có chủ đích, không cắt giữa quy tắc | **ĐẠT** | `get_file_excerpt()` chỉ nhận trọn từng mục `##` nếu vừa ngân sách, không cắt giữa mục; bỏ mục `CHỜ CHỦ`/`Nguồn` khỏi excerpt (đã có khối riêng). Nâng ngân sách file/tổng (`DEFAULT_TOTAL_BUDGET=30000`). `tra-loi-binh-luan` ưu tiên "Mẫu theo chủ đề" trước, giữ trọn mục; `an-toan-phap-ly` ưu tiên "Dữ liệu cá nhân" trước, giữ trọn quy tắc. Test: `test_section_selection_keeps_key_rules_whole`, `test_key_content_present_in_prompt_for_each_task_type` (kiểm "Mẫu theo chủ đề", "Lệ phí bao nhiêu?", "Phúc khảo (khiếu nại điểm)", "Không đăng tên đầy đủ, ảnh, video, điểm", "Luật Bảo vệ dữ liệu cá nhân 91/2025" trong prompt từng loại việc). |
+| 3 (Cao). `noi-dung-theo-kenh` chọn mục theo `channel.kind` | **ĐẠT** | `knowledge.py` thêm `_CHANNEL_SECTION_BY_KIND`, lọc mục Facebook/Zalo/Website theo kind (có bí danh ngắn `facebook`/`zalo`/`website`, `email_newsletter` dùng Website, kind lạ chỉ lấy Khung chung/Tần suất/Ví dụ). `build_page_draft_prompt()` truyền `channel.kind`. Test: `test_channel_sections_follow_channel_kind` kiểm facebook_page/manual_facebook_group → chỉ Facebook; manual_zalo_group/zalo_personal_group/zalo_oa → chỉ Zalo; web_webhook/web_wordpress/email → chỉ Website; không lẫn mục kênh khác. |
+| 4 (Vừa). Hotline `0969 627 162` và số liệu CHỜ CHỦ không vào prompt | **ĐẠT** | `_sanitize_knowledge_text()` thay hotline (mọi dạng dấu cách/chấm) bằng `{{hotline}}`, thay 20 cuộc thi/14 môn, 107 huy chương Vàng, 97,5%, 273/280 thành `[số liệu CHỜ CHỦ]`, áp cho cả excerpt và pending; file gốc trong `knowledge/*.md` giữ nguyên. Test: `test_hotline_and_pending_figures_never_enter_prompt_but_raw_file_kept` (file gốc còn `0969 627 162`; prompt caption/video/comment/weekly/inbox không còn hotline và số liệu CHỜ CHỦ; có `{{hotline}}`). |
+| 5 (Vừa). Phân loại ý định xét trả lời bình luận / kế hoạch tuần trước video/reel | **ĐẠT** | `infer_task_type_from_text()` đổi thứ tự: comment reply → weekly plan → video/reel. Test: `test_intent_classification_prefers_comment_reply_and_weekly_plan_over_video` với "trả lời bình luận về video" → `comment_reply`, "kế hoạch tuần có 2 reel" → `weekly_plan`, "soạn kịch bản video 30s về kỳ thi" → `video_script`. |
+| 6 (Vừa). `escalate=true` xóa `reply` | **ĐẠT** | `parse_comment_reply_output()` trả `reply=""` khi `escalate` true (giữ flags/reason); prompt comment reply yêu cầu để `reply` rỗng khi escalate. Test: `test_parse_comment_reply_clears_reply_only_when_escalate`, `test_chat_comment_reply_drafts_without_sending` (escalate true → reply rỗng). |
+| 7 (Vừa). `quality.py`: ngày/lệ phí phải khớp đúng cuộc thi nhắc trong bài | **ĐẠT** | `quality.py` dựng `_competition_sources()` từ kho kiến thức (bảng markdown + mệnh đề có mã cuộc thi), tách nguồn ngày/lệ phí theo từng mã; A6/A7 chỉ cho phép ngày/lệ phí của chính cuộc thi có trong bài (vẫn cho `exam_date`/chủ đề), không khớp thì trượt kèm cảnh báo nêu rõ ngày/mức tiền thuộc cuộc thi nào và "cảnh báo người duyệt cần đối chiếu". Test: `test_dates_and_fees_must_match_competition_in_draft` (FIMO dùng ngày FIEO 07/03/2027 → A6 trượt, nêu FIEO/FIMO; FIEO đúng ngày → đạt; FIMO lệ phí 250.000đ → đạt A7; SICO dùng 250.000đ → A7 trượt nêu SICO). |
+| 8 (Thấp). `generate_page_draft`: chỉ nhận bản sửa khi ít lỗi hơn; `revisionError` không lưu `str(exc)` thô | **ĐẠT** | `agent.py`: so sánh số lỗi bắt buộc của bản sửa với bản đầu, chỉ thay khi ít hơn; khi lỗi gọi AI sửa thì lưu `revisionError` cố định "Không sửa được bản nháp tự động; giữ bản nháp đầu.", log chỉ tên loại lỗi. Test: `test_revision_with_more_failures_is_rejected`, `test_revision_error_does_not_expose_raw_exception` (kiểm cả `plan.quality_check` và response API không chứa chuỗi exception). |
+| 9. Test publishing đạt, tsc/lint sạch, `git add -N` file mới, KET-QUA liệt kê từng mục | **ĐẠT một phần (ghi rõ)** | Test: `/tmp/ftvenv/bin/python backend/manage.py test publishing --keepdb` → **111 tests OK** (System check no issues). `npm run lint`: 3 script check (`check:dialogs`, `check:email-renderers`, `check:document-types`) đều OK; bước `tsc --noEmit` không chạy được trong worktree này vì `node_modules` của repo là thư mục rỗng, không có `tsc`/`eslint` (lỗi `sh: 1: tsc: not found`, exit 127). Không sửa file frontend/TS nào. Không có file mới nên không cần `git add -N`. |
 
-## Chỗ chưa chắc / việc chưa làm được
-
-- Checker là bộ quy tắc heuristic (regex/so khớp kho kiến thức), không phải AI chấm ngữ nghĩa: câu hứa kết quả diễn đạt lạ, tên học sinh không theo mẫu "em/học sinh + Họ Tên", hay số liệu không nằm trong mẫu regex có thể lọt. Khi trượt vẫn chỉ là cảnh báo trong thẻ nháp, chị Phương quyết định duyệt/không.
-- Mục E (trình bày) chỉ ghi nhận, không làm trượt (đúng thiết kế checklist: E là [NÊN]).
-- `weekly_plan` có backend (kiến thức + prompt + chat) nhưng chưa có nút chọn riêng trong hộp thoại soạn nháp (UI chỉ thêm `video_script`); gọi qua chat "lập kế hoạch tuần…" sẽ trả kế hoạch dạng văn bản, không tạo PostPlan.
-- Chưa có test frontend tự động (chỉ chạy `tsc --noEmit` + `eslint`); thẻ nháp/ô chat mới được kiểm qua kiểu dữ liệu và lint, chưa bấm thử trên trình duyệt trong môi trường này.
-- Kết quả `quality_check` lưu lúc soạn nháp không tự chấm lại khi chị Phương sửa tay nội dung trên thẻ nháp (cần bấm soạn lại hoặc chấp nhận là kết quả của bản AI).
+## Chỗ chưa chắc / lưu ý
+- `npm run lint` chưa chạy trọn được `tsc`/`eslint` do thiếu dependency trong `node_modules` của worktree (môi trường, không phải lỗi code); các bước check script đều đạt, backend test đạt 111/111.
+- Bộ đọc `_competition_sources()` lấy nguồn từ chính các file kiến thức hiện có; nếu sau này thêm cuộc thi/mốc mới vào file, cần kiểm lại cách gắn mã–ngày–lệ phí (hiện nhận diện theo mã cuộc thi trong bảng/mệnh đề, có thể gắn cả ngày nhắc hạn nếu cùng câu với mã).
+- Bản sửa `generate_page_draft` so theo số mục bắt buộc trượt; nếu bản sửa đổi lỗi này lấy lỗi khác cùng số lượng thì giữ bản đầu (đúng yêu cầu "chỉ nhận khi ít lỗi hơn").

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from functools import lru_cache
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .knowledge import (
     TASK_SOCIAL_POST,
@@ -211,6 +212,136 @@ def _extract_amounts(text: str) -> List[str]:
     for match in re.finditer(r"\b(\d[\d.,]*)\s*(?:nghìn|nghin)\b", text, re.IGNORECASE):
         amounts.append(_normalize_amount(match.group(1)) + "000")
     return amounts
+
+
+_COMPETITION_CODES = (
+    "FIAIO",
+    "SIFKO",
+    "SIGKO",
+    "SIMAO",
+    "SIEIO",
+    "SIAIO",
+    "SILSO",
+    "SIChO",
+    "SIPhO",
+    "FIMO",
+    "FIEO",
+    "FISO",
+    "SICO",
+    "SIMO",
+    "SIEO",
+    "SISO",
+    "SIBO",
+    "AYSBC",
+    "WAICY",
+)
+_COMPETITION_RE = re.compile(
+    r"(?<![A-Za-z0-9])(" + "|".join(sorted(_COMPETITION_CODES, key=len, reverse=True)) + r")(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
+
+def _detect_competitions(text: str) -> List[str]:
+    """Các mã cuộc thi được nhắc trong text (giữ thứ tự xuất hiện)."""
+    found: List[str] = []
+    for match in _COMPETITION_RE.finditer(str(text or "")):
+        code = match.group(1).upper()
+        if code not in found:
+            found.append(code)
+    return found
+
+
+@lru_cache(maxsize=1)
+def _competition_sources() -> Tuple[Dict[str, Tuple[str, ...]], Dict[str, Tuple[str, ...]]]:
+    """Tra nguồn ngày/lệ phí theo ĐÚNG cuộc thi từ kho kiến thức.
+
+    Trả về (dates_by_competition, fees_by_competition); mỗi giá trị là tuple
+    các ngày dạng dd/mm/yyyy hoặc mức tiền đã chuẩn hoá (vd '250000').
+    """
+    dates_map: Dict[str, Set[str]] = {}
+    fees_map: Dict[str, Set[str]] = {}
+
+    def add(codes: Iterable[str], dates: Iterable[str], fees: Iterable[str]) -> None:
+        dates = list(dates)
+        fees = list(fees)
+        for code in codes:
+            if dates:
+                dates_map.setdefault(code, set()).update(dates)
+            if fees:
+                fees_map.setdefault(code, set()).update(fees)
+
+    for name in _ALL_KNOWLEDGE_FILES:
+        for raw_line in load_knowledge(name).splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            # Bảng markdown: cột đầu là cuộc thi, các cột sau là mốc/lệ phí của cuộc thi đó.
+            if line.startswith("|") and line.count("|") >= 2:
+                cells = [cell.strip() for cell in line.strip("|").split("|")]
+                if len(cells) < 2:
+                    continue
+                codes = _detect_competitions(cells[0])
+                if not codes:
+                    continue
+                rest = " | ".join(cells[1:])
+                add(codes, _extract_dates(rest), _extract_amounts(rest))
+                continue
+            for clause in re.split(r"[;]", line):
+                if not clause.strip():
+                    continue
+                context: List[str] = []
+                clause_codes = _detect_competitions(clause)
+                colon_branch = None
+                for colon_match in re.finditer(r":\s", clause):
+                    before_colon = clause[: colon_match.start()]
+                    after_colon = clause[colon_match.end():]
+                    tail_match = re.search(r"(?:^|[.;>(])\s*([^.;>(]*)$", before_colon)
+                    prefix_segment = tail_match.group(1) if tail_match else before_colon
+                    prefix_codes = _detect_competitions(prefix_segment)
+                    if (
+                        prefix_codes
+                        and not _extract_dates(prefix_segment)
+                        and not _extract_amounts(prefix_segment)
+                    ):
+                        colon_branch = (after_colon, prefix_codes)
+                        break
+                if colon_branch:
+                    after_colon, prefix_codes = colon_branch
+                    after_dates = _extract_dates(after_colon)
+                    after_fees = _extract_amounts(after_colon)
+                    if after_dates or after_fees:
+                        context = prefix_codes
+                        for item in re.split(r",", after_colon):
+                            item_codes = _detect_competitions(item)
+                            if item_codes:
+                                context = item_codes
+                            add(
+                                context,
+                                _extract_dates(item),
+                                _extract_amounts(item),
+                            )
+                        continue
+                context = clause_codes or context
+                if not context:
+                    continue
+                # Một mệnh đề có nhiều mục ngăn bằng dấu phẩy: gán theo từng mục.
+                for item in re.split(r",", clause):
+                    item_codes = _detect_competitions(item)
+                    if item_codes:
+                        context = item_codes
+                    add(
+                        context,
+                        _extract_dates(item),
+                        _extract_amounts(item),
+                    )
+    return (
+        {code: tuple(sorted(values)) for code, values in dates_map.items()},
+        {code: tuple(sorted(values)) for code, values in fees_map.items()},
+    )
+
+
+def _describe_competition_owners(value: str, mapping: Dict[str, Tuple[str, ...]]) -> List[str]:
+    return sorted(code for code, values in mapping.items() if value in values)
 
 
 def _find_student_names(text: str) -> List[str]:
@@ -426,30 +557,66 @@ def check_draft_quality(
         "" if not bad_urls else "Link không có trong cấu hình/kênh chính thức: " + ", ".join(sorted(set(bad_urls))),
     ))
 
-    # Ngày thi / mốc thời gian phải có nguồn (kho kiến thức hoặc biến exam_date hoặc chủ đề)
-    allowed_dates = set(_extract_dates(corpus))
+    # Ngày thi / mốc thời gian chỉ có nguồn khi khớp ĐÚNG cuộc thi nhắc trong bài.
+    comp_dates, comp_fees = _competition_sources()
+    draft_competitions = _detect_competitions(combined) or _detect_competitions(topic)
+    allowed_dates: Set[str] = set()
+    for code in draft_competitions:
+        allowed_dates.update(comp_dates.get(code, ()))
     for extra in (vars_map.get("exam_date", ""), topic, extra_context):
         allowed_dates.update(_extract_dates(extra))
     draft_dates = _extract_dates(combined)
     bad_dates = [d for d in draft_dates if d not in allowed_dates]
+    date_notes = []
+    for date in sorted(set(bad_dates)):
+        owners = _describe_competition_owners(date, comp_dates)
+        if owners and draft_competitions:
+            date_notes.append(
+                f"{date} (ngày thuộc {', '.join(owners)}, không khớp {', '.join(draft_competitions)} trong bài — cảnh báo người duyệt cần đối chiếu)"
+            )
+        elif owners:
+            date_notes.append(
+                f"{date} (ngày thuộc {', '.join(owners)}; bài chưa nêu cuộc thi khớp — cảnh báo người duyệt)"
+            )
+        else:
+            date_notes.append(date)
     items.append(_item(
         "A6_dates_have_source",
         "A",
-        "Ngày thi/mốc thời gian có nguồn hoặc đúng biến cấu hình",
+        "Ngày thi/mốc thời gian có nguồn và khớp đúng cuộc thi nhắc trong bài",
         not bad_dates,
-        "" if not bad_dates else "Ngày không có trong kho kiến thức/biến cấu hình: " + ", ".join(sorted(set(bad_dates))),
+        "" if not bad_dates else "Ngày không có nguồn khớp cuộc thi trong bài: " + ", ".join(date_notes),
     ))
 
-    # Lệ phí nêu ra phải có trong kho kiến thức
+    # Lệ phí nêu ra chỉ có nguồn khi khớp ĐÚNG cuộc thi nhắc trong bài.
     amounts = _extract_amounts(combined)
-    corpus_amounts = set(_extract_amounts(corpus))
-    bad_amounts = [a for a in amounts if a not in corpus_amounts]
+    allowed_fees: Set[str] = set()
+    for code in draft_competitions:
+        allowed_fees.update(comp_fees.get(code, ()))
+    bad_amounts = [a for a in amounts if a not in allowed_fees]
+    fee_notes = []
+    for amount in sorted(set(bad_amounts)):
+        owners = _describe_competition_owners(amount, comp_fees)
+        display = (
+            f"{int(amount):,}".replace(",", ".") + "đ" if amount.isdigit() else amount
+        )
+        label = f"{display} ({amount})"
+        if owners and draft_competitions:
+            fee_notes.append(
+                f"{label} (mức tiền chỉ có ở {', '.join(owners)}, không khớp {', '.join(draft_competitions)} trong bài — cảnh báo người duyệt cần đối chiếu)"
+            )
+        elif owners:
+            fee_notes.append(
+                f"{label} (mức tiền chỉ có ở {', '.join(owners)}; bài chưa nêu cuộc thi khớp — cảnh báo người duyệt)"
+            )
+        else:
+            fee_notes.append(label)
     items.append(_item(
         "A7_fees_have_source",
         "A",
-        "Lệ phí/mức tiền nêu ra có trong kiến thức",
+        "Lệ phí/mức tiền nêu ra có nguồn và khớp đúng cuộc thi nhắc trong bài",
         not bad_amounts,
-        "" if not bad_amounts else "Mức tiền không có trong kho kiến thức: " + ", ".join(sorted(set(bad_amounts))),
+        "" if not bad_amounts else "Mức tiền không có nguồn khớp cuộc thi trong bài: " + ", ".join(fee_notes),
     ))
 
     # Không bịa lời học sinh/phụ huynh/thầy cô
@@ -618,7 +785,11 @@ def check_draft_quality(
     ))
 
     # Biến chưa điền không được tự ý thay bằng số bịa: đã kiểm ở A4-A7; ghi chú thêm
-    placeholders = re.findall(r"\{\{[a-z_]+\}\}", lowered)
+    placeholders = re.findall(
+        r"\{\{[a-z_]+\}\}|(?<!\{)\{[a-z_]+\}(?!\})",
+        combined,
+        re.IGNORECASE,
+    )
     items.append(_item(
         "D3_placeholders_not_fabricated",
         "D",
