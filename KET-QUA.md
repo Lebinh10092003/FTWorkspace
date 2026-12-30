@@ -1,100 +1,162 @@
-# KẾT QUẢ — Sửa GĐ1b theo review (job 30022244-hq)
+# KẾT QUẢ — Hoàn thiện khung chat (nền job 30024110-hq)
 
-Phạm vi: làm tiếp bản GĐ1b của job `29110646-hq` trong repo `ops/jobs/30022244-hq/repo`, sửa các mục 2–8 của `REVIEW.md`, thêm test cho mục 4–5, chạy lại toàn bộ test publishing, lint/build frontend và Playwright. Không thêm tính năng ngoài phiếu; không sửa mẫu timer thật trên VPS, chỉ sửa mẫu trong báo cáo này.
+Nền: `ops/jobs/30024110-hq/repo` (kết quả thay khung chat bằng `@assistant-ui/react`), trên nền GĐ1b+review `ops/jobs/30022244-hq/repo`.
+Làm tiếp trên nhánh `task/job-30032217-hq` của worktree `ops/jobs/30032217-hq/repo`.
 
-## Đã làm gì / file nào đổi
+## Thư viện / phiên bản đã dùng (giữ nguyên từ nền)
 
-### Mang nền GĐ1b vào worktree hiện tại
-Repo của job này bắt đầu từ nhánh `task/job-30022244-hq` sạch (main `30ac0dc`), nên các file GĐ1b từ `ops/jobs/29110646-hq/repo` (kể cả file untracked) đã được chép sang trước khi sửa:
-- `backend/publishing/coordinator.py`, `management/commands/run_publishing_agent.py`, `migrations/0006_coordinator_assistant.py`, `test_agent_gd1b.py`
-- `scripts/run_e2e_gd1b.py`, `src/components/publishing/AssistantPanel.tsx`
-- các file GĐ1b đã sửa trong `backend/publishing/{agent,models,prompts,urls,views}.py` và `src/{App.tsx,components/publishing/...}`.
+- **`@assistant-ui/react@0.16.1`**, **`@assistant-ui/react-markdown@0.14.31`**, **`remark-gfm@4.0.1`**; runtime `useExternalStoreRuntime` nối API publishing (`/api/publishing/assistant/...`).
+- Phụ thuộc kéo theo: `nanoid@6.0.2` (engines `^22 || ^24 || >=26`, nằm dưới `@assistant-ui/core` và `assistant-stream`).
 
-### Sửa theo `REVIEW.md` mục 2–8
+## Các commit (theo đúng thứ tự yêu cầu)
 
-| Mục review | Đã sửa gì | File |
-|---|---|---|
-| **2. Câu lạ không lưu được** | Thêm `looks_like_rule_attempt`: câu có vẻ dặn quy tắc/ghi nhớ nhưng parser chưa nhận ra thì **không chuyển sang AI chat**, trả rõ “Em chưa lưu câu này thành quy tắc…” và hướng dẫn nói theo mẫu. Thêm `reply_claims_remembered`: nếu AI thường vẫn đáp “đã ghi nhớ/đã lưu” thì câu trả lời bị thay bằng thông báo “chưa lưu”. Prompt chat cũng cấm AI nói như đã lưu. | `backend/publishing/coordinator.py`, `backend/publishing/prompts.py` |
-| **3. Ra lệnh trong phiếu phải sửa được nháp đã soạn** | Prompt chỉ đạo trong phiếu nay kèm danh sách bản nháp đã soạn (`plan_id`, tiêu đề, kênh, nội dung) và yêu cầu trả `edits: [{plan_id, title, caption, reel_script}]`. Backend áp `edits` vào **đúng `PostPlan`/`PostVariant` đã có** (không tạo nháp mới, không duyệt/đăng). Nếu AI trả caption ở cấp ngoài cùng nhưng câu chỉ đạo là sửa/chỉnh (vd “sửa bài thứ 2 ngắn hơn”) thì áp vào nháp mục tiêu (`bài thứ N`, `#id`, `bài đầu/cuối`, `tất cả`) thay vì tạo nháp mới; chỉ khi yêu cầu “thêm/soạn thêm…” mới tạo nháp mới. Ghi `edited_plan_ids` vào kết quả phiếu. | `backend/publishing/prompts.py`, `backend/publishing/coordinator.py` |
-| **4. `event_key` chống trùng không nuốt lần gửi duyệt lại; thông báo không lan theo mô-đun** | `draft_submit` dùng `event_key=publishing_pending_draft_<id>_pending_<lần>` (đếm số thông báo đã gửi của nháp), nội dung cũng ghi “lần gửi duyệt N” để cơ chế chống trùng theo nội dung của `notify_workspace` không nuốt lần sau. Bỏ `target_modules=["social-dashboard"]` ở thông báo nháp chờ duyệt, thông báo hoàn thành phiếu và thông báo lịch định kỳ: chỉ gửi `target_emails` của người nhận (ADMIN vẫn thấy theo quyền sẵn có của `notification_visible_to`). | `backend/publishing/views.py`, `backend/publishing/coordinator.py` |
-| **5. Hủy phiếu / worker: cập nhật có điều kiện, không trùng, không kẹt `running`** | - `assistant_job_cancel`: `UPDATE ... WHERE status IN (queued,running)` có điều kiện; 0 dòng thì trả 400, không đè `done/cancelled`.<br>- Worker nhận phiếu bằng `UPDATE ... WHERE status=queued -> running` (claim có điều kiện, không chạy trùng).<br>- Mọi lần ghi tiến độ/trạng thái của worker dùng `_save_job_if_running` (`WHERE status=running`): hủy giữa chừng thì worker dừng, không ghi đè `cancelled`, không gửi chat/thông báo hoàn thành.<br>- `process_pending_jobs` thu hồi phiếu `running` quá `STALE_RUNNING_AFTER = 10 phút` (worker crash) về `queued`, đổi bước đang `running` thành `pending` rồi chạy tiếp.<br>- `add_message_to_job` (gửi chỉ đạo trong phiếu) cũng cập nhật có điều kiện `WHERE status != cancelled`, không đè phiếu vừa hủy.<br>- Nhánh lỗi exception chỉ cập nhật khi trạng thái còn `queued/running`, không đè `cancelled/done`. | `backend/publishing/views.py`, `backend/publishing/coordinator.py` |
-| **6. Lỗi 500 không trả `{exc}`** | `assistant_messages` khi exception chỉ `logger.exception(...)` và trả `{"error": "Không xử lý được tin nhắn lúc này, chị thử lại sau."}`; không lộ chi tiết hệ thống. | `backend/publishing/views.py` |
-| **7. Mẫu timer trong KET-QUA đối chiếu service thật** | Mục “Cài timer” bên dưới đã sửa theo `workspace-schedule-sync.service` và `workspace-django.service` trong repo (`/var/www/ft-workspace/backend`, User `workspace`, Group `www-data`, `EnvironmentFile=/var/www/ft-workspace/backend/.env`, `Environment=DJANGO_DB_PATH=/home/workspace/ft-workspace-data/workspace.sqlite3`, `ExecStart=/var/www/ft-workspace/.venv/bin/python manage.py ...`), đúng với `deploy.sh` (`VENV_DIR="$PROJECT_DIR/.venv"`). | `KET-QUA.md` |
-| **8. Ưu tiên quy tắc chủ kênh vs người soạn; parse bool đúng** | `get_agent_rules` trả nhóm quy tắc **chủ kênh trước**, rồi quy tắc người soạn; trong từng nhóm mới nhất trước, trùng nội dung chỉ giữ bản ưu tiên cao. Prompt soạn nháp ghi rõ thứ tự ưu tiên, mâu thuẫn thì quy tắc chủ kênh thắng. Thêm `_payload_bool`/`_coerce_bool` xử lý `"false"`, `"0"`, `"off"`, `"không"`… thành `False` (không còn `bool("false") == True`), áp cho PATCH quy tắc/lịch, tạo lịch, và các trường bool kênh/plan liên quan (`isShared`, `isActive`, `auto_generate_variants`). | `backend/publishing/agent.py`, `backend/publishing/prompts.py`, `backend/publishing/views.py` |
+| Commit | Nội dung |
+|---|---|
+| `8823f8f` | **Nền GĐ1b + sửa review** (agent truyền thông publishing: backend `coordinator.py`, API/UI GĐ1b, test, E2E GĐ1b) — commit riêng TRƯỚC |
+| `55b2832` | **FE thư viện chat**: thay khung chat tự dựng bằng `@assistant-ui/react` (AssistantPanel, index.css, package.json/lock, E2E assistant-ui) |
+| `ff49ea1` | **Backend chống trùng khi Thử lại** (`clientRequestId`): model `AssistantRequestLog` + migration 0007, sửa 2 endpoint messages, 6 test backend |
+| `2a03ddf` | **FE/E2E hoàn thiện**: Thử lại idempotent, bố cục mobile 390, thanh tiến độ phiếu, E2E thật (Enter/Shift+Enter/Sao chép/cuộn), ảnh viewport; chốt Node >=22 ở `deploy.sh` + `engines` |
+| (commit báo cáo này) | `KET-QUA.md` |
 
-### Test mới (`backend/publishing/test_agent_gd1b.py`, `ReviewFixTests`)
-1. `test_rule_attempt_not_saved_and_ai_claim_guard` — câu lạ “Nhớ kiểm tra lại tên trường giúp em” không lưu, trả “chưa lưu”, không gọi AI; AI trả “đã ghi nhớ” bị thay bằng “chưa lưu”.
-2. `test_follow_up_edits_existing_draft_in_place` — chỉ đạo “Sửa bài thứ 2 ngắn hơn nhé” + AI trả `edits` → sửa đúng nháp #2 tại chỗ, số `PostPlan` không tăng, vẫn `draft`, `edited_plan_ids` có #2, prompt có danh sách nháp.
-3. `test_follow_up_top_level_caption_with_edit_instruction_edits_target` — cùng câu chỉ đạo nhưng AI trả caption cấp ngoài → vẫn sửa nháp #2, không tạo nháp mới.
-4. `test_resubmit_notification_not_swallowed_and_targeted` — gửi duyệt 2 lần tạo 2 thông báo khác `event_key`; `target_modules` rỗng; người khác có mô-đun không thấy, người nhận thấy.
-5. `test_cancel_does_not_overwrite_done_and_works_conditionally` — cancel phiếu `done` trả 400 và giữ nguyên; phiếu `queued` hủy được.
-6. `test_worker_cancelled_mid_run_is_not_overwritten` — worker chạy giữa chừng bị hủy → trạng thái ở lại `cancelled`, không ghi chat/thông báo hoàn thành.
-7. `test_worker_no_duplicate_run_and_recovers_stale_running` — phiếu `running` còn mới không bị worker khác chạy; hai tham chiếu cùng phiếu `queued` chỉ một worker nhận; phiếu `running` quá 10 phút bị thu hồi và chạy tiếp tới `done`.
-8. `test_assistant_message_500_hides_exception` — lỗi 500 trả thông báo chung, không chứa chuỗi exception.
-9. `test_owner_rules_priority_and_string_false_bool_parsing` — quy tắc chủ kênh đứng trước quy tắc người soạn trong `get_agent_rules` và prompt; `{"isActive": "false"}` (PATCH quy tắc, PATCH/tạo lịch) thành `False`, `"true"` thành `True`.
-- Cập nhật test cũ: `test_draft_submit_notifies_workspace_pending_draft` tìm `event_key` theo tiền tố và kiểm `target_modules` rỗng; `test_long_job...` kiểm thông báo phiếu không có `target_modules` và không tới người khác có mô-đun.
+Backend publishing giữ nguyên so với nền ở commit `55b2832`; các thay đổi backend sau đó chỉ nằm trong commit `ff49ea1`.
 
-### E2E / ảnh
-- `scripts/run_e2e_gd1b.py`: đổi `VENV_PY` sang `/tmp/tv/bin/python`; thêm bước 3b gửi chỉ đạo “Sửa bài thứ 2 ngắn hơn nhé” trong phiếu qua giao diện, chạy worker (AI mock), thấy “Đã sửa bản nháp”, chụp `05-sửa-nháp-trong-phiếu-{1440px,390px}.png`.
-- Ảnh hiện có 5 mốc trong `docs/tasks/gd1b-screens/` (thư mục này bị `.gitignore` sẵn trong repo nên không đưa vào `result.patch`).
+## Đã làm gì
 
-## Đối chiếu tiêu chí “xong” của phiếu
+### 1. Test E2E thật (`scripts/run_e2e_assistant_ui.py`)
+- **Shift+Enter xuống dòng**: gõ `dòng một` + `Shift+Enter` + `dòng hai`; kiểm `textarea.value === "dòng một\ndòng hai"` và chưa có tin nào được gửi.
+- **Enter gửi**: gõ tin, bấm `Enter`; chờ ô nhập tự xoá, tin trả lời markdown (`<strong>`, `<ul><li>`) hiện ra.
+- **Bấm Sao chép**: bấm nút `aria-label="Sao chép tin nhắn"` của tin trả lời; bắt `navigator.clipboard.writeText` (grant quyền clipboard) và kiểm nội dung chép có `Chào chị Phương!`.
+- **Cuộn tự động khi tin dài**: gửi 3 tin dài (~350 ký tự) vào hội thoại; kiểm viewport có thanh cuộn (`scrollHeight > clientHeight`) và `scrollTop + clientHeight >= scrollHeight - 6`, tin cuối nằm trong tầm nhìn.
+- Chạy cho cả **sáng và tối**, 2 người dùng riêng (`phuong@fermat.vn`, `phuong.dark@fermat.vn`).
+
+### 2. "Thử lại" (onReload) không tạo trùng — idempotency bằng client request id
+- **Backend**: thêm model `AssistantRequestLog(user, scope, request_id, response)` với ràng buộc duy nhất `(user, scope, request_id)` (migration `0007_assistant_request_log`).
+  - `POST /api/publishing/assistant/messages/` và `POST /api/publishing/assistant/jobs/<id>/messages/` nhận `clientRequestId` (chấp nhận cả `client_request_id`/`requestId`/`request_id`).
+  - Lần đầu: giành khóa bằng 1 `INSERT` ngắn (không bọc transaction quanh lời gọi AI), xử lý xong lưu id các bản ghi (`userMessageId`, `assistantMessageId`, `ruleId`, `scheduleId`, `jobId`, hoặc `ackId`/`jobId`).
+  - Lần gửi lại cùng `clientRequestId`: **trả lại đúng kết quả cũ** (cùng phiếu/lịch/quy tắc/tin nhắn), không tạo bản ghi mới.
+  - Request cùng id đang xử lý dở: trả **409** kèm thông báo; quá 90 giây (tiến trình chết) thì cho xử lý lại.
+  - Nếu không gửi `clientRequestId` thì giữ hành vi cũ (không đổi các test/API sẵn có).
+- **Frontend**: `newClientRequestId()` tạo id cho từng lượt gửi (giữ trong `PendingTurn`); lần gửi đầu và mọi lần bấm "Thử lại" dùng **cùng một id** (`AssistantPanel.tsx` → `agentService.sendAssistantMessage(..., clientRequestId)` / `sendJobMessage(..., clientRequestId)`).
+- **Test backend** `AssistantRetryIdempotencyTests` (6 test): gửi lại cùng id cho phiếu (1 phiếu, 2 tin, 7 bước), lịch (1 lịch), quy tắc + chat (AI chỉ gọi 1 lần), chỉ đạo trong phiếu (1 bước follow-up, 2 tin), khác id/khác người dùng tách riêng, log đang xử lý → 409 và log quá hạn → xử lý lại.
+- **E2E thật cho kịch bản "server đã nhận nhưng mất phản hồi"**: route `route.fetch()` (request tới Django thật, trả 201) rồi `route.abort("failed")` để trình duyệt thấy lỗi mạng; bấm "Thử lại"; kiểm:
+  - request thử lại mang đúng cùng `clientRequestId` như lần đầu;
+  - API đọc lại: lịch tạo từ chat chỉ **1** (ngoài lịch mặc định), phiếu chỉ **1** (7 bước), tin nhắn người dùng/câu trả lời của lượt đó chỉ **1**;
+  - làm cho cả lịch (mốc 02) và phiếu (mốc 04).
+
+### 3. Bố cục mobile 390 & giao diện (`src/components/publishing/AssistantPanel.tsx`)
+- **FAB & thanh dưới không che ô nhập/nút Gửi**: panel trợ lý thêm `padding-bottom` mobile `pb-[calc(4rem+env(safe-area-inset-bottom,0px))]` (cùng đệm sẵn có của frame/publishing); chiều cao vùng tin nhắn mobile thu gọn (`max-h-[30vh] sm:max-h-[440px]`, chat trong phiếu `max-h-[135px]`) để hộp chat vừa vùng nhìn thấy; cuộn tới mốc phiếu ở cuối trang để phần đệm đưa ô nhập lên trên FAB/thanh dưới. E2E kiểm bằng hình học bounding box: không giao nhau giữa `textarea`/nút Gửi (chính) và nút Gửi chỉ đạo (phiếu) với 2 FAB (`Mở Trợ lý AI Workspace`, `Túi đồ`) và `nav[aria-label="Điều hướng tab dưới màn hình"]`.
+- **Placeholder không bị cắt**: rút gọn placeholder ô chỉ đạo trong phiếu thành `Hỏi lại/ra lệnh...`; E2E đo bề rộng chữ placeholder bằng canvas so với bề rộng khả dụng của `textarea` cho cả 2 ô nhập.
+- **Nút icon >= 40px**: size tường minh `40px` (`h-[40px] w-[40px]` / `min-h-[40px]`) cho Sao chép, Làm mới, đóng thông báo, bật/tắt–sửa–xoá quy tắc, tạm dừng–xoá lịch, Thử lại, Gửi, Thêm, Lưu, Hủy, Hủy phiếu (do root font 15px nên `h-10` chỉ ra 37.5px — đã đổi sang px). E2E quét mọi nút chỉ có icon trong `[data-testid="assistant-panel"]` khi hiển thị: rộng/cao >= 40px.
+- **Phiếu có THANH tiến độ**: component `JobProgress` (nhãn `n/total bước xong` + `%` + thanh `role="progressbar"`, `aria-valuemax=total`) hiện ở cả thẻ danh sách phiếu và chi tiết phiếu; E2E kiểm nhãn `0/7 bước xong`, `aria-valuemax=7` khi giao việc dài.
+- **Giờ gửi to + tương phản**: `text-[11px]` (trước 10px), màu `text-blue-50` trên bong bóng người dùng, `text-slate-600 dark:text-slate-300` trên bong bóng trợ lý; E2E đo `font-size >= 11px` và tỉ lệ tương phản >= 4.5 (tính luminance từ màu thực tế).
+- **Bỏ khoảng trống thừa ở chat ít tin**: bỏ `min-h-[560px]` của khung chat và `flex-1` kéo giãn viewport; hạ padding trạng thái rỗng; E2E kiểm sau 1 lượt trao đổi chiều cao khung chat < 560px.
+
+### 4. Ảnh Playwright (viewport, không full-page)
+- Chụp lại đủ **16 ảnh** tại `docs/tasks/assistant-ui-screens/` (4 mốc × 1440×900 / 390×844 × sáng/tối) bằng `page.screenshot(full_page=False)`:
+  `01-gui-tin-nhan-tra-loi-*`, `02-loi-mang-*`, `03-day-quy-tac-*`, `04-giao-viec-dai-phieu-*`.
+- Cuộn đúng khung cuộn (`<main>` trên desktop, window trên mobile) dưới header dính; ảnh desktop lẫn mobile không bị header dính che nội dung.
+- Lưu ý: `.gitignore` của dự án có `docs/tasks/*-screens/` nên các ảnh nằm trong working tree, không vào git diff (giống nền trước).
+
+### 5. Node build/deploy
+- **CI** (`.github/workflows/ci.yml`, job `frontend`): `actions/setup-node@v4` với **`node-version: '22'`**.
+- **Dockerfile**: `FROM node:22-alpine AS frontend-build`.
+- **Máy build/kiểm tra ở đây**: `node -v` = **v22.23.4**, `npm` = 10.9.9 (build/lint/tsc/E2E đều chạy Node 22).
+- **Deploy**: job `deploy` của CI không cài Node mà SSH sang VPS rồi chạy `deploy.sh` (chạy `npm ci` + `npm run build` trên VPS). Repo không ghi phiên bản Node của VPS; em không SSH VPS để kiểm (theo quy tắc).
+- Đã thêm chốt an toàn:
+  - `deploy.sh`: trước `npm ci` kiểm `node` major >= 22, nếu thấp hơn báo lỗi rõ và dừng sớm.
+  - `package.json` + root `package-lock.json`: `"engines": { "node": ">=22" }`.
+  - **Cần chủ kiểm trên VPS**: `node -v` phải >= 22 trước khi deploy (nanoid 6.0.2 yêu cầu `^22 || ^24 || >=26`); nếu VPS còn Node cũ, `deploy.sh` sẽ dừng với thông báo rõ thay vì build/hỏng giữa chừng.
+
+## File đã đổi (so với nền GĐ1b `8823f8f`)
+
+- `backend/publishing/models.py`: thêm `AssistantRequestLog`.
+- `backend/publishing/migrations/0007_assistant_request_log.py`: migration mới.
+- `backend/publishing/views.py`: helper nhận `clientRequestId`, giành/ghi log, replay kết quả; áp cho `assistant_messages` và `assistant_job_messages`.
+- `backend/publishing/test_agent_gd1b.py`: thêm `AssistantRetryIdempotencyTests` (6 test).
+- `src/components/publishing/publishingService.ts`: `sendAssistantMessage`/`sendJobMessage` nhận `clientRequestId`.
+- `src/components/publishing/AssistantPanel.tsx`: truyền `clientRequestId` + giữ khi Thử lại; `JobProgress`; padding mobile; placeholder; nút icon 40px; giờ gửi; bỏ khoảng trống thừa.
+- `scripts/run_e2e_assistant_ui.py`: viết lại để test thật Enter/Shift+Enter/Sao chép/cuộn, kịch bản mất phản hồi + Thử lại không trùng, kiểm bố cục mobile, chụp viewport.
+- `deploy.sh`, `package.json`, `package-lock.json`: chốt Node >= 22.
+- `KET-QUA.md`: báo cáo này.
+
+## `git diff --numstat` so với nền
+
+### Nền GĐ1b + review (`30ac0dc..8823f8f`) — commit riêng trước
+
+```text
+90	45	KET-QUA.md
+37	1	backend/publishing/agent.py
+1235	0	backend/publishing/coordinator.py
+44	0	backend/publishing/management/commands/run_publishing_agent.py
+128	0	backend/publishing/migrations/0006_coordinator_assistant.py
+186	0	backend/publishing/models.py
+165	0	backend/publishing/prompts.py
+745	0	backend/publishing/test_agent_gd1b.py
+10	0	backend/publishing/urls.py
+485	5	backend/publishing/views.py
+344	0	scripts/run_e2e_gd1b.py
+1	0	src/App.tsx
+829	0	src/components/publishing/AssistantPanel.tsx
+11	3	src/components/publishing/CommunicationAgentPanel.tsx
+13	4	src/components/publishing/PublishingCenter.tsx
+160	1	src/components/publishing/publishingService.ts
+73	0	src/components/publishing/publishingTypes.ts
+```
+
+### FE thư viện chat (`8823f8f..55b2832`) — so với nền GĐ1b
+
+```text
+6247	2694	package-lock.json
+3	0	package.json
+366	0	scripts/run_e2e_assistant_ui.py
+2	2	scripts/run_e2e_gd1b.py
+376	144	src/components/publishing/AssistantPanel.tsx
+26	0	src/index.css
+```
+
+**Số dòng chat tự viết bị xoá/thêm chính xác (thay khung chat tự dựng bằng thư viện):**
+`AssistantPanel.tsx` tăng **829 → 1061 dòng**: **+376 thêm / −144 xoá** (không phải "khoảng 183 dòng" như báo trước; 1061 − 829 = +232 dòng ròng).
+
+### Hoàn thiện job này (`55b2832..2a03ddf`)
+
+```text
+29	0	backend/publishing/migrations/0007_assistant_request_log.py
+31	0	backend/publishing/models.py
+117	0	backend/publishing/test_agent_gd1b.py
+168	9	backend/publishing/views.py
+7	0	deploy.sh
+3	0	package-lock.json
+3	0	package.json
+501	55	scripts/run_e2e_assistant_ui.py
+116	52	src/components/publishing/AssistantPanel.tsx
+4	4	src/components/publishing/publishingService.ts
+```
+
+### Tổng FE thư viện chat + hoàn thiện so với nền GĐ1b (`8823f8f..2a03ddf`)
+
+```text
+466	170	src/components/publishing/AssistantPanel.tsx
+4	4	src/components/publishing/publishingService.ts
+26	0	src/index.css
+```
+
+(`AssistantPanel.tsx` cuối cùng 1125 dòng; tăng 296 dòng ròng so với bản GĐ1b 829 dòng.)
+
+## Đối chiếu từng tiêu chí "xong"
 
 | Tiêu chí | Kết quả | Bằng chứng |
 |---|---|---|
-| Sửa mục 2–8 của REVIEW.md | **ĐẠT** | Bảng mục 2–8 phía trên + test `ReviewFixTests` (9 test). |
-| Toàn bộ test publishing đạt | **ĐẠT** | `cd backend && /tmp/tv/bin/python manage.py test publishing`: **Ran 99 tests — OK** (82 cũ GĐ1 + 8 GĐ1b cũ + 9 mới). |
-| Cài Django bằng `/tmp/tv` | **ĐẠT** | `python3 -m venv /tmp/tv && /tmp/tv/bin/pip install -r backend/requirements.txt` thành công, dùng `/tmp/tv/bin/python` chạy test/E2E. |
-| Build + lint FE sạch | **ĐẠT** | `npm run lint`: 3 check script OK, `tsc --noEmit` sạch, eslint **0 errors / 854 warnings** (warning có sẵn kiểu `any`, jsx-a11y…); `npm run build`: **✓ built in 1m 1s**. Không sửa frontend trong lần vá này. |
-| Ảnh Playwright | **ĐẠT** | `/tmp/tv/bin/python scripts/run_e2e_gd1b.py` chạy xong (`[Done] E2E GĐ1b hoàn tất.`), in `[Worker follow-up] ... "Đã sửa bản nháp #2"`; ảnh 5 mốc trong `docs/tasks/gd1b-screens/` (`01`–`05`, mỗi mốc 1440px + 390px). |
-| `git add -N` mọi file mới, không kèm node_modules | **ĐẠT** | Đã chạy `git add -N` 6 file code mới: `backend/publishing/coordinator.py`, `backend/publishing/management/commands/run_publishing_agent.py`, `backend/publishing/migrations/0006_coordinator_assistant.py`, `backend/publishing/test_agent_gd1b.py`, `scripts/run_e2e_gd1b.py`, `src/components/publishing/AssistantPanel.tsx`; `node_modules` (symlink) để untracked, không add. |
+| 1. E2E thật: Enter gửi, Shift+Enter xuống dòng, cuộn tự động khi tin dài, bấm Sao chép | **ĐẠT** | `scripts/run_e2e_assistant_ui.py` các bước 1 và 5 chạy trên trình duyệt thật (Chromium headless), cả light/dark; log `[OK] Clipboard sau khi bấm Sao chép: '**Chào chị Phương!** ...'`, `[OK] Cuộn tới đáy: scrollTop=1248/1248`; assert `Shift+Enter` giữ `\n` và không gửi, `Enter` gửi thành công. |
+| 2. "Thử lại" không tạo trùng phiếu/lịch/quy tắc khi server đã nhận mà mất phản hồi (client request id idempotency), có test backend + E2E | **ĐẠT** | Backend: `AssistantRequestLog` + migration 0007, `views.py` replay theo `clientRequestId`; `manage.py test publishing` → **Ran 105 tests — OK** (6 test mới `AssistantRetryIdempotencyTests`). E2E: route `route.fetch()` + `route.abort()` (server nhận 201, client mất phản hồi) cho lịch và phiếu; kiểm request thử lại cùng `clientRequestId`, API xác nhận 1 lịch / 1 phiếu (7 bước) / 1 tin người dùng / 1 câu trả lời. |
+| 3. Commit nền GĐ1b + sửa review riêng TRƯỚC, rồi commit FE thư viện chat; KET-QUA đính `git diff --numstat` so với nền, đúng số dòng xoá/thêm; xác nhận Node build/deploy | **ĐẠT** (riêng VPS Node: xem "Chỗ chưa chắc") | `git log`: `8823f8f` (nền GĐ1b+review) → `55b2832` (FE thư viện chat) → `ff49ea1` (backend idempotency) → `2a03ddf` (FE/E2E hoàn thiện) → commit KET-QUA. Numstat đính ở trên: `AssistantPanel.tsx` của commit FE là **+376/−144** (829→1061); tổng so với nền GĐ1b là +466/−170 (829→1125). Node: CI dùng **Node 22**, Dockerfile `node:22-alpine`, máy build v22.23.4; `deploy.sh` chốt `>=22`. |
+| 4. Mobile 390: FAB + thanh dưới không che ô nhập/nút Gửi (padding-bottom); placeholder không cắt; nút icon >= 40px; phiếu có THANH tiến độ n/7 bước; giờ gửi to + tương phản; bỏ khoảng trống thừa chat ít tin | **ĐẠT** (ảnh đã xem lại) | E2E kiểm tự động trên viewport 390×844: không giao nhau giữa ô nhập/nút Gửi (chat + phiếu) với 2 FAB và thanh điều hướng dưới; placeholder vừa bề rộng cho cả chat và phiếu; mọi nút chỉ có icon trong panel >= 40×40px; `[data-testid="assistant-job-progress-label"]` = `0/7 bước xong`, `role="progressbar" aria-valuemax="7"`; giờ gửi font >= 11px, tương phản >= 4.5; khung chat sau 1 lượt cao < 560px. Ảnh `01/02/03/04-*-390px.png` xác nhận bằng mắt. |
+| 5. Chụp lại ảnh Playwright theo viewport (không full-page); test publishing + lint + tsc sạch | **ĐẠT** | `/tmp/tv/bin/python scripts/run_e2e_assistant_ui.py` → exit 0, in `[Done] ... hoàn tất.`, ghi 16 ảnh `page.screenshot(full_page=False)` trong `docs/tasks/assistant-ui-screens/`. `manage.py test publishing --noinput` → 105 tests OK; `manage.py makemigrations --check --dry-run` → No changes detected. `npx tsc --noEmit` → exit 0. `npm run lint` → `856 problems (0 errors, 856 warnings)`, exit 0 (cùng số cảnh báo `no-explicit-any` sẵn có như trước khi sửa). `npm run build` → `✓ built` (cảnh báo chunk >500kB sẵn có). Chạy lại hồi quy `scripts/run_e2e_gd1b.py` → exit 0, `[Done] E2E GĐ1b hoàn tất.` |
 
-## Cài timer (mẫu đã đối chiếu service thật trong repo)
+## Chỗ chưa chắc / lưu ý
 
-Chưa tạo/cài systemd timer thật (chủ làm sau, đúng phạm vi phiếu). Các giá trị dưới đây đối chiếu trực tiếp với `workspace-schedule-sync.service`, `workspace-schedule-sync.timer`, `workspace-django.service` trong repo và `deploy.sh` (venv ở `/var/www/ft-workspace/.venv`):
-
-```ini
-# /etc/systemd/system/workspace-publishing-agent.service
-[Unit]
-Description=FT Workspace publishing assistant (schedules + background jobs)
-After=network-online.target workspace-django.service
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-User=workspace
-Group=www-data
-WorkingDirectory=/var/www/ft-workspace/backend
-EnvironmentFile=/var/www/ft-workspace/backend/.env
-Environment=DJANGO_DB_PATH=/home/workspace/ft-workspace-data/workspace.sqlite3
-ExecStart=/var/www/ft-workspace/.venv/bin/python manage.py run_publishing_agent
-
-# /etc/systemd/system/workspace-publishing-agent.timer
-[Unit]
-Description=Run publishing assistant every 2 minutes
-
-[Timer]
-OnBootSec=2min
-OnUnitInactiveSec=2min
-RandomizedDelaySec=10
-Unit=workspace-publishing-agent.service
-
-[Install]
-WantedBy=timers.target
-```
-
-- Lệnh `run_publishing_agent` chạy cả lịch định kỳ đến hạn và phiếu nền đang chờ; có `--jobs-only` / `--schedules-only` / `--now ISO` để tách hoặc chạy thử.
-- Chủ cài bằng `sudo systemctl daemon-reload && sudo systemctl enable --now workspace-publishing-agent.timer` (không tự chạy).
-
-## Chạy thật vs. giả lập
-
-- **Chạy thật:** backend Django (models/migration, API chat/quy tắc/phiếu/lịch, parser tiếng Việt, luồng tạo `PostPlan`/`PostVariant`/`SocialInboxItem`, notification Workspace, lệnh `run_publishing_agent` trên SQLite tạm của test/E2E); frontend React build thật; Playwright thao tác DOM thật (Chromium headless) + backend thật + tiến trình `manage.py run_publishing_agent --jobs-only` thật.
-- **Giả lập:** AI (`execute_ai_command`) được mock trong unit test và E2E (`AI_AGY_COMMAND` trỏ `/tmp/gd1b-e2e/mock_ai.py`). Chưa gọi AI thật; chưa chạy trên production.
-
-## Chỗ chưa chắc / ghi chú
-
-- Nhận diện câu dạy quy tắc/đặt lịch/việc dài vẫn là heuristic tiếng Việt (dấu/không dấu); câu diễn đạt lạ giờ trả “chưa lưu” nếu có dấu hiệu dặn quy tắc, còn lại đi chat AI với ràng buộc không được nói đã lưu. Muốn hiểu linh hoạt hơn cần thêm lớp trích ý định bằng AI (chưa làm).
-- Chỉ đạo sửa nháp: ưu tiên `edits` theo `plan_id` do AI trả; nếu AI không trả `edits` mà chỉ trả caption cấp ngoài, backend dùng heuristic câu lệnh (`bài thứ N`, `#id`, đầu/cuối/tất cả) và mặc định sửa nháp đầu tiên nếu không xác định được mục tiêu. Chưa có UI chọn nháp để sửa; người dùng nêu bài hoặc mã nháp trong câu chỉ đạo.
-- Worker thu hồi phiếu `running` quá 10 phút coi như worker crash; nếu một bước thật sự chạy lâu hơn 10 phút (vd nhiều kênh × gọi AI chậm) có thể bị worker khác nhặt lại — với bước soạn nháp hiện tại mỗi bước 1 lần gọi AI nên thời gian thường ngắn; có thể chỉnh `STALE_RUNNING_AFTER` nếu chủ muốn.
-- Thông báo chỉ gửi `target_emails` nên không lan tới mọi người có mô-đun `social-dashboard`; theo chính sách sẵn có của `notification_visible_to`, tài khoản `ADMIN` vẫn thấy mọi thông báo (không đổi quyền hệ thống).
-- Mẫu timer đối chiếu file service/timer mẫu trong repo và `deploy.sh`; chưa đọc `/etc/systemd/system/workspace-schedule-sync.service` trực tiếp trên VPS (theo quy tắc không đụng VPS/cấu hình systemd).
+- **Node trên VPS chưa kiểm chứng được**: repo không ghi phiên bản Node của VPS, và em không SSH VPS (theo quy tắc). CI frontend và Dockerfile dùng Node 22; `deploy.sh` giờ sẽ dừng sớm nếu VPS có Node < 22. Cần chủ chạy `node -v` trên VPS (hoặc xem log deploy) để chắc chắn; nếu là Node 20/18 phải nâng trước khi đẩy `main`.
+- E2E và test backend vẫn chạy trên SQLite tạm + AI mock (như GĐ1b), chưa gọi AI thật/production.
+- Ảnh chụp nằm ở `docs/tasks/assistant-ui-screens/` nhưng bị `.gitignore` của dự án (`docs/tasks/*-screens/`) loại khỏi Git; nếu cần đưa vào commit thì phải gỡ rule đó.
+- Idempotency áp cho 2 đường gửi có nút "Thử lại": chat chính (`/assistant/messages/`) và chỉ đạo trong phiếu (`/assistant/jobs/<id>/messages/`). Các nút thêm/sửa quy tắc, lịch ở cột phải không có nút "Thử lại".
+- Nếu tiến trình chết giữa chừng sau khi đã tạo log (chưa kịp lưu kết quả), thử lại trong 90 giây đầu nhận 409 "đang được xử lý"; sau 90 giây hệ thống cho xử lý lại.
+- Hai nút nổi `Túi đồ` và `Trợ lý AI Workspace` là FAB toàn cục của Workspace, vẫn nổi khi cuộn trang (có thể nằm trên thẻ Quy tắc/Lịch như mọi trang khác); riêng ô nhập/nút Gửi của chat và phiếu đã được đệm và E2E chứng minh không bị che ở 390×844.
