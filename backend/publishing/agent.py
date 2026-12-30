@@ -3,6 +3,7 @@ lịch cảnh báo sớm và khu bình luận/tin nhắn (chỉ báo, không t�
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,14 +17,26 @@ from authentication.notifications import notify_workspace
 from documents.ai_service import execute_ai_command
 
 from .models import AgentRule, PostPlan, PostVariant, PublishChannel, SocialInboxItem, VoiceNote
+from .knowledge import (
+    TASK_COMMENT_REPLY,
+    TASK_VIDEO_SCRIPT,
+    TASK_WEEKLY_PLAN,
+    infer_draft_type_from_text,
+    infer_task_type_from_text,
+)
 from .prompts import (
     CONTENT_VARIABLE_KEYS,
     VALID_DRAFT_TYPES,
+    build_comment_reply_prompt,
     build_inbox_summary_prompt,
     build_page_draft_prompt,
+    build_weekly_plan_prompt,
+    parse_comment_reply_output,
     parse_inbox_summary_output,
     parse_page_draft_output,
+    parse_weekly_plan_output,
 )
+from .quality import check_draft_quality, quality_revision_feedback
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +184,7 @@ def get_agent_rules(
 
 
 def generate_page_draft(
-    channel: PublishChannel,
+    channel: Optional[PublishChannel],
     user: UserProfile,
     draft_type: str,
     *,
@@ -182,7 +195,7 @@ def generate_page_draft(
     """Call the AI once to draft content for one page/group and store it as a PostPlan draft."""
     if draft_type not in VALID_DRAFT_TYPES:
         raise ValueError("Loại bản nháp không hợp lệ. Chọn reel, caption hoặc one_lesson_a_day.")
-    if not channel.is_active:
+    if channel is not None and not channel.is_active:
         raise ValueError("Page/Group này đang tắt, không thể soạn nháp.")
 
     variables = get_content_variables()
@@ -200,6 +213,60 @@ def generate_page_draft(
     raw_output = execute_ai_command(prompt)
     parsed = parse_page_draft_output(raw_output, draft_type)
 
+    # Tự chấm checklist BẮT BUỘC; trượt thì yêu cầu AI sửa đúng 1 lần.
+    quality = check_draft_quality(
+        title=parsed["title"],
+        caption=parsed["caption"],
+        reel_script=parsed["reel_script"],
+        draft_type=draft_type,
+        variables=variables,
+        topic=topic,
+        extra_context=extra_context,
+    )
+    revision_attempted = False
+    if not quality["passed"]:
+        revision_attempted = True
+        feedback = quality_revision_feedback(quality)
+        previous_json = json.dumps(
+            {
+                "title": parsed["title"],
+                "caption": parsed["caption"],
+                "reel_script": parsed["reel_script"],
+                "hashtags": parsed["hashtags"],
+            },
+            ensure_ascii=False,
+        )
+        revision_prompt = (
+            f"{prompt}\n\n{feedback}\n\nBẢN NHÁP TRƯỚC:\n{previous_json}\n"
+            "Hãy trả về DUY NHẤT JSON hợp lệ với cùng cấu trúc, đã sửa các lỗi trên."
+        )
+        try:
+            revised_raw = execute_ai_command(revision_prompt)
+            revised = parse_page_draft_output(revised_raw, draft_type)
+            parsed = revised
+            quality = check_draft_quality(
+                title=parsed["title"],
+                caption=parsed["caption"],
+                reel_script=parsed["reel_script"],
+                draft_type=draft_type,
+                variables=variables,
+                topic=topic,
+                extra_context=extra_context,
+            )
+        except Exception as exc:  # giữ bản nháp đầu nếu bản sửa lỗi
+            logger.warning("Không sửa được bản nháp lần 1: %s", exc)
+            quality["revisionError"] = str(exc)
+
+    quality["revisionAttempted"] = revision_attempted
+    quality["remainingFailures"] = list(quality.get("failures") or [])
+    approver_note = ""
+    if not quality["passed"]:
+        approver_note = (
+            "Tự chấm CHƯA ĐẠT (đã thử sửa 1 lần): "
+            + " | ".join(quality["remainingFailures"])
+            + " — chị Phương sửa trước khi duyệt."
+        )
+
     with transaction.atomic():
         plan = PostPlan.objects.create(
             title=parsed["title"],
@@ -209,15 +276,18 @@ def generate_page_draft(
             creator=user,
             scheduled_at=scheduled_at,
             status=PostPlan.STATUS_DRAFT,
+            quality_check=quality,
+            meta_notes=approver_note,
         )
-        PostVariant.objects.create(
-            plan=plan,
-            channel=channel,
-            title=parsed["title"],
-            content=parsed["caption"],
-            scheduled_at=scheduled_at,
-            status=PostVariant.STATUS_DRAFT,
-        )
+        if channel is not None:
+            PostVariant.objects.create(
+                plan=plan,
+                channel=channel,
+                title=parsed["title"],
+                content=parsed["caption"],
+                scheduled_at=scheduled_at,
+                status=PostVariant.STATUS_DRAFT,
+            )
 
     warnings = [
         f"Chưa cấu hình biến nội dung: {key} (bản nháp giữ nguyên {{{{{key}}}}})"
@@ -394,3 +464,99 @@ def check_schedule_alerts(*, now: Optional[datetime] = None) -> List[Dict[str, A
             "notificationCreated": created,
         })
     return alerts
+
+
+def draft_comment_reply(
+    channel: Optional[PublishChannel],
+    user: Optional[UserProfile],
+    raw_text: str,
+) -> Dict[str, Any]:
+    """Soạn NHÁP trả lời bình luận/tin nhắn (không bao giờ tự gửi)."""
+    text = str(raw_text or "").strip()
+    if not text:
+        raise ValueError("Vui lòng nhập bình luận/tin nhắn cần soạn nháp trả lời.")
+    variables = get_content_variables()
+    prompt = build_comment_reply_prompt(text, channel, variables=variables)
+    raw_output = execute_ai_command(prompt)
+    parsed = parse_comment_reply_output(raw_output)
+    quality = check_draft_quality(
+        title="",
+        caption=parsed["reply"],
+        draft_type="caption",
+        variables=variables,
+        topic=text,
+    )
+    return {
+        "taskType": TASK_COMMENT_REPLY,
+        "reply": parsed["reply"],
+        "flags": parsed["flags"],
+        "escalate": parsed["escalate"],
+        "reason": parsed["reason"],
+        "qualityCheck": quality,
+    }
+
+
+def generate_weekly_plan(
+    user: Optional[UserProfile],
+    topic: str = "",
+) -> Dict[str, Any]:
+    """Lập kế hoạch nội dung tuần (nháp, không tự đăng)."""
+    variables = get_content_variables()
+    prompt = build_weekly_plan_prompt(topic=topic, variables=variables)
+    raw_output = execute_ai_command(prompt)
+    parsed = parse_weekly_plan_output(raw_output)
+    quality = check_draft_quality(
+        title=parsed["title"],
+        caption=parsed["plan"],
+        draft_type="weekly_plan",
+        variables=variables,
+        topic=topic,
+    )
+    return {
+        "taskType": TASK_WEEKLY_PLAN,
+        "title": parsed["title"],
+        "plan": parsed["plan"],
+        "notes": parsed["notes"],
+        "qualityCheck": quality,
+    }
+
+
+def agent_chat(
+    channel: Optional[PublishChannel],
+    user: UserProfile,
+    message: str,
+    *,
+    scheduled_at: Optional[datetime] = None,
+):
+    """Chat với agent truyền thông: chọn loại việc & kiến thức theo câu lệnh.
+
+    - "soạn kịch bản video ..." -> tạo bản nháp video_script (Hook/Thân/CTA theo video.md)
+    - "trả lời bình luận ..." -> nháp trả lời (không tự gửi)
+    - "lập kế hoạch tuần ..." -> kế hoạch nội dung tuần
+    - còn lại -> bản nháp caption theo page/group
+    """
+    text = str(message or "").strip()
+    if not text:
+        raise ValueError("Vui lòng nhập yêu cầu cho agent truyền thông.")
+    task = infer_task_type_from_text(text)
+    if task == TASK_COMMENT_REPLY:
+        return {"taskType": TASK_COMMENT_REPLY, "result": draft_comment_reply(channel, user, text)}
+    if task == TASK_WEEKLY_PLAN:
+        return {"taskType": TASK_WEEKLY_PLAN, "result": generate_weekly_plan(user, text)}
+    draft_type = infer_draft_type_from_text(text)
+    if task == TASK_VIDEO_SCRIPT:
+        draft_type = "video_script"
+    plan, warnings = generate_page_draft(
+        channel,
+        user,
+        draft_type,
+        topic=text,
+        scheduled_at=scheduled_at,
+    )
+    return {
+        "taskType": TASK_VIDEO_SCRIPT if draft_type == "video_script" else "social_post",
+        "draftType": draft_type,
+        "plan": plan,
+        "warnings": warnings,
+        "qualityCheck": plan.quality_check,
+    }
