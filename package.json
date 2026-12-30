@@ -19,6 +19,8 @@
         "lint": "npm run check:dialogs && npm run check:email-renderers && npm run check:document-types && tsc --noEmit && eslint src"
     },
     "dependencies": {
+        "@assistant-ui/react": "^0.16.1",
+        "@assistant-ui/react-markdown": "^0.14.31",
         "@google/genai": "^2.4.0",
         "@tailwindcss/vite": "^4.1.14",
         "@tiptap/extension-color": "^3.35.2",
@@ -43,6 +45,7 @@
         "react": "^19.0.1",
         "react-dom": "^19.0.1",
         "recharts": "^3.9.2",
+        "remark-gfm": "^4.0.1",
         "vite": "^6.2.3",
         "xlsx": "^0.18.5"
     },

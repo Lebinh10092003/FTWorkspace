@@ -229,12 +229,12 @@ print('seeded')
 
             def send_chat(text: str):
                 box = page.locator('textarea[aria-label="Tin nhắn cho trợ lý"]')
-                btn = page.locator('form:has(textarea[aria-label="Tin nhắn cho trợ lý"]) button[type="submit"]')
+                btn = page.locator('form:has(textarea[aria-label="Tin nhắn cho trợ lý"]) button:has-text("Gửi")').first
                 box.fill(text)
                 page.wait_for_function(
                     """(text) => {
                         const t = document.querySelector('textarea[aria-label="Tin nhắn cho trợ lý"]');
-                        const b = t && t.closest('form') && t.closest('form').querySelector('button[type="submit"]');
+                        const b = t && t.closest('form') && t.closest('form').querySelector('button');
                         return t && t.value === text && b && !b.disabled;
                     }""",
                     arg=text,

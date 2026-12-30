@@ -1,11 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AuiIf,
+  ActionBarPrimitive,
+  AssistantRuntimeProvider,
+  ComposerPrimitive,
+  ErrorPrimitive,
+  MessagePartPrimitive,
+  MessagePrimitive,
+  ThreadPrimitive,
+  useAui,
+  useAuiState,
+  useExternalStoreRuntime,
+  type AppendMessage,
+  type ThreadMessageLike,
+} from '@assistant-ui/react';
+import { MarkdownTextPrimitive } from '@assistant-ui/react-markdown';
+import remarkGfm from 'remark-gfm';
+import {
   AlertCircle,
   Bell,
   Bot,
   CalendarClock,
+  Check,
   CheckCircle2,
   Clock,
+  Copy as CopyIcon,
   Edit3,
   Loader2,
   MessageSquare,
@@ -56,10 +75,17 @@ const STEP_STATUS_LABEL: Record<string, string> = {
   failed: 'Lỗi',
 };
 
-function formatDateTime(value?: string | null): string {
+function readErrorMessage(err: any, fallback: string): string {
+  const raw = err?.message || fallback;
+  return /failed to fetch|networkerror|load failed|network request failed/i.test(raw)
+    ? 'Không kết nối được tới máy chủ. Chị kiểm tra mạng rồi bấm Thử lại.'
+    : raw;
+}
+
+function formatDateTime(value?: string | Date | null): string {
   if (!value) return '';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
+  const d = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(d.getTime())) return typeof value === 'string' ? value : '';
   return d.toLocaleString('vi-VN', {
     day: '2-digit',
     month: '2-digit',
@@ -76,6 +102,321 @@ const SUGGESTIONS = [
   '8h sáng thứ 2 nhắc tôi kế hoạch tuần',
 ];
 
+// ---------------------------------------------------------------------------
+// Khung chat dùng @assistant-ui/react (Thread/Message/Composer/ActionBar/
+// Error + MarkdownTextPrimitive). Phần tự viết chỉ là adapter nối API backend
+// publishing và dữ liệu hiển thị theo Workspace.
+// ---------------------------------------------------------------------------
+
+const ASSISTANT_REMARK_PLUGINS = [remarkGfm];
+
+const PlainTextPart: React.FC = () => (
+  <p className="whitespace-pre-wrap break-words">
+    <MessagePartPrimitive.Text smooth={false} />
+  </p>
+);
+
+const AssistantMarkdownPart: React.FC = () => (
+  <MarkdownTextPrimitive
+    remarkPlugins={ASSISTANT_REMARK_PLUGINS}
+    smooth={false}
+    className="assistant-markdown"
+  />
+);
+
+const CopyMessageButton: React.FC<{ inverted?: boolean }> = ({ inverted = false }) => {
+  const copied = useAuiState((state) => state.message.isCopied);
+  return (
+    <ActionBarPrimitive.Copy
+      aria-label={copied ? 'Đã sao chép' : 'Sao chép tin nhắn'}
+      title="Sao chép"
+      className={`p-1 rounded-md cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+        inverted
+          ? 'text-blue-100 hover:bg-[#075CA8]'
+          : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-600'
+      }`}
+    >
+      {copied ? <Check className="w-3 h-3" /> : <CopyIcon className="w-3 h-3" />}
+    </ActionBarPrimitive.Copy>
+  );
+};
+
+const ChatMessageItem: React.FC = () => {
+  const role = useAuiState((state) => state.message.role);
+  const createdAt = useAuiState((state) => state.message.createdAt);
+  const isUser = role === 'user';
+  return (
+    <MessagePrimitive.Root className={`flex gap-2 ${isUser ? 'justify-end' : 'justify-start'}`}>
+      {!isUser && (
+        <span className="mt-1 w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 grid place-items-center shrink-0">
+          <Bot className="w-3.5 h-3.5" />
+        </span>
+      )}
+      <div
+        className={`max-w-[82%] min-w-0 px-3 py-2 rounded-2xl text-xs leading-relaxed ${
+          isUser
+            ? 'bg-[#0B72CE] text-white rounded-br-sm'
+            : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-sm'
+        }`}
+      >
+        {isUser ? (
+          <MessagePrimitive.Parts components={{ Text: PlainTextPart }} />
+        ) : (
+          <MessagePrimitive.Parts components={{ Text: AssistantMarkdownPart }} />
+        )}
+        <MessagePrimitive.Error>
+          <div className="mt-1 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-2 text-rose-700 dark:text-rose-300">
+            <ErrorPrimitive.Root className="flex items-start gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <ErrorPrimitive.Message className="text-[11px] font-semibold break-words" />
+            </ErrorPrimitive.Root>
+            <ActionBarPrimitive.Root className="mt-1.5 flex items-center gap-1">
+              <ActionBarPrimitive.Reload
+                aria-label="Thử lại"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-300 dark:border-rose-800 bg-white/70 dark:bg-rose-950/60 text-[11px] font-bold text-rose-700 dark:text-rose-200 hover:bg-white dark:hover:bg-rose-900/60 cursor-pointer disabled:opacity-40"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Thử lại</span>
+              </ActionBarPrimitive.Reload>
+            </ActionBarPrimitive.Root>
+          </div>
+        </MessagePrimitive.Error>
+        <div
+          className={`mt-1 flex items-center gap-1.5 ${
+            isUser ? 'justify-end text-blue-100' : 'text-slate-400 dark:text-slate-400'
+          }`}
+        >
+          <span className="text-[10px]">{formatDateTime(createdAt)}</span>
+          <ActionBarPrimitive.Root className="flex items-center gap-0.5">
+            <CopyMessageButton inverted={isUser} />
+          </ActionBarPrimitive.Root>
+        </div>
+      </div>
+      {isUser && (
+        <span className="mt-1 w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 grid place-items-center shrink-0">
+          <User className="w-3.5 h-3.5" />
+        </span>
+      )}
+    </MessagePrimitive.Root>
+  );
+};
+
+const ComposerSendButton: React.FC<{ label: string; compact?: boolean }> = ({ label, compact = false }) => {
+  const isRunning = useAuiState((state) => state.thread.isRunning);
+  return (
+    <ComposerPrimitive.Send
+      aria-label={label}
+      className={`inline-flex items-center gap-1.5 rounded-xl text-white text-xs font-bold cursor-pointer disabled:opacity-50 ${
+        compact
+          ? 'px-3 py-2 bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600'
+          : 'px-4 py-2.5 bg-[#0B72CE] hover:bg-[#075CA8]'
+      }`}
+    >
+      {isRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+      <span>{label}</span>
+    </ComposerPrimitive.Send>
+  );
+};
+
+const SuggestionChips: React.FC<{ suggestions: string[] }> = ({ suggestions }) => {
+  const aui = useAui();
+  return (
+    <div className="px-4 pb-2 flex flex-wrap gap-1.5">
+      {suggestions.map((text) => (
+        <button
+          key={text}
+          type="button"
+          onClick={() => aui.composer.setText(text)}
+          className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 cursor-pointer"
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+};
+
+interface PendingTurn {
+  userId: string;
+  userText: string;
+  assistantId: string;
+  error: string | null;
+}
+
+interface ChatThreadProps {
+  messages: AgentMessageItem[];
+  onSend: (text: string) => Promise<void>;
+  placeholder: string;
+  inputLabel: string;
+  sendLabel?: string;
+  suggestions?: string[];
+  emptyContent?: React.ReactNode;
+  testId?: string;
+  compact?: boolean;
+  className?: string;
+}
+
+const toMessageLike = (message: AgentMessageItem): ThreadMessageLike => ({
+  id: `msg-${message.id}`,
+  role: message.role,
+  content: message.content,
+  createdAt: new Date(message.createdAt),
+});
+
+const toErrorAssistantMessage = (turn: PendingTurn): ThreadMessageLike => ({
+  id: turn.assistantId,
+  role: 'assistant',
+  content: '',
+  createdAt: new Date(),
+  status: {
+    type: 'incomplete',
+    reason: 'error',
+    error: { code: 'send-failed', message: turn.error || 'Không gửi được tin nhắn.' },
+  },
+});
+
+/**
+ * Adapter nối backend publishing (agentService) vào ExternalStoreRuntime của
+ * @assistant-ui/react. Thư viện lo danh sách tin nhắn, cuộn tự động, ô nhập
+ * Enter/Shift+Enter, trạng thái đang trả lời, markdown, sao chép, thử lại và
+ * hiển thị lỗi; ở đây chỉ giữ trạng thái lượt gửi đang chờ/lỗi.
+ */
+const ChatThread: React.FC<ChatThreadProps> = ({
+  messages,
+  onSend,
+  placeholder,
+  inputLabel,
+  sendLabel = 'Gửi',
+  suggestions,
+  emptyContent,
+  testId,
+  compact = false,
+  className = '',
+}) => {
+  const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
+  const [sending, setSending] = useState(false);
+  const turnSeqRef = useRef(0);
+
+  const runSend = useCallback(
+    async (rawText: string, reuse?: { userId: string; assistantId: string }) => {
+      const text = rawText.trim();
+      if (!text) return;
+      turnSeqRef.current += 1;
+      const userId = reuse?.userId || `local-user-${turnSeqRef.current}`;
+      const assistantId = reuse?.assistantId || `local-error-${turnSeqRef.current}`;
+      setPendingTurn({ userId, userText: text, assistantId, error: null });
+      setSending(true);
+      try {
+        await onSend(text);
+        setPendingTurn(null);
+      } catch (err: any) {
+        setPendingTurn({
+          userId,
+          userText: text,
+          assistantId,
+          error: readErrorMessage(err, 'Không gửi được tin nhắn.'),
+        });
+      } finally {
+        setSending(false);
+      }
+    },
+    [onSend],
+  );
+
+  const handleNew = useCallback(
+    async (message: AppendMessage) => {
+      const text = message.content
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .filter(Boolean)
+        .join('\n');
+      await runSend(text);
+    },
+    [runSend],
+  );
+
+  const handleReload = useCallback(
+    async (parentId: string | null) => {
+      if (!pendingTurn?.error || parentId !== pendingTurn.userId) return;
+      await runSend(pendingTurn.userText, {
+        userId: pendingTurn.userId,
+        assistantId: pendingTurn.assistantId,
+      });
+    },
+    [pendingTurn, runSend],
+  );
+
+  const runtimeMessages = useMemo<ThreadMessageLike[]>(() => {
+    const list: ThreadMessageLike[] = messages.map(toMessageLike);
+    if (pendingTurn) {
+      list.push({
+        id: pendingTurn.userId,
+        role: 'user',
+        content: pendingTurn.userText,
+        createdAt: new Date(),
+      });
+      if (pendingTurn.error) {
+        list.push(toErrorAssistantMessage(pendingTurn));
+      }
+    }
+    return list;
+  }, [messages, pendingTurn]);
+
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
+    messages: runtimeMessages,
+    convertMessage: (message) => message,
+    isRunning: sending,
+    onNew: handleNew,
+    onReload: handleReload,
+  });
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ThreadPrimitive.Root className={`flex flex-col min-h-0 ${className}`}>
+        <ThreadPrimitive.Viewport
+          data-testid={testId}
+          className={`flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3 ${
+            compact ? 'max-h-48' : 'max-h-[440px]'
+          }`}
+        >
+          <AuiIf condition={(state) => state.thread.isEmpty}>
+            <div className="text-center text-xs text-slate-500 dark:text-slate-400 py-10">
+              {emptyContent}
+            </div>
+          </AuiIf>
+          <ThreadPrimitive.Messages>{() => <ChatMessageItem />}</ThreadPrimitive.Messages>
+          <AuiIf condition={(state) => state.thread.isRunning}>
+            <div className="flex gap-2 justify-start" data-testid="assistant-typing">
+              <span className="mt-1 w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 grid place-items-center shrink-0">
+                <Bot className="w-3.5 h-3.5" />
+              </span>
+              <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl rounded-bl-sm bg-slate-100 dark:bg-slate-700 text-xs text-slate-500 dark:text-slate-300">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Đang trả lời...</span>
+              </div>
+            </div>
+          </AuiIf>
+        </ThreadPrimitive.Viewport>
+        {suggestions && suggestions.length > 0 && <SuggestionChips suggestions={suggestions} />}
+        <ComposerPrimitive.Root
+          className={`border-t border-slate-100 dark:border-slate-700 flex items-end gap-2 ${
+            compact ? 'pt-3' : 'p-4'
+          }`}
+        >
+          <ComposerPrimitive.Input
+            minRows={2}
+            maxRows={6}
+            submitMode="enter"
+            placeholder={placeholder}
+            aria-label={inputLabel}
+            className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE] resize-none"
+          />
+          <ComposerSendButton label={sendLabel} compact={compact} />
+        </ComposerPrimitive.Root>
+      </ThreadPrimitive.Root>
+    </AssistantRuntimeProvider>
+  );
+};
+
 const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) => {
   const [messages, setMessages] = useState<AgentMessageItem[]>([]);
   const [rules, setRules] = useState<AgentRuleItem[]>([]);
@@ -83,8 +424,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
   const [schedules, setSchedules] = useState<AgentScheduleItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [chatInput, setChatInput] = useState('');
   const [localNotice, setLocalNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   const [newRule, setNewRule] = useState('');
@@ -95,12 +434,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
 
   const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
   const [selectedJob, setSelectedJob] = useState<CoordinatorJobItem | null>(null);
-  const [jobInput, setJobInput] = useState('');
-  const [sendingJobMessage, setSendingJobMessage] = useState(false);
   const [jobBusy, setJobBusy] = useState(false);
 
   const [scheduleBusyId, setScheduleBusyId] = useState<number | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const notice = useCallback((type: 'ok' | 'error', text: string) => {
     setLocalNotice({ type, text });
@@ -148,10 +484,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     return () => window.clearInterval(timer);
   }, [loadAll]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length]);
-
   const loadJobDetail = useCallback(async (jobId: number) => {
     try {
       const detail = await agentService.getAssistantJob(idToken, jobId);
@@ -169,14 +501,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   }, [selectedJobId, loadJobDetail, jobs]);
 
-  const handleSendChat = async (event?: React.FormEvent) => {
-    event?.preventDefault();
-    const text = chatInput.trim();
-    if (!text || sending) return;
-    setSending(true);
+  const handleSendChatMessage = useCallback(async (text: string) => {
     try {
       const res = await agentService.sendAssistantMessage(idToken, text);
-      setChatInput('');
       setMessages(prev => {
         const merged = [...prev, res.userMessage, res.assistantMessage].filter(Boolean);
         const seen = new Set<number>();
@@ -195,11 +522,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       }
       notice('ok', 'Trợ lý đã trả lời.');
     } catch (err: any) {
-      notice('error', err?.message || 'Không gửi được tin nhắn.');
-    } finally {
-      setSending(false);
+      notice('error', readErrorMessage(err, 'Không gửi được tin nhắn.'));
+      throw err;
     }
-  };
+  }, [idToken, notice]);
 
   const handleAddRule = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -263,23 +589,18 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
     }
   };
 
-  const handleSendJobMessage = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const text = jobInput.trim();
-    if (!selectedJob || !text) return;
-    setSendingJobMessage(true);
+  const handleSendJobMessage = useCallback(async (text: string) => {
+    if (!selectedJob) return;
     try {
       const res = await agentService.sendJobMessage(idToken, selectedJob.id, text);
-      setJobInput('');
       setSelectedJob(res.job);
       setJobs(prev => prev.map(j => (j.id === res.job.id ? res.job : j)));
       notice('ok', `Đã gửi chỉ đạo vào phiếu #${selectedJob.id}.`);
     } catch (err: any) {
-      notice('error', err?.message || 'Không gửi được chỉ đạo trong phiếu.');
-    } finally {
-      setSendingJobMessage(false);
+      notice('error', readErrorMessage(err, 'Không gửi được chỉ đạo trong phiếu.'));
+      throw err;
     }
-  };
+  }, [idToken, notice, selectedJob]);
 
   const handleCancelJob = async (job: CoordinatorJobItem) => {
     setJobBusy(true);
@@ -394,85 +715,22 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
             </h3>
             <span className="text-[11px] text-slate-400">Nhớ theo tài khoản của chị</span>
           </div>
-          <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3 max-h-[440px]" data-testid="assistant-chat-messages">
-            {messages.length === 0 ? (
-              <div className="text-center text-xs text-slate-500 dark:text-slate-400 py-10">
+          <ChatThread
+            messages={messages}
+            onSend={handleSendChatMessage}
+            placeholder="Nhắn cho trợ lý..."
+            inputLabel="Tin nhắn cho trợ lý"
+            sendLabel="Gửi"
+            suggestions={SUGGESTIONS}
+            testId="assistant-chat-messages"
+            className="flex-1"
+            emptyContent={
+              <>
                 Chị nhắn để dạy quy tắc (vd “giọng nhẹ hơn”), giao việc dài (vd “soạn cả tuần cho Fanpage Fermat”)
                 hoặc đặt lịch (vd “8h sáng thứ 2 nhắc tôi kế hoạch tuần”).
-              </div>
-            ) : (
-              messages.map(msg => (
-                <div
-                  key={msg.id}
-                  className={`flex gap-2 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
-                  {msg.role === 'assistant' && (
-                    <span className="mt-1 w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 grid place-items-center shrink-0">
-                      <Bot className="w-3.5 h-3.5" />
-                    </span>
-                  )}
-                  <div
-                    className={`max-w-[82%] px-3 py-2 rounded-2xl text-xs leading-relaxed whitespace-pre-wrap ${
-                      msg.role === 'user'
-                        ? 'bg-[#0B72CE] text-white rounded-br-sm'
-                        : 'bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-bl-sm'
-                    }`}
-                  >
-                    {msg.content}
-                    <div
-                      className={`mt-1 text-[10px] ${
-                        msg.role === 'user' ? 'text-blue-100' : 'text-slate-400 dark:text-slate-400'
-                      }`}
-                    >
-                      {formatDateTime(msg.createdAt)}
-                    </div>
-                  </div>
-                  {msg.role === 'user' && (
-                    <span className="mt-1 w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 grid place-items-center shrink-0">
-                      <User className="w-3.5 h-3.5" />
-                    </span>
-                  )}
-                </div>
-              ))
-            )}
-            <div ref={messagesEndRef} />
-          </div>
-          <div className="px-4 pb-2 flex flex-wrap gap-1.5">
-            {SUGGESTIONS.map(text => (
-              <button
-                key={text}
-                type="button"
-                onClick={() => setChatInput(text)}
-                className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 cursor-pointer"
-              >
-                {text}
-              </button>
-            ))}
-          </div>
-          <form onSubmit={handleSendChat} className="p-4 border-t border-slate-100 dark:border-slate-700 flex items-end gap-2">
-            <textarea
-              rows={2}
-              value={chatInput}
-              onChange={e => setChatInput(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendChat();
-                }
-              }}
-              placeholder="Nhắn cho trợ lý..."
-              aria-label="Tin nhắn cho trợ lý"
-              className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE] resize-none"
-            />
-            <button
-              type="submit"
-              disabled={sending || !chatInput.trim()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0B72CE] hover:bg-[#075CA8] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-            >
-              {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-              <span>Gửi</span>
-            </button>
-          </form>
+              </>
+            }
+          />
         </section>
 
         <div className="xl:col-span-5 flex flex-col gap-4">
@@ -779,41 +1037,15 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
                     </div>
                   )}
 
-                  {selectedJob.messages && selectedJob.messages.length > 0 && (
-                    <div className="flex flex-col gap-1.5 max-h-40 overflow-y-auto">
-                      {selectedJob.messages.map(msg => (
-                        <div
-                          key={msg.id}
-                          className={`text-[11px] px-2.5 py-1.5 rounded-xl ${
-                            msg.role === 'user'
-                              ? 'self-end bg-[#0B72CE] text-white max-w-[85%]'
-                              : 'self-start bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-100 max-w-[85%]'
-                          }`}
-                        >
-                          {msg.content}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <form onSubmit={handleSendJobMessage} className="flex items-end gap-2 border-t border-slate-100 dark:border-slate-700 pt-3">
-                    <textarea
-                      rows={2}
-                      value={jobInput}
-                      onChange={e => setJobInput(e.target.value)}
-                      placeholder="Hỏi lại hoặc ra lệnh trong phiếu này..."
-                      aria-label="Tin nhắn trong phiếu"
-                      className="flex-1 px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#0B72CE] resize-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sendingJobMessage || !jobInput.trim()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      {sendingJobMessage ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                      <span>Gửi chỉ đạo</span>
-                    </button>
-                  </form>
+                  <ChatThread
+                    messages={selectedJob.messages || []}
+                    onSend={handleSendJobMessage}
+                    placeholder="Hỏi lại hoặc ra lệnh trong phiếu này..."
+                    inputLabel="Tin nhắn trong phiếu"
+                    sendLabel="Gửi chỉ đạo"
+                    compact
+                    emptyContent="Chưa có trao đổi trong phiếu này."
+                  />
                 </>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400 py-8 text-center">Chọn một phiếu để xem tiến độ và chỉ đạo.</p>
