@@ -1367,6 +1367,7 @@ export default function App() {
                   userName={user.displayName}
                   userEmail={user.email}
                   userRole={userRole}
+                  canUseAssistant={userRole === 'ADMIN' || (user.accessModules || []).includes('social-dashboard')}
                 />
               )}
               {activeTab === 'sync' && (

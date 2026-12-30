@@ -311,3 +311,76 @@ export interface ScheduleRow {
   flag: '' | 'sắp trễ' | 'sót';
   message: string;
 }
+
+// ---- GĐ1b Trợ lý truyền thông chính ----
+
+export interface AgentRuleItem {
+  id: number;
+  content: string;
+  source: 'chat' | 'manual' | string;
+  isActive: boolean;
+  is_active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentMessageItem {
+  id: number;
+  role: 'user' | 'assistant';
+  content: string;
+  kind: string;
+  jobId: number | null;
+  createdAt: string;
+}
+
+export interface AgentJobStep {
+  key: string;
+  label: string;
+  status: 'pending' | 'running' | 'done' | 'failed' | string;
+  detail?: string;
+  instruction?: string;
+}
+
+export interface CoordinatorJobItem {
+  id: number;
+  title: string;
+  requestText: string;
+  jobType: string;
+  status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | string;
+  statusDisplay: string;
+  steps: AgentJobStep[];
+  result: Record<string, any>;
+  resultSummary: string;
+  errorMessage: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messages?: AgentMessageItem[];
+}
+
+export interface AgentScheduleItem {
+  id: number;
+  title: string;
+  prompt: string;
+  scheduleType: 'daily' | 'weekly' | string;
+  weekday: number | null;
+  weekdayLabel: string;
+  timeOfDay: string;
+  action: string;
+  isActive: boolean;
+  isDefault: boolean;
+  lastRunAt: string | null;
+  repeatLabel: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AssistantChatResponse {
+  reply: string;
+  userMessage: AgentMessageItem;
+  assistantMessage: AgentMessageItem;
+  rule?: AgentRuleItem | null;
+  schedule?: AgentScheduleItem | null;
+  job?: CoordinatorJobItem | null;
+}

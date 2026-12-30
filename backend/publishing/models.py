@@ -9,6 +9,7 @@ Includes:
 
 from __future__ import annotations
 
+from datetime import time
 from typing import Any, Dict, Optional
 
 from django.db import models
@@ -495,3 +496,188 @@ class SocialInboxItem(models.Model):
 
     def __str__(self) -> str:
         return f"SocialInboxItem #{self.pk} · {self.status}"
+
+
+class AgentRule(models.Model):
+    """Quy tắc / ghi nhớ của trợ lý truyền thông, dạy qua chat hoặc sửa tay."""
+
+    SOURCE_CHAT = "chat"
+    SOURCE_MANUAL = "manual"
+    SOURCE_CHOICES = [
+        (SOURCE_CHAT, "Dạy qua chat"),
+        (SOURCE_MANUAL, "Tự nhập"),
+    ]
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_agent_rules",
+    )
+    content = models.TextField(help_text="Nội dung quy tắc/ghi nhớ áp dụng khi soạn bài.")
+    source = models.CharField(max_length=20, choices=SOURCE_CHOICES, default=SOURCE_MANUAL)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["user", "is_active"], name="pub_rule_user_active"),
+        ]
+
+    def __str__(self) -> str:
+        return f"AgentRule #{self.pk} · {self.user_id} · {self.content[:60]}"
+
+
+class AgentMessage(models.Model):
+    """Lịch sử hội thoại giữa người dùng và trợ lý chính (theo từng người dùng)."""
+
+    ROLE_USER = "user"
+    ROLE_ASSISTANT = "assistant"
+    ROLE_CHOICES = [
+        (ROLE_USER, "Người dùng"),
+        (ROLE_ASSISTANT, "Trợ lý"),
+    ]
+
+    KIND_CHAT = "chat"
+    KIND_JOB = "job"
+    KIND_JOB_UPDATE = "job_update"
+    KIND_RULE = "rule"
+    KIND_SCHEDULE = "schedule"
+    KIND_SYSTEM = "system"
+    KIND_CHOICES = [
+        (KIND_CHAT, "Trò chuyện"),
+        (KIND_JOB, "Việc nền"),
+        (KIND_JOB_UPDATE, "Cập nhật phiếu"),
+        (KIND_RULE, "Quy tắc"),
+        (KIND_SCHEDULE, "Lịch định kỳ"),
+        (KIND_SYSTEM, "Hệ thống"),
+    ]
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_agent_messages",
+    )
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default=ROLE_USER)
+    content = models.TextField()
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=KIND_CHAT)
+    job = models.ForeignKey(
+        "CoordinatorJob",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="messages",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        indexes = [
+            models.Index(fields=["user", "created_at"], name="pub_msg_user_created"),
+        ]
+
+    def __str__(self) -> str:
+        return f"AgentMessage #{self.pk} · {self.user_id} · {self.role}"
+
+
+class CoordinatorJob(models.Model):
+    """Phiếu ẩn giao agent nền xử lý việc nhiều bước; người dùng theo dõi trong danh sách phiếu."""
+
+    STATUS_QUEUED = "queued"
+    STATUS_RUNNING = "running"
+    STATUS_DONE = "done"
+    STATUS_FAILED = "failed"
+    STATUS_CANCELLED = "cancelled"
+    STATUS_CHOICES = [
+        (STATUS_QUEUED, "Đang chờ"),
+        (STATUS_RUNNING, "Đang xử lý"),
+        (STATUS_DONE, "Hoàn thành"),
+        (STATUS_FAILED, "Thất bại"),
+        (STATUS_CANCELLED, "Đã hủy"),
+    ]
+
+    TYPE_WEEKLY_DRAFTS = "weekly_drafts"
+    TYPE_INBOX_ANALYSIS = "inbox_analysis"
+    TYPE_CHOICES = [
+        (TYPE_WEEKLY_DRAFTS, "Soạn nháp cả tuần"),
+        (TYPE_INBOX_ANALYSIS, "Phân tích bình luận/tin nhắn"),
+    ]
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_coordinator_jobs",
+    )
+    title = models.CharField(max_length=255)
+    request_text = models.TextField(blank=True, default="")
+    job_type = models.CharField(max_length=40, choices=TYPE_CHOICES, default=TYPE_WEEKLY_DRAFTS)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_QUEUED, db_index=True)
+    steps = models.JSONField(default=list, blank=True)
+    payload = models.JSONField(default=dict, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+    result_summary = models.TextField(blank=True, default="")
+    error_message = models.TextField(blank=True, default="")
+    started_at = models.DateTimeField(null=True, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["user", "status"], name="pub_job_user_status2"),
+            models.Index(fields=["status", "created_at"], name="pub_job_status_created2"),
+        ]
+
+    def __str__(self) -> str:
+        return f"CoordinatorJob #{self.pk} · {self.job_type} · {self.status}"
+
+
+class AgentSchedule(models.Model):
+    """Lịch định kỳ do trợ lý đặt từ chat hoặc lịch mặc định nhắc sót bài."""
+
+    TYPE_DAILY = "daily"
+    TYPE_WEEKLY = "weekly"
+    TYPE_CHOICES = [
+        (TYPE_DAILY, "Hằng ngày"),
+        (TYPE_WEEKLY, "Hằng tuần"),
+    ]
+
+    ACTION_REMINDER = "reminder"
+    ACTION_CHECK_POSTS = "check_missed_posts"
+    ACTION_CHOICES = [
+        (ACTION_REMINDER, "Nhắc việc"),
+        (ACTION_CHECK_POSTS, "Kiểm tra sót bài"),
+    ]
+
+    user = models.ForeignKey(
+        UserProfile,
+        on_delete=models.CASCADE,
+        related_name="publishing_agent_schedules",
+    )
+    title = models.CharField(max_length=255)
+    prompt = models.TextField(blank=True, default="")
+    schedule_type = models.CharField(max_length=20, choices=TYPE_CHOICES, default=TYPE_DAILY)
+    weekday = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        help_text="0 = Thứ 2 ... 6 = Chủ nhật; chỉ dùng cho lịch hằng tuần.",
+    )
+    time_of_day = models.TimeField(default=time(8, 0), help_text="Giờ chạy theo múi giờ Việt Nam.")
+    action = models.CharField(max_length=30, choices=ACTION_CHOICES, default=ACTION_REMINDER)
+    is_active = models.BooleanField(default=True, db_index=True)
+    is_default = models.BooleanField(default=False)
+    last_run_at = models.DateTimeField(null=True, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-is_default", "time_of_day", "id"]
+        indexes = [
+            models.Index(fields=["user", "is_active"], name="pub_sched_user_active"),
+        ]
+
+    def __str__(self) -> str:
+        return f"AgentSchedule #{self.pk} · {self.title} · {self.time_of_day}"
