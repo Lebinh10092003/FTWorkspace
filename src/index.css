@@ -3679,3 +3679,15 @@ time {
   color: var(--muted-foreground) !important;
   opacity: 1;
 }
+
+/* Mobile: chừa khoảng bên phải cho 2 nút nổi (Túi đồ, Trợ lý AI) để không che ô nhập/nút Gửi. */
+@media (max-width: 1023px) {
+  [data-testid="assistant-panel"] .aui-composer-root {
+    padding-right: 3.5rem;
+  }
+}
+
+/* Cuộn tới tin mới ngay lập tức (kiểu ChatGPT), tránh ảnh chụp/người dùng thấy trạng thái cuộn dở dang. */
+[data-testid="assistant-panel"] [data-slot="aui_thread-viewport"] {
+  scroll-behavior: auto !important;
+}

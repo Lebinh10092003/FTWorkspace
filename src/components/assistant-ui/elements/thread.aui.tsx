@@ -336,7 +336,7 @@ const ThreadRoot: FC<{
     >
       <ThreadPrimitive.Viewport
         ref={viewportRef}
-        turnAnchor="top"
+        turnAnchor="bottom"
         data-slot="aui_thread-viewport"
         data-testid={viewportTestId}
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth has-[.aui-edit-composer-input:focus]:scroll-pb-(--thread-footer-height)"

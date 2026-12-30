@@ -195,3 +195,65 @@ Nền: `ops/jobs/30032217-hq/repo` (nhánh `task/job-30032217-hq`), đọc `../R
 - `/tmp/ftvenv/bin/python manage.py test publishing`: **112 tests OK**.
 - `npx tsc --noEmit`: exit 0.
 - `npm run lint`: exit 0 (0 errors, 856 warnings sẵn có).
+
+---
+
+# Hoàn thiện khung chat kiểu ChatGPT bằng assistant-ui (30/12/2026)
+
+Tiếp từ WIP `8594498` trên nhánh `task/khung-chat-chatgpt` (worktree `ops/jobs/30062328-hq/repo`).
+
+## Đã làm
+
+- Sửa 2 lỗi lint từ code registry (comment `eslint-disable` trỏ rule không có trong cấu hình eslint của dự án).
+- Tab **Trợ lý** thành mặc định khi mở trang Agent truyền thông (`PublishingCenter.tsx`: fallback `'agent'` khi `canUseAssistant`, vẫn tôn trọng `defaultSubTab` khác và tham số URL).
+- Tự xem 16 ảnh Playwright và sửa các lỗi bố cục phát hiện:
+  - Mobile 390: chiều cao khung chat không giẫm thanh điều hướng dưới/FAB; thêm khoảng chừa bên phải cho ô nhập (`.aui-composer-root`) để 2 nút nổi không che ô nhập/nút Gửi.
+  - Màn chào mobile gọn lại để thấy đủ 3 gợi ý.
+  - Khung chat tự bám đáy như ChatGPT khi có tin mới và khi đổi kích thước (xoay màn hình / desktop ↔ mobile): `turnAnchor="bottom"`, `scroll-behavior: auto`, thêm hiệu ứng bám đáy nhỏ trong adapter `AssistantThread` (vẫn tôn trọng khi người dùng cuộn lên xem).
+  - E2E: mở thẳng `/social-dashboard/publishing` (không kèm `?assistant=1`) để kiểm chứng tab Trợ lý mặc định; bỏ focus trước khi đổi viewport để trình duyệt không tự cuộn về nút copy.
+
+## File đã thêm/sửa
+
+### File shadcn / assistant-ui registry đã thêm (từ WIP `8594498`)
+
+- `components.json`
+- `src/components/ui/`: `avatar.tsx`, `button.tsx`, `dialog.tsx`, `skeleton.tsx`, `textarea.tsx`, `tooltip.tsx`
+- `src/components/assistant-ui/elements/`: `attachment-state.ts`, `attachment.aui.tsx`, `attachment.shared.tsx`, `collapsible-root.tsx`, `file.tsx`, `follow-up-suggestions.aui.tsx`, `image.tsx`, `markdown-text.tsx`, `media-player.tsx`, `reasoning.aui.tsx`, `reasoning.tsx`, `surfaces.tsx`, `thread.aui.tsx`, `tool-fallback.aui.tsx`, `tool-group.aui.tsx`, `tooltip-icon-button.tsx`
+- `src/components/assistant-ui/utils/`: `href.ts`, `useIsomorphicLayoutEffect.ts`
+- `src/hooks/`: `use-attachment-src.ts`, `use-copy-to-clipboard.ts`
+- `src/lib/utils.ts` (re-export `cn` từ gói `cn` chính thức của shadcn), `src/index.css` (token màu Workspace + `@import "tw-shimmer"`), `tsconfig.json` / `vite.config.ts` (alias `@` → `src`).
+
+Tổng file registry: **26 file, 6.398 dòng**.
+
+### Phần tự viết còn lại (lớp chat)
+
+- `src/components/publishing/AssistantPanel.tsx`: adapter `AssistantThread` (nối runtime `useExternalStoreRuntime` với API publishing, giữ `clientRequestId` khi Thử lại, xử lý Dừng, tự bám đáy) + `ChatWelcome`, `ChatIndicator`, `CHAT_SUGGESTIONS`: **~275 dòng**. Các khối Phiếu nền / Quy tắc / Lịch trong khung phụ là mã cũ giữ nguyên, không viết lại thành giao diện chat.
+- `src/components/publishing/publishingService.ts`: chỉ thêm tham số `signal?: AbortSignal` cho 2 hàm gửi (4 dòng).
+- `src/index.css`: **+12 dòng** CSS (token màu đã có từ WIP + chỉnh mobile/composer).
+- `src/components/assistant-ui/elements/thread.aui.tsx`: đổi 1 dòng `turnAnchor="bottom"`.
+- `src/components/publishing/PublishingCenter.tsx`: đổi 1 dòng fallback tab mặc định.
+- `scripts/run_e2e_assistant_ui.py`: mở URL không có `?assistant=1`, bỏ focus trước khi resize, in toạ độ khi lỗi chồng lấn.
+
+## Đối chiếu từng tiêu chí "xong"
+
+| Tiêu chí (theo phieu.md) | Kết quả | Bằng chứng |
+|---|---|---|
+| Dùng bộ giao diện dựng sẵn của assistant-ui (kéo nguyên interface, không tự tạo từ primitive) | **ĐẠT** | `Thread` + `ComposerPrimitive` + `ActionBarPrimitive` + `markdown-text`… lấy từ registry assistant-ui (26 file/6.398 dòng); adapter tự viết chỉ ~275 dòng; đã gỡ 2 comment eslint của registry để lint sạch. |
+| Màn chào + 3 gợi ý đúng chữ ("giọng nhẹ hơn", "soạn cả tuần cho Fanpage…", "8h sáng thứ 2 nhắc tôi kế hoạch tuần") | **ĐẠT** | `CHAT_SUGGESTIONS`; E2E bước 1 kiểm đủ 3 gợi ý, bấm gợi ý gửi tạo 1 quy tắc; ảnh `01-chao-{light,dark}-{1440px,390px}.png` (390 thấy đủ 3 thẻ). |
+| Bong bóng, markdown, nút sao chép / thử lại / chỉnh sửa, nút cuộn xuống | **ĐẠT** | `thread.aui.tsx` dùng `MarkdownText` (remark-gfm), `ActionBarPrimitive.Copy/Reload/Edit`; E2E bước 2 chứng minh render `strong`, `ul li`, bấm Sao chép ghi đúng nội dung vào clipboard; ảnh `02-tra-loi-markdown-*`. |
+| Ô nhập tự giãn, Enter gửi, Shift+Enter xuống dòng, nút Dừng khi đang trả lời | **ĐẠT** | `ComposerPrimitive.Input` (`max-h-48`, textarea); E2E bước 2 kiểm `Shift+Enter` giữ `\n`, `Enter` gửi; bước 2b kiểm nút Dừng xuất hiện khi đang trả lời, bấm Dừng ẩn và trả lại nút Gửi. |
+| Danh sách hội thoại (thread-list) nếu backend lưu nhiều hội thoại; không có thì ghi rõ lý do | **KHÔNG LÀM (có lý do)** | Backend `backend/publishing/models.py` chỉ có `AgentMessage` (lịch sử phẳng theo tài khoản) và `views.py`/`urls.py` chỉ có `/assistant/messages/`; không có bảng/API thread, không tạo/xóa/đổi tên hội thoại. Thêm thread-list sẽ phải đổi backend (ngoài phạm vi "chỉ thay lớp trình bày"). |
+| Màu chủ đạo theo Workspace, hỗ trợ tối/sáng | **ĐẠT** | Token `--primary: #0b72ce` (sáng) / `#2f7fe0` (tối) trong `src/index.css`; E2E chạy cả `light` và `dark`, kiểm `html.dark`; ảnh sáng/tối đã xem. |
+| Mobile 390 dùng được (không tràn, không bị FAB/thanh dưới che, placeholder không cắt) | **ĐẠT** | E2E kiểm tự động 390×844 ở cả 4 mốc: `scrollWidth <= innerWidth`, textarea/nút Gửi không giao với `Túi đồ`, `Mở Trợ lý AI Workspace`, `Điều hướng tab dưới màn hình`, placeholder không cắt; sau sửa bố cục đã tự xem lại toàn bộ 8 ảnh 390. |
+| Giữ nguyên runtime nối API publishing (idempotency, Thử lại không tạo trùng), thẻ phiếu nền/tiến độ, quy tắc, lịch, mọi test backend | **ĐẠT** | E2E bước 3/4 giả lập server đã nhận 201 nhưng mất phản hồi: bấm "Thử lại" dùng lại đúng `clientRequestId`, API xác nhận 1 lịch / 1 phiếu / 1 tin người dùng / 1 câu trả lời; phiếu nền 7 bước + thanh tiến độ `0/7 bước xong`, `aria-valuemax=7`; `/tmp/tv/bin/python manage.py test publishing --noinput` → **Ran 112 tests — OK**. |
+| Chỉ thay lớp trình bày; phiếu nền/quy tắc/lịch gọn trong khung phụ; chat là màn chính và tab mặc định | **ĐẠT** | `AssistantPanel.tsx`: chat chiếm 8/12 cột (`xl:col-span-8`), khung phụ 4/12 với 3 tab Phiếu nền/Quy tắc/Lịch; `PublishingCenter.tsx` mặc định `'agent'`; E2E mở `/social-dashboard/publishing` không có query mà `[data-testid="assistant-panel"]` hiện ngay. |
+| tsc / lint / build sạch | **ĐẠT** | `npx tsc --noEmit` → exit 0; `npm run lint` → exit 0, `856 problems (0 errors, 856 warnings)` (cùng số cảnh báo có sẵn); `npm run build` → `✓ built` (cảnh báo chunk >500 kB sẵn có). |
+| Playwright viewport (không full-page) desktop 1440 + mobile 390 sáng/tối: chào, gửi tin, trả lời markdown, lỗi mạng + thử lại, phiếu nền; tự xem ảnh và sửa bố cục trước khi báo | **ĐẠT** | `/tmp/tv/bin/python -u scripts/run_e2e_assistant_ui.py` → exit 0, `[Done] E2E giao diện trợ lý (assistant-ui Thread dựng sẵn) hoàn tất.`; 16 ảnh `page.screenshot(full_page=False)` trong `docs/tasks/assistant-chatgpt-screens/` (01-chao, 02-tra-loi-markdown, 03-loi-mang, 04-phieu-nen × light/dark × 1440px/390px). Đã xem từng ảnh; đã sửa 4 lỗi bố cục phát hiện qua ảnh (chiều cao khung chat mobile, FAB che ô nhập, khung chat không bám đáy khi đổi kích thước, màn chào mobile che gợi ý). |
+
+## Chỗ chưa chắc / việc chưa làm
+
+- **thread-list**: không làm vì backend hiện chỉ lưu một lịch sử hội thoại phẳng (`AgentMessage`), không có API nhiều hội thoại; nếu muốn cần làm backend trước.
+- Nút "Tạo lại câu trả lời" trên tin đã lưu gửi lại câu hỏi như một lượt mới (backend chỉ thêm mới lịch sử); "Thử lại" sau lỗi mạng mới dùng lại `clientRequestId` để không tạo trùng.
+- E2E chạy trên SQLite tạm + AI mock (không gọi AI thật/production), Chromium headless; thao tác chat thực hiện ở viewport desktop rồi đổi viewport 390 để kiểm/chụp mobile (chưa thử cảm ứng thật trên điện thoại).
+- Ảnh nằm ở `docs/tasks/assistant-chatgpt-screens/` và bị `.gitignore` (`docs/tasks/*-screens/`) loại khỏi Git; muốn đưa vào repo phải gỡ rule.
+- Trong E2E bước 3, bản chụp ảnh dark đôi khi bắt gặp cả bản trả lời đã được server lưu (do polling 5 giây) lẫn thẻ lỗi đang chờ Thử lại; bấm Thử lại vẫn dùng đúng idempotency và chỉ còn 1 bản sau khi hoàn tất (không sửa vì ngoài phạm vi lớp trình bày).

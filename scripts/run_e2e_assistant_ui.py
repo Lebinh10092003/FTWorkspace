@@ -296,7 +296,7 @@ def collect_mobile_issues(page, *, check_job_textarea: bool = False) -> list[str
                         const fr = fixed.getBoundingClientRect();
                         const hit = !(fr.right <= tr.left || fr.left >= tr.right || fr.bottom <= tr.top || fr.top >= tr.bottom);
                         if (hit) {
-                            issues.push(`Bị che: ${target.getAttribute('aria-label') || target.tagName} <-> ${fixed.getAttribute('aria-label') || fixed.tagName}`);
+                            issues.push(`Bị che: ${target.getAttribute('aria-label') || target.tagName} [${Math.round(tr.left)},${Math.round(tr.top)},${Math.round(tr.right)},${Math.round(tr.bottom)}] <-> ${fixed.getAttribute('aria-label') || fixed.tagName} [${Math.round(fr.left)},${Math.round(fr.top)},${Math.round(fr.right)},${Math.round(fr.bottom)}]`);
                         }
                     }
                 }
@@ -358,6 +358,8 @@ def align_side_panel(page):
 
 
 def save_stage(page, stage: str, theme: str, anchor: str, *, check_job_textarea: bool = False, expect_progress: bool = False):
+    # Bỏ focus trước khi đổi kích thước cửa sổ để trình duyệt không tự cuộn tới nút đang focus (copy...).
+    page.evaluate("() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); }")
     for width, height, suffix in ((1440, 900, "1440px"), (390, 844, "390px")):
         page.set_viewport_size({"width": width, "height": height})
         page.wait_for_timeout(300)
@@ -481,14 +483,14 @@ def run_theme(browser, theme: str):
         }""",
         {"token": token, "theme": theme},
     )
-    page.goto(f"http://127.0.0.1:{WEB_PORT}/social-dashboard/publishing?assistant=1", wait_until="networkidle")
+    page.goto(f"http://127.0.0.1:{WEB_PORT}/social-dashboard/publishing", wait_until="networkidle")
     page.locator('[data-testid="assistant-panel"]').wait_for(timeout=30000)
     page.locator(MESSAGES).wait_for(timeout=15000)
     if theme == "dark":
         page.wait_for_function("() => document.documentElement.classList.contains('dark')", timeout=10000)
 
     # ------------------------------------------------------------------
-    # 1. Màn chào + gợi ý; bấm gợi ý gửi luôn (dạy quy tắc)
+    # 1. Mặc định mở tab Trợ lý; màn chào + gợi ý; bấm gợi ý gửi luôn (dạy quy tắc)
     # ------------------------------------------------------------------
     print("[Step 1] Màn chào + gợi ý...")
     page.locator(WELCOME).wait_for(timeout=15000)

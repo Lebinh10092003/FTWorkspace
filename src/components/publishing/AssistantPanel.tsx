@@ -143,14 +143,14 @@ const JobProgress: React.FC<{ steps: AgentJobStep[]; className?: string }> = ({ 
 
 const ChatWelcome: React.FC = () => (
   <div
-    className="aui-thread-welcome-root mb-6 flex flex-col items-center gap-2 px-2 text-center"
+    className="aui-thread-welcome-root mb-3 flex flex-col items-center gap-1.5 px-2 text-center sm:mb-6 sm:gap-2"
     data-testid="assistant-welcome"
   >
-    <span className="grid size-11 place-items-center rounded-2xl bg-primary/10 text-primary">
-      <Sparkles className="size-5" />
+    <span className="grid size-9 place-items-center rounded-2xl bg-primary/10 text-primary sm:size-11">
+      <Sparkles className="size-4 sm:size-5" />
     </span>
-    <h1 className="text-2xl font-bold tracking-tight text-foreground">Hôm nay em giúp gì cho chị?</h1>
-    <p className="max-w-md text-sm leading-relaxed text-muted-foreground">
+    <h1 className="text-xl font-bold tracking-tight text-foreground sm:text-2xl">Hôm nay em giúp gì cho chị?</h1>
+    <p className="hidden max-w-md text-sm leading-relaxed text-muted-foreground sm:block">
       Dạy quy tắc bằng chat, giao việc dài cho agent nền hoặc đặt lịch nhắc việc.
       Mọi bài đăng đều qua người duyệt.
     </p>
@@ -383,9 +383,39 @@ const AssistantThread: React.FC<AssistantThreadProps> = ({
     [suggestions],
   );
 
+  // Giữ khung chat bám đáy như ChatGPT: theo tin mới và theo đổi kích thước
+  // (xoay màn hình, chuyển desktop/mobile), trừ khi người dùng đang cuộn lên xem.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  useEffect(() => {
+    const viewport = rootRef.current?.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]');
+    if (!viewport) return;
+    const updateStick = () => {
+      stickToBottomRef.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48;
+    };
+    updateStick();
+    viewport.addEventListener('scroll', updateStick, { passive: true });
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) viewport.scrollTop = viewport.scrollHeight;
+    });
+    observer.observe(viewport);
+    return () => {
+      viewport.removeEventListener('scroll', updateStick);
+      observer.disconnect();
+    };
+  }, []);
+  useEffect(() => {
+    const viewport = rootRef.current?.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]');
+    if (!viewport) return;
+    if (sending || (messages.length > 0 && stickToBottomRef.current)) {
+      viewport.scrollTop = viewport.scrollHeight;
+      stickToBottomRef.current = true;
+    }
+  }, [messages.length, sending]);
+
   return (
     <AssistantRuntimeProvider runtime={runtime} config={config}>
-      <div className={`flex min-h-0 flex-col ${className}`} data-testid={testId}>
+      <div ref={rootRef} className={`flex min-h-0 flex-col ${className}`} data-testid={testId}>
         <Thread
           components={THREAD_COMPONENTS}
           placeholder={placeholder}
@@ -709,7 +739,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* CHAT — màn chính */}
         <section
-          className="xl:col-span-8 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[calc(100dvh-220px)] min-h-[440px] max-h-[660px] sm:h-[600px] xl:h-[calc(100vh-350px)] xl:min-h-[520px] xl:max-h-[780px] scroll-mt-16 lg:scroll-mt-4"
+          className="xl:col-span-8 bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col overflow-hidden h-[calc(100dvh_-_390px)] min-h-[280px] max-h-[600px] sm:h-[600px] xl:h-[calc(100vh-350px)] xl:min-h-[520px] xl:max-h-[780px] scroll-mt-16 lg:scroll-mt-4"
           data-testid="assistant-chat-section"
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-slate-100 dark:border-slate-700 shrink-0">
