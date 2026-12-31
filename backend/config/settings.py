@@ -39,6 +39,7 @@ INSTALLED_APPS = [
     "gmail_assistant", "zalo_bot",
     "office",
     "khaothi_report",
+    "video_studio",
 ]
 
 MIDDLEWARE = [
@@ -105,6 +106,16 @@ STORAGES = {
 }
 MEDIA_URL = "/uploads/"
 MEDIA_ROOT = PROJECT_ROOT / "uploads"
+# Thư mục lưu video dựng bởi video_studio (MP4). Trên VPS dùng thư mục dữ liệu
+# bền vững, không nằm trong bản phát hành Git; mọi đường dẫn ra ngoài thư mục này
+# đều bị API chặn.
+_video_output_env = os.getenv("VIDEO_STUDIO_OUTPUT_DIR", "").strip()
+if _video_output_env:
+    VIDEO_STUDIO_OUTPUT_DIR = str(Path(_video_output_env).expanduser())
+elif _is_workspace_production:
+    VIDEO_STUDIO_OUTPUT_DIR = str(_workspace_data_dir / "video-studio")
+else:
+    VIDEO_STUDIO_OUTPUT_DIR = str(PROJECT_ROOT / "uploads" / "video-studio")
 
 # Google Sheet exports read by the school-list import, shared by every server
 # process for the 30 minutes an operator spends checking the schools.

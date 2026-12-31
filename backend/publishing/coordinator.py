@@ -24,8 +24,16 @@ from documents.ai_service import execute_ai_command
 from .agent import (
     analyze_inbox_item,
     check_schedule_alerts,
+    create_video_job_from_draft,
+    describe_video_script,
+    discard_pending_video_draft,
     generate_page_draft,
+    generate_video_draft,
     get_agent_rules,
+    get_pending_video_draft,
+    is_video_cancel,
+    is_video_confirm,
+    parse_video_request,
 )
 from .attachments import (
     IMAGE_NOTE_VI,
@@ -532,6 +540,7 @@ def _assistant_turn_result(
     rule: Optional[AgentRule] = None,
     job: Optional[CoordinatorJob] = None,
     schedule: Optional[AgentSchedule] = None,
+    video_job=None,
 ) -> Dict[str, Any]:
     return {
         "userMessage": user_message,
@@ -539,6 +548,7 @@ def _assistant_turn_result(
         "rule": rule,
         "job": job,
         "schedule": schedule,
+        "videoJob": video_job,
     }
 
 
@@ -559,12 +569,14 @@ def _commit_assistant_turn(request_log, mutate) -> Optional[Dict[str, Any]]:
                 return None
         result = mutate()
         if request_log is not None:
+            video_job = result.get("videoJob")
             refs = {
                 "userMessageId": result["userMessage"].pk if result.get("userMessage") else None,
                 "assistantMessageId": result["assistantMessage"].pk if result.get("assistantMessage") else None,
                 "ruleId": result["rule"].pk if result.get("rule") else None,
                 "scheduleId": result["schedule"].pk if result.get("schedule") else None,
                 "jobId": result["job"].pk if result.get("job") else None,
+                "videoJobId": video_job.pk if video_job is not None else None,
             }
             updated = AssistantRequestLog.objects.filter(
                 pk=request_log.pk, created_at=request_log.created_at
@@ -615,6 +627,83 @@ def handle_assistant_message(
             job=job,
             conversation=conversation,
         )
+
+    conversation_id = getattr(conversation, "pk", None)
+
+    # 0. Video: đồng ý/hủy kịch bản đang chờ, hoặc nhận lệnh "làm video về X"
+    pending_video_draft = get_pending_video_draft(user, conversation_id) if message_text else None
+    if pending_video_draft is not None and message_text and is_video_confirm(message_text):
+        def commit_video_confirm():
+            user_message = save_user_message()
+            try:
+                video_job = create_video_job_from_draft(pending_video_draft, user)
+                reply = (
+                    f"Đã tạo phiếu dựng video #{video_job.id} «{video_job.title}» và xếp vào hàng chờ. "
+                    "Chị xem video trong mục Truyền thông → Hàng chờ video khi dựng xong; em không tự đăng video."
+                )
+                assistant = save_assistant(reply, kind=AgentMessage.KIND_CHAT)
+                return _assistant_turn_result(
+                    user_message=user_message, assistant_message=assistant, video_job=video_job
+                )
+            except ValueError as exc:
+                logger.warning("Không tạo được phiếu video từ kịch bản nháp: %s", exc)
+                assistant = save_assistant(
+                    f"Em chưa tạo được phiếu video: {exc}",
+                    kind=AgentMessage.KIND_CHAT,
+                )
+                return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+            except Exception:
+                logger.exception("Lỗi tạo phiếu video từ kịch bản nháp")
+                assistant = save_assistant(
+                    "Em chưa tạo được phiếu video lúc này, chị thử lại sau ít phút nhé.",
+                    kind=AgentMessage.KIND_CHAT,
+                )
+                return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+        return _commit_assistant_turn(request_log, commit_video_confirm)
+
+    if pending_video_draft is not None and message_text and is_video_cancel(message_text):
+        def commit_video_cancel():
+            discard_pending_video_draft(user, conversation_id)
+            user_message = save_user_message()
+            assistant = save_assistant(
+                "Đã bỏ kịch bản video nháp. Chị cần làm video khác thì nhắn «làm video về ...» nhé.",
+                kind=AgentMessage.KIND_CHAT,
+            )
+            return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+        return _commit_assistant_turn(request_log, commit_video_cancel)
+
+    video_topic = parse_video_request(message_text) if message_text else None
+    if video_topic is not None:
+        if not str(video_topic).strip():
+            def commit_video_topic():
+                user_message = save_user_message()
+                assistant = save_assistant(
+                    "Chị cho em chủ đề video nhé, ví dụ: «làm video về kỳ thi FIMO».",
+                    kind=AgentMessage.KIND_CHAT,
+                )
+                return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+            return _commit_assistant_turn(request_log, commit_video_topic)
+
+        try:
+            draft, video_warnings = generate_video_draft(
+                user, video_topic, conversation_id=conversation_id
+            )
+            video_reply = describe_video_script(draft.script, video_warnings)
+        except Exception as exc:
+            logger.warning("Chưa soạn được kịch bản video: %s", exc)
+            video_reply = (
+                "Em chưa soạn được kịch bản video lúc này, chị thử lại sau ít phút nhé."
+            )
+
+        def commit_video_draft():
+            user_message = save_user_message()
+            assistant = save_assistant(video_reply[:4000], kind=AgentMessage.KIND_CHAT)
+            return _assistant_turn_result(user_message=user_message, assistant_message=assistant)
+
+        return _commit_assistant_turn(request_log, commit_video_draft)
 
     # 1. Đặt lịch định kỳ
     parsed_schedule = parse_schedule_command(message_text) if message_text else None

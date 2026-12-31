@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>{{ title|default:"Video" }}</title>
+<style>
+  @font-face {
+    font-family: "DejaVuSansEmbedded";
+    font-weight: 400;
+    src: url("{{ font_regular }}") format("truetype");
+  }
+  @font-face {
+    font-family: "DejaVuSansEmbedded";
+    font-weight: 700;
+    src: url("{{ font_bold }}") format("truetype");
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: {{ width }}px; height: {{ height }}px; overflow: hidden;
+    background: #081426;
+  }
+  .scene {
+    position: relative; width: {{ width }}px; height: {{ height }}px;
+    overflow: hidden;
+    font-family: "DejaVuSansEmbedded", "Noto Sans", "DejaVu Sans", "Liberation Sans", Arial, sans-serif;
+    color: #ffffff;
+    background: radial-gradient(circle at 20% 15%, #1d4ed8 0%, #0d2a66 38%, #071226 78%, #030814 100%);
+  }
+  .bg-image {
+    position: absolute; inset: 0;
+    background-size: cover; background-position: center;
+    opacity: 0.72;
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(4,12,28,0.62) 0%, rgba(4,12,28,0.35) 42%, rgba(4,12,28,0.86) 100%);
+  }
+  .logo {
+    position: absolute;
+    top: {{ safe_top }}px; left: {{ safe_left }}px;
+    height: {{ logo_height }}px; width: auto;
+    padding: 10px 16px;
+    background: #ffffff;
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    object-fit: contain;
+    z-index: 3;
+  }
+  /* Vùng chữ nằm dưới logo (content_top) và trên safe_bottom; overflow:hidden
+     bảo đảm chữ dài không tràn đè logo hay vùng UI của nền tảng. */
+  .content {
+    position: absolute;
+    left: {{ safe_left }}px; right: {{ safe_right }}px;
+    top: {{ content_top }}px; bottom: {{ safe_bottom }}px;
+    display: flex; flex-direction: column;
+    justify-content: center; align-items: center;
+    text-align: center;
+    gap: {{ text_gap }}px;
+    overflow: hidden;
+    z-index: 2;
+  }
+  .main-text {
+    font-weight: 700;
+    font-size: {{ main_size }}px;
+    line-height: 1.16;
+    letter-spacing: 0.2px;
+    text-wrap: balance;
+    text-shadow: 0 4px 22px rgba(0,0,0,0.55);
+    word-break: break-word;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: hidden;
+    flex-shrink: 1;
+    min-height: 0;
+  }
+  .sub-text {
+    font-weight: 400;
+    font-size: {{ sub_size }}px;
+    line-height: 1.34;
+    color: #dbeafe;
+    text-shadow: 0 3px 14px rgba(0,0,0,0.55);
+    max-width: 96%;
+    max-height: 100%;
+    word-break: break-word;
+    overflow: hidden;
+    flex-shrink: 1;
+    min-height: 0;
+  }
+</style>
+</head>
+<body>
+<div class="scene" id="scene">
+  {% if image_uri %}<div class="bg-image" style="background-image:url('{{ image_uri }}')"></div>{% endif %}
+  <div class="overlay"></div>
+  <img class="logo" src="{{ logo_uri }}" alt="Fermat">
+  <div class="content">
+    <div class="main-text">{{ main_text }}</div>
+    {% if sub_text %}<div class="sub-text">{{ sub_text }}</div>{% endif %}
+  </div>
+</div>
+</body>
+</html>
