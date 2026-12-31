@@ -450,7 +450,8 @@ class AudioTests(SimpleTestCase):
         fake_module.Communicate = FakeCommunicate
         with tempfile.TemporaryDirectory() as tmp:
             target = os.path.join(tmp, "scene.mp3")
-            with mock.patch.dict(sys.modules, {"edge_tts": fake_module}):
+            with mock.patch.dict(os.environ, {audio.TTS_ENV: "edge"}), \
+                 mock.patch.dict(sys.modules, {"edge_tts": fake_module}):
                 synthesize_scene("Xin chào Việt Nam", "vi-VN-HoaiMyNeural", target)
             self.assertEqual(recorded["voice"], "vi-VN-HoaiMyNeural")
             self.assertEqual(recorded["text"], "Xin chào Việt Nam")
@@ -672,10 +673,200 @@ class AudioTests(SimpleTestCase):
         fake_module.Communicate = SlowCommunicate
         with tempfile.TemporaryDirectory() as tmp:
             target = os.path.join(tmp, "slow.mp3")
-            with mock.patch.dict(sys.modules, {"edge_tts": fake_module}):
+            with mock.patch.dict(os.environ, {audio.TTS_ENV: "edge"}), \
+                 mock.patch.dict(sys.modules, {"edge_tts": fake_module}):
                 with self.assertRaises(AudioError) as ctx:
                     synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target, timeout=0.05)
         self.assertIn("quá thời gian", str(ctx.exception))
+
+
+class PiperTtsTests(SimpleTestCase):
+    def _model_env(self, tmp, *, with_config=True):
+        model = os.path.join(tmp, "vi_VN-vais1000-medium.onnx")
+        with open(model, "wb") as handle:
+            handle.write(b"model")
+        if with_config:
+            with open(model + ".json", "w", encoding="utf-8") as handle:
+                handle.write("{}")
+        return {audio.PIPER_VOICE_PATH_ENV: model}
+
+    def _fake_piper(self, recorded, *, fail=False, frames=12000):
+        class FakeVoice:
+            @classmethod
+            def load(cls, model_path, config_path=None):
+                recorded["model_path"] = model_path
+                recorded["config_path"] = config_path
+                return cls()
+
+            def synthesize_wav(self, text, wav_file):
+                recorded["text"] = text
+                if fail:
+                    raise RuntimeError("piper hỏng")
+                wav_file.setparams((1, 2, 24000, 0, "NONE", ""))
+                wav_file.writeframes(b"\x00\x00" * frames)
+
+        module = types.ModuleType("piper")
+        module.PiperVoice = FakeVoice
+        return module
+
+    def _fake_edge(self, recorded, *, fail=False):
+        class FakeCommunicate:
+            def __init__(self, text, voice, rate, pitch):
+                recorded.update(text=text, voice=voice)
+
+            async def save(self, path):
+                if fail:
+                    raise RuntimeError("edge hỏng")
+                with open(path, "wb") as handle:
+                    handle.write(b"audio")
+
+        module = types.ModuleType("edge_tts")
+        module.Communicate = FakeCommunicate
+        return module
+
+    def test_default_piper_voice_path_and_backend_auto(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(audio.PIPER_VOICE_PATH_ENV, None)
+            self.assertEqual(
+                audio.piper_voice_path(),
+                "/home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx",
+            )
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {audio.PIPER_VOICE_PATH_ENV: os.path.join(tmp, "khong-co.onnx")}):
+                with mock.patch.dict(os.environ, {audio.TTS_ENV: "auto"}):
+                    self.assertEqual(audio.resolve_tts_backend(), "edge")
+            with mock.patch.dict(os.environ, self._model_env(tmp)):
+                with mock.patch.dict(os.environ, {audio.TTS_ENV: "auto"}):
+                    self.assertEqual(audio.resolve_tts_backend(), "piper")
+
+    def test_auto_uses_piper_when_model_exists(self):
+        recorded = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.wav")
+            env = self._model_env(tmp)
+            env[audio.TTS_ENV] = "auto"
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {"piper": self._fake_piper(recorded)}):
+                synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            self.assertEqual(recorded["text"], "Xin chào")
+            self.assertEqual(recorded["model_path"], env[audio.PIPER_VOICE_PATH_ENV])
+            self.assertEqual(recorded["config_path"], env[audio.PIPER_VOICE_PATH_ENV] + ".json")
+            self.assertTrue(os.path.isfile(target))
+            self.assertGreater(os.path.getsize(target), 0)
+
+    def test_missing_model_falls_back_to_edge(self):
+        edge_calls = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.mp3")
+            env = {
+                audio.TTS_ENV: "auto",
+                audio.PIPER_VOICE_PATH_ENV: os.path.join(tmp, "missing.onnx"),
+            }
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {"edge_tts": self._fake_edge(edge_calls)}):
+                synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            self.assertEqual(edge_calls["text"], "Xin chào")
+            self.assertTrue(os.path.isfile(target))
+
+    def test_missing_config_json_falls_back_to_edge(self):
+        edge_calls = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.mp3")
+            env = self._model_env(tmp, with_config=False)
+            env[audio.TTS_ENV] = "auto"
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {"edge_tts": self._fake_edge(edge_calls)}):
+                synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            self.assertEqual(edge_calls["text"], "Xin chào")
+
+    def test_edge_mode_never_calls_piper(self):
+        edge_calls = {}
+        piper_calls = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.mp3")
+            env = self._model_env(tmp)
+            env[audio.TTS_ENV] = "edge"
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {
+                     "piper": self._fake_piper(piper_calls),
+                     "edge_tts": self._fake_edge(edge_calls),
+                 }):
+                synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            self.assertEqual(edge_calls["text"], "Xin chào")
+            self.assertEqual(piper_calls, {})
+
+    def test_piper_failure_falls_back_to_edge(self):
+        piper_calls = {}
+        edge_calls = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.mp3")
+            env = self._model_env(tmp)
+            env[audio.TTS_ENV] = "piper"
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {
+                     "piper": self._fake_piper(piper_calls, fail=True),
+                     "edge_tts": self._fake_edge(edge_calls),
+                 }):
+                synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            self.assertEqual(piper_calls["text"], "Xin chào")
+            self.assertEqual(edge_calls["text"], "Xin chào")
+
+    def test_both_backends_fail_with_clear_vietnamese_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.mp3")
+            env = self._model_env(tmp)
+            env[audio.TTS_ENV] = "auto"
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {
+                     "piper": self._fake_piper({}, fail=True),
+                     "edge_tts": self._fake_edge({}, fail=True),
+                 }):
+                with self.assertRaises(AudioError) as ctx:
+                    synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            message = str(ctx.exception)
+            self.assertIn("Không tạo được giọng đọc", message)
+            self.assertIn("Piper lỗi", message)
+            self.assertIn("edge-tts lỗi", message)
+
+    def test_missing_edge_package_error_is_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "scene.mp3")
+            env = {
+                audio.TTS_ENV: "auto",
+                audio.PIPER_VOICE_PATH_ENV: os.path.join(tmp, "missing.onnx"),
+            }
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {"edge_tts": None}):
+                with self.assertRaises(AudioError) as ctx:
+                    synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target)
+            self.assertIn("Chưa cài edge-tts", str(ctx.exception))
+
+    def test_invalid_video_tts_env_is_rejected(self):
+        with mock.patch.dict(os.environ, {audio.TTS_ENV: "google"}):
+            with self.assertRaises(AudioError) as ctx:
+                audio.resolve_tts_backend()
+        self.assertIn("VIDEO_TTS", str(ctx.exception))
+
+    def test_build_audio_with_piper_measures_real_wav_duration(self):
+        script = VideoScript.from_dict({"scenes": [{"text": "Một cảnh"}]})
+        commands = []
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._model_env(tmp)
+            env[audio.TTS_ENV] = "auto"
+
+            def fake_runner(cmd, timeout, label):
+                commands.append(cmd)
+                return SimpleNamespace(returncode=0, stderr="")
+
+            with mock.patch.dict(os.environ, env), \
+                 mock.patch.dict(sys.modules, {"piper": self._fake_piper({}, frames=12000)}):
+                timeline = build_audio_and_timeline(
+                    script, tmp, run_command=fake_runner
+                )
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "scene_01.wav")))
+            self.assertEqual(timeline["scenes"][0]["voice_duration"], 0.5)
+            self.assertEqual(timeline["total_duration"], 1.1)
+            self.assertIn("scene_01.wav", " ".join(commands[0]))
 
 
 class RendererTests(SimpleTestCase):

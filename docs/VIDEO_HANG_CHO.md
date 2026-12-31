@@ -17,7 +17,9 @@ phát triển mã nguồn; các lệnh dưới đây để root chạy khi tri�
 ## Điều kiện trên VPS
 
 - Có `ffmpeg` (và `ffprobe`) trong `PATH` hoặc đặt `FFMPEG_PATH`/`FFPROBE_PATH`.
-- Đã cài `requirements.txt` vào venv (gồm `edge-tts`, `playwright`, `pillow`).
+- Đã cài `requirements.txt` vào venv (gồm `piper-tts`, `edge-tts`, `playwright`, `pillow`).
+- Model giọng đọc Piper tiếng Việt `vi_VN-vais1000-medium` (xem mục dưới), nếu thiếu
+  thì worker tự dùng `edge-tts` dự phòng (máy bị Microsoft chặn IP có thể lỗi).
 - Chrome/Chromium cho Playwright (hoặc đặt `CHROME_PATH`).
 - Thư mục lưu video bền vững: mặc định trên bản chạy `/var/www/ft-workspace` là
   `/home/workspace/ft-workspace-data/video-studio`; đổi bằng biến môi trường
@@ -26,6 +28,43 @@ phát triển mã nguồn; các lệnh dưới đây để root chạy khi tri�
   `ExecStart` cho đúng đường dẫn python đang dùng cho `workspace-django.service`.
 - Nếu service Django có `EnvironmentFile` chứa `DJANGO_DB_PATH`, `WORKSPACE_DATA_DIR`…
   thì worker cũng cần nạp cùng biến để dùng đúng DB/thư mục dữ liệu.
+
+## Giọng đọc Piper offline (lệnh root)
+
+Gói Python nằm trong `requirements.txt` (`piper-tts`). Cài vào đúng venv của worker:
+
+```bash
+/var/www/ft-workspace/venv/bin/pip install -r /var/www/ft-workspace/backend/requirements.txt
+# hoặc chỉ gói Piper nếu các gói khác đã có:
+/var/www/ft-workspace/venv/bin/pip install "piper-tts>=1.2,<2"
+```
+
+Tải model `vi_VN-vais1000-medium` (`.onnx` + `.onnx.json`) từ Hugging Face
+`rhasspy/piper-voices/vi/vi_VN/vais1000/medium` về
+`/home/workspace/ft-workspace-data/piper/`:
+
+```bash
+install -d -o workspace -g workspace -m 755 /home/workspace/ft-workspace-data/piper
+curl -fL --retry 3 -o /home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx
+curl -fL --retry 3 -o /home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx.json \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/vi/vi_VN/vais1000/medium/vi_VN-vais1000-medium.onnx.json
+chown workspace:workspace /home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx \
+  /home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx.json
+chmod 644 /home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx \
+  /home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx.json
+```
+
+Biến môi trường liên quan (đặt cùng chỗ với `VIDEO_STUDIO_OUTPUT_DIR` nếu cần đổi):
+
+- `VIDEO_TTS=auto` (mặc định): dùng Piper khi có model, không có thì rơi sang `edge-tts`.
+  `VIDEO_TTS=piper`: ưu tiên Piper (thiếu model/lỗi vẫn rơi sang `edge-tts`).
+  `VIDEO_TTS=edge`: chỉ dùng `edge-tts`.
+- `PIPER_VOICE_PATH`: đường dẫn file `.onnx` của model, mặc định
+  `/home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx`
+  (file cấu hình cùng tên thêm `.json`).
+
+Không tải model trong mã nguồn hay lúc chạy test.
 
 ## File systemd (root tạo)
 

@@ -1,4 +1,4 @@
-"""Tầng 2 — giọng đọc edge-tts, đo thời lượng thật và dựng timeline."""
+"""Tầng 2 — giọng đọc (Piper offline, dự phòng edge-tts), đo thời lượng thật và dựng timeline."""
 
 from __future__ import annotations
 
@@ -14,6 +14,12 @@ from . import runtime
 from .script import DEFAULT_VOICE, VideoScript, duration_warnings
 
 AUDIO_SAMPLE_RATE = 24000
+TTS_ENV = "VIDEO_TTS"
+PIPER_VOICE_PATH_ENV = "PIPER_VOICE_PATH"
+DEFAULT_PIPER_VOICE_PATH = (
+    "/home/workspace/ft-workspace-data/piper/vi_VN-vais1000-medium.onnx"
+)
+TTS_BACKENDS = ("auto", "piper", "edge")
 # Nhạc nền luôn thấp hơn lời đọc 22 dB (yêu cầu ≥ 20 dB); đo mức RMS thật của
 # hai tệp rồi đặt volume cho vừa khít, không đủ đo được thì dùng -22 dB.
 MUSIC_BELOW_VOICE_DB = 22
@@ -24,18 +30,94 @@ class AudioError(RuntimeError):
     """Lỗi tạo giọng đọc / ghép âm thanh."""
 
 
-def synthesize_scene(
+def tts_backend_setting() -> str:
+    """Chế độ chọn giọng đọc theo env VIDEO_TTS: auto (mặc định), piper hoặc edge."""
+    raw = os.environ.get(TTS_ENV, "auto")
+    value = (raw or "auto").strip().lower() or "auto"
+    if value not in TTS_BACKENDS:
+        raise AudioError(
+            f"Giá trị VIDEO_TTS={raw!r} không hợp lệ; chọn piper, edge hoặc auto."
+        )
+    return value
+
+
+def piper_voice_path() -> str:
+    """Đường dẫn file model Piper (.onnx), đổi được bằng PIPER_VOICE_PATH."""
+    raw = os.environ.get(PIPER_VOICE_PATH_ENV)
+    if raw is not None and raw.strip():
+        return raw.strip()
+    return DEFAULT_PIPER_VOICE_PATH
+
+
+def piper_model_available(path: Optional[str] = None) -> bool:
+    """Có đủ file model .onnx và file cấu hình .onnx.json trên đĩa hay không."""
+    model_path = path or piper_voice_path()
+    config_path = f"{model_path}.json"
+    return (
+        bool(model_path)
+        and os.path.isfile(model_path)
+        and os.path.getsize(model_path) > 0
+        and os.path.isfile(config_path)
+        and os.path.getsize(config_path) > 0
+    )
+
+
+def resolve_tts_backend(voice: Optional[str] = None) -> str:
+    """Backend sẽ dùng ngay bây giờ: 'piper' hoặc 'edge'.
+
+    auto/piper dùng Piper khi có model; thiếu model thì rơi sang edge-tts.
+    """
+    del voice  # Piper dùng giọng của model, không dùng tên giọng edge-tts.
+    setting = tts_backend_setting()
+    if setting == "edge":
+        return "edge"
+    if piper_model_available():
+        return "piper"
+    return "edge"
+
+
+def _synthesize_piper(
+    text: str,
+    out_path: str,
+    *,
+    timeout: Optional[float] = None,
+) -> None:
+    """Tạo tệp wav cho một cảnh bằng Piper (import trễ để test không cần model/gói)."""
+    if timeout is not None and timeout <= 0:
+        raise AudioError(
+            f"Piper quá thời gian cho phép ({float(timeout):.0f}s) khi tạo giọng đọc."
+        )
+    try:
+        from piper import PiperVoice
+    except ImportError as exc:
+        raise AudioError(
+            "Chưa cài piper-tts trong venv (pip install -r requirements.txt)."
+        ) from exc
+    model_path = piper_voice_path()
+    config_path = f"{model_path}.json"
+    try:
+        voice = PiperVoice.load(model_path, config_path=config_path)
+        with wave.open(out_path, "wb") as wav_file:
+            if hasattr(voice, "synthesize_wav"):
+                voice.synthesize_wav(text, wav_file)
+            else:
+                voice.synthesize(text, wav_file)
+    except AudioError:
+        raise
+    except Exception as exc:
+        raise AudioError(f"Piper lỗi khi tạo giọng đọc: {exc}") from exc
+    if not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
+        raise AudioError("Piper không tạo được tệp âm thanh.")
+
+
+def _synthesize_edge(
     text: str,
     voice: str,
     out_path: str,
     *,
     timeout: Optional[float] = None,
 ) -> None:
-    """Tạo tệp mp3 cho một cảnh bằng edge-tts (import trễ để test không cần mạng/cài đặt).
-
-    `timeout` (giây) là thời gian còn lại của deadline chung; hết thời gian thì
-    dừng edge-tts và báo AudioError.
-    """
+    """Tạo tệp mp3 cho một cảnh bằng edge-tts (import trễ để test không cần mạng/gói)."""
     try:
         import edge_tts
     except ImportError as exc:
@@ -65,6 +147,47 @@ def synthesize_scene(
         raise AudioError(f"edge-tts lỗi khi tạo giọng đọc: {exc}") from exc
     if not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
         raise AudioError("edge-tts không tạo được tệp âm thanh.")
+
+
+def synthesize_scene(
+    text: str,
+    voice: str,
+    out_path: str,
+    *,
+    timeout: Optional[float] = None,
+) -> None:
+    """Tạo tệp âm thanh cho một cảnh.
+
+    Thứ tự: Piper (nếu có model) → edge-tts dự phòng → AudioError tiếng Việt rõ.
+    Chọn bằng env VIDEO_TTS=piper|edge|auto (mặc định auto).
+    `timeout` (giây) là thời gian còn lại của deadline chung.
+    """
+    setting = tts_backend_setting()
+    if setting == "edge":
+        _synthesize_edge(text, voice, out_path, timeout=timeout)
+        return
+
+    errors: List[str] = []
+    if piper_model_available():
+        try:
+            _synthesize_piper(text, out_path, timeout=timeout)
+            return
+        except AudioError as exc:
+            errors.append(str(exc))
+    elif setting == "piper":
+        errors.append(f"Thiếu model Piper tại {piper_voice_path()} (cần .onnx và .onnx.json).")
+
+    try:
+        _synthesize_edge(text, voice, out_path, timeout=timeout)
+        return
+    except AudioError as exc:
+        errors.append(str(exc))
+
+    detail = " | ".join(errors)
+    raise AudioError(
+        "Không tạo được giọng đọc (Piper và edge-tts đều không dùng được): "
+        f"{detail}"
+    )
 
 
 def measure_audio_duration(path: str, *, timeout: Optional[float] = None) -> float:
@@ -257,7 +380,8 @@ def build_audio_and_timeline(
     durations: List[float] = []
     for position, scene in enumerate(script.scenes, start=1):
         remaining = _check_deadline(deadline, f"tạo giọng đọc cảnh {scene.index}")
-        raw_path = os.path.join(work_dir, f"scene_{position:02d}.mp3")
+        extension = ".wav" if synthesize_scene is None and resolve_tts_backend() == "piper" else ".mp3"
+        raw_path = os.path.join(work_dir, f"scene_{position:02d}{extension}")
         if synthesize_scene is None:
             synth(scene.text, script.voice or DEFAULT_VOICE, raw_path, timeout=remaining)
         else:
