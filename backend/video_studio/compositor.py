@@ -238,9 +238,15 @@ def _compose_video_unlocked(
     nice_level: int = runtime.DEFAULT_NICE_LEVEL,
     mem_limit: Optional[int] = None,
 ) -> str:
-    ffmpeg = ffmpeg_path or runtime.find_ffmpeg()
-    if not ffmpeg:
-        raise CompositorError("Không tìm thấy ffmpeg. Cần cài ffmpeg trước khi dựng video.")
+    if ffmpeg_path:
+        ffmpeg = ffmpeg_path
+    elif run_command is None:
+        ffmpeg = runtime.find_ffmpeg()
+        if not ffmpeg:
+            raise CompositorError("Không tìm thấy ffmpeg. Cần cài ffmpeg trước khi dựng video.")
+    else:
+        # Runner tiêm vào trong test/mock: không bắt buộc máy có ffmpeg.
+        ffmpeg = "ffmpeg"
     audio_path = timeline.get("audio_path")
     if not audio_path or not os.path.isfile(audio_path):
         raise CompositorError(f"Không tìm thấy tệp âm thanh: {audio_path}")

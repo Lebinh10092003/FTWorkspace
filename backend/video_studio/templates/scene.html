@@ -46,6 +46,8 @@
     object-fit: contain;
     z-index: 3;
   }
+  /* Vùng chữ nằm dưới logo (content_top) và trên safe_bottom; overflow:hidden
+     bảo đảm chữ dài không tràn đè logo hay vùng UI của nền tảng. */
   .content {
     position: absolute;
     left: {{ safe_left }}px; right: {{ safe_right }}px;
@@ -54,6 +56,7 @@
     justify-content: center; align-items: center;
     text-align: center;
     gap: {{ text_gap }}px;
+    overflow: hidden;
     z-index: 2;
   }
   .main-text {
@@ -64,6 +67,11 @@
     text-wrap: balance;
     text-shadow: 0 4px 22px rgba(0,0,0,0.55);
     word-break: break-word;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: hidden;
+    flex-shrink: 1;
+    min-height: 0;
   }
   .sub-text {
     font-weight: 400;
@@ -72,7 +80,11 @@
     color: #dbeafe;
     text-shadow: 0 3px 14px rgba(0,0,0,0.55);
     max-width: 96%;
+    max-height: 100%;
     word-break: break-word;
+    overflow: hidden;
+    flex-shrink: 1;
+    min-height: 0;
   }
 </style>
 </head>

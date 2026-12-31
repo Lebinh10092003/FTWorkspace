@@ -27,7 +27,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_LOGO = os.path.join(APP_DIR, "assets", "fermat-logo.png")
+ASSETS_DIR = os.path.join(APP_DIR, "assets")
+DEFAULT_LOGO = os.path.join(ASSETS_DIR, "fermat-logo.png")
 DEFAULT_ASPECT_RATIO = "9:16"
 DEFAULT_VOICE = "vi-VN-HoaiMyNeural"
 DEFAULT_FPS = 30
@@ -35,6 +36,10 @@ REEL_MIN_SECONDS = 20.0
 REEL_MAX_SECONDS = 30.0
 # Ước lượng thô khi chưa có tiếng đọc thật (tiếng Việt ~ 14 ký tự/giây).
 ESTIMATE_CHARS_PER_SECOND = 14.0
+# Giới hạn độ dài để chữ không tràn khỏi vùng an toàn / đè logo (chữ dài hơn
+# được cắt gọn ở ranh giới từ và ghi cảnh báo, không chặn kịch bản).
+MAX_MAIN_TEXT_CHARS = 160
+MAX_SUBTITLE_CHARS = 160
 
 ASPECT_SIZES = {
     "9:16": (1080, 1920),
@@ -54,6 +59,7 @@ class Scene:
     image: Optional[str] = None
     duration: Optional[float] = None
     pause_after: float = 0.35
+    warnings: List[str] = field(default_factory=list)
 
     @property
     def minimum_duration(self) -> float:
@@ -74,6 +80,10 @@ class Scene:
         if not isinstance(raw_text, str) or not raw_text.strip():
             raise ScriptError(f"{label}: thiếu 'text' (chữ chính) hoặc rỗng.")
         text = raw_text.strip()
+        scene_warnings: List[str] = []
+        text, text_warning = _clip_text(text, MAX_MAIN_TEXT_CHARS, "chữ chính", label)
+        if text_warning:
+            scene_warnings.append(text_warning)
 
         raw_sub = data.get("subtitle", data.get("sub", ""))
         if raw_sub is None:
@@ -81,6 +91,12 @@ class Scene:
         if not isinstance(raw_sub, str):
             raise ScriptError(f"{label}: 'subtitle' (phụ đề) phải là chuỗi.")
         subtitle = raw_sub.strip()
+        if subtitle:
+            subtitle, subtitle_warning = _clip_text(
+                subtitle, MAX_SUBTITLE_CHARS, "phụ đề", label
+            )
+            if subtitle_warning:
+                scene_warnings.append(subtitle_warning)
 
         raw_image = data.get("image")
         image: Optional[str] = None
@@ -116,6 +132,7 @@ class Scene:
             image=image,
             duration=duration,
             pause_after=pause_after,
+            warnings=scene_warnings,
         )
 
     def estimated_voice_seconds(self) -> float:
@@ -215,7 +232,10 @@ class VideoScript:
             logo=logo,
             base_dir=base,
         )
-        script.warnings = duration_warnings(script.estimated_total_duration(), aspect_ratio)
+        scene_warnings = [warning for scene in scenes for warning in scene.warnings]
+        script.warnings = scene_warnings + duration_warnings(
+            script.estimated_total_duration(), aspect_ratio
+        )
         return script
 
     @classmethod
@@ -250,11 +270,53 @@ def duration_warnings(total_duration: float, aspect_ratio: str) -> List[str]:
     return []
 
 
+def _clip_text(value: str, limit: int, field_label: str, label: str) -> tuple[str, Optional[str]]:
+    """Cắt gọn văn bản quá dài ở ranh giới từ và trả cảnh báo (nếu có)."""
+    if len(value) <= limit:
+        return value, None
+    cut = value[: max(1, limit - 1)].rstrip()
+    if " " in cut:
+        candidate = cut.rsplit(" ", 1)[0].rstrip(" ,;:-")
+        if len(candidate) >= max(1, int(limit * 0.6)):
+            cut = candidate
+    cut = cut.rstrip(" ,;:-") + "…"
+    warning = (
+        f"{label}: {field_label} dài {len(value)} ký tự, vượt giới hạn {limit}; "
+        f"đã cắt gọn còn {len(cut)} ký tự."
+    )
+    return cut, warning
+
+
+def allowed_asset_dirs() -> List[str]:
+    """Thư mục assets được phép tham chiếu ngoài thư mục kịch bản."""
+    dirs = [ASSETS_DIR]
+    extra = os.environ.get("VIDEO_STUDIO_ASSET_DIR", "")
+    for part in extra.split(os.pathsep):
+        if part.strip():
+            dirs.append(part.strip())
+    return [os.path.realpath(directory) for directory in dirs if os.path.isdir(directory)]
+
+
+def _is_within(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
 def _resolve_existing_file(raw_path: str, base_dir: Optional[str], label: str) -> str:
+    """Chỉ nhận tệp nằm trong thư mục kịch bản hoặc thư mục assets cho phép."""
     path = os.path.expanduser(raw_path)
-    if not os.path.isabs(path) and base_dir:
-        path = os.path.join(base_dir, path)
+    script_root = os.path.abspath(base_dir or os.getcwd())
+    if not os.path.isabs(path):
+        path = os.path.join(script_root, path)
     path = os.path.abspath(path)
-    if not os.path.isfile(path):
+    real_path = os.path.realpath(path)
+    allowed_roots = [os.path.realpath(script_root)] + allowed_asset_dirs()
+    if not any(_is_within(real_path, root) for root in allowed_roots):
+        raise ScriptError(
+            f"{label}: đường dẫn phải nằm trong thư mục kịch bản hoặc thư mục assets cho phép: {raw_path}"
+        )
+    if not os.path.isfile(real_path):
         raise ScriptError(f"Không tìm thấy {label}: {raw_path}")
-    return path
+    return real_path

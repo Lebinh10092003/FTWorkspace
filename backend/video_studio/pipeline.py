@@ -52,41 +52,53 @@ def render_video(
         os.makedirs(work_dir, exist_ok=True)
 
     def remaining() -> float:
-        return max(1.0, deadline - time.monotonic())
+        return deadline - time.monotonic()
+
+    def ensure_time() -> float:
+        left = remaining()
+        if left <= 0:
+            raise TimeoutError(f"Dựng video quá thời gian cho phép ({timeout}s).")
+        return left
 
     def _run() -> Dict[str, Any]:
+        left = ensure_time()
         timeline = build_audio_and_timeline(
             script,
             work_dir,
             synthesize_scene=synth,
             measure_duration=measure,
             run_command=audio_run_command,
-            timeout=int(remaining()),
+            ffmpeg_path=ffmpeg_path,
+            timeout=timeout,
+            deadline=deadline,
         )
-        if time.monotonic() > deadline:
-            raise TimeoutError("Dựng video quá thời gian cho phép.")
+        left = ensure_time()
         images = render_scenes(
             script,
             timeline,
             work_dir,
             launcher=launcher,
-            timeout_ms=int(min(30000, remaining() * 1000)),
+            timeout_ms=int(min(30000, max(1.0, left) * 1000)),
+            deadline=deadline,
         )
-        if time.monotonic() > deadline:
-            raise TimeoutError("Dựng video quá thời gian cho phép.")
+        left = ensure_time()
         compose_video(
             timeline,
             images,
             output_path,
             ffmpeg_path=ffmpeg_path,
             run_command=compose_run_command,
-            timeout=int(remaining()),
+            timeout=max(1, int(left)),
             use_lock=False,
         )
+        warnings = list(timeline.get("warnings") or [])
+        for warning in script.warnings:
+            if "đã cắt gọn" in warning and warning not in warnings:
+                warnings.append(warning)
         return {
             "output_path": os.path.abspath(output_path),
             "timeline": timeline,
-            "warnings": timeline.get("warnings") or [],
+            "warnings": warnings,
             "script_warnings": script.warnings,
             "work_dir": work_dir,
             "title": script.title,

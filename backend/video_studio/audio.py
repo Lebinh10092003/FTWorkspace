@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import re
+import time
 import wave
 from typing import Any, Callable, Dict, List, Optional
 
@@ -23,8 +24,18 @@ class AudioError(RuntimeError):
     """Lỗi tạo giọng đọc / ghép âm thanh."""
 
 
-def synthesize_scene(text: str, voice: str, out_path: str) -> None:
-    """Tạo tệp mp3 cho một cảnh bằng edge-tts (import trễ để test không cần mạng/cài đặt)."""
+def synthesize_scene(
+    text: str,
+    voice: str,
+    out_path: str,
+    *,
+    timeout: Optional[float] = None,
+) -> None:
+    """Tạo tệp mp3 cho một cảnh bằng edge-tts (import trễ để test không cần mạng/cài đặt).
+
+    `timeout` (giây) là thời gian còn lại của deadline chung; hết thời gian thì
+    dừng edge-tts và báo AudioError.
+    """
     try:
         import edge_tts
     except ImportError as exc:
@@ -36,15 +47,27 @@ def synthesize_scene(text: str, voice: str, out_path: str) -> None:
         communicate = edge_tts.Communicate(text, voice, rate="+0%", pitch="-2Hz")
         await communicate.save(out_path)
 
+    async def _save_limited() -> None:
+        if timeout is not None:
+            await asyncio.wait_for(_save(), timeout=max(0.01, float(timeout)))
+        else:
+            await _save()
+
     try:
-        asyncio.run(_save())
+        asyncio.run(_save_limited())
+    except AudioError:
+        raise
+    except (asyncio.TimeoutError, TimeoutError) as exc:
+        raise AudioError(
+            f"edge-tts quá thời gian cho phép ({float(timeout or 0):.0f}s) khi tạo giọng đọc."
+        ) from exc
     except Exception as exc:  # mạng lỗi, giọng sai...
         raise AudioError(f"edge-tts lỗi khi tạo giọng đọc: {exc}") from exc
     if not os.path.isfile(out_path) or os.path.getsize(out_path) == 0:
         raise AudioError("edge-tts không tạo được tệp âm thanh.")
 
 
-def measure_audio_duration(path: str) -> float:
+def measure_audio_duration(path: str, *, timeout: Optional[float] = None) -> float:
     """Đo thời lượng thật của tệp âm thanh (giây)."""
     if not os.path.isfile(path):
         raise AudioError(f"Không tìm thấy tệp âm thanh: {path}")
@@ -58,7 +81,7 @@ def measure_audio_duration(path: str) -> float:
         except (wave.Error, OSError):
             pass
     try:
-        return runtime.probe_duration(path)
+        return runtime.probe_duration(path, timeout=timeout if timeout else 60)
     except Exception as exc:
         raise AudioError(f"Không đo được thời lượng {os.path.basename(path)}: {exc}") from exc
 
@@ -176,6 +199,28 @@ def measure_mean_volume(
         return None
 
 
+def _check_deadline(deadline: Optional[float], label: str = "dựng video") -> Optional[float]:
+    """Trả thời gian còn lại (giây) hoặc None nếu không có deadline chung."""
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise AudioError(f"Hết thời gian dựng video khi {label} (quá giới hạn cho phép).")
+    return remaining
+
+
+def _remaining_timeout(
+    deadline: Optional[float],
+    max_timeout: float,
+    label: str,
+) -> float:
+    """Ghép timeout của một lệnh với deadline chung: không bao giờ vượt thời gian còn lại."""
+    remaining = _check_deadline(deadline, label)
+    if remaining is None:
+        return max_timeout
+    return max(1.0, min(float(max_timeout), remaining))
+
+
 def build_audio_and_timeline(
     script: VideoScript,
     work_dir: str,
@@ -184,29 +229,56 @@ def build_audio_and_timeline(
     measure_duration: Optional[Callable[[str], float]] = None,
     run_command: Optional[Callable[..., Any]] = None,
     measure_level: Optional[Callable[[str, Optional[float]], Optional[float]]] = None,
+    ffmpeg_path: Optional[str] = None,
     timeout: int = runtime.DEFAULT_TIMEOUT_SECONDS,
+    deadline: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Tạo giọng đọc từng cảnh, đo thời lượng thật, trộn nhạc nền (nếu có) và trả timeline."""
+    """Tạo giọng đọc từng cảnh, đo thời lượng thật, trộn nhạc nền (nếu có) và trả timeline.
+
+    Nếu đã tiêm `run_command` (test/mock) thì không bắt buộc máy phải có ffmpeg.
+    `deadline` là mốc monotonic chung cho cả pipeline; mọi bước edge-tts/ffmpeg
+    chỉ được dùng thời gian còn lại tới deadline (`timeout` là trần mỗi bước).
+    """
     os.makedirs(work_dir, exist_ok=True)
     synth = synthesize_scene or _default_synthesize
-    measure = measure_duration or measure_audio_duration
+    measure = measure_duration or _default_measure_duration
     runner = run_command or _default_run_command
-    ffmpeg = runtime.find_ffmpeg()
-    if not ffmpeg:
-        raise AudioError("Không tìm thấy ffmpeg. Cần cài ffmpeg trước khi dựng video.")
+    if ffmpeg_path:
+        ffmpeg = ffmpeg_path
+    elif run_command is None:
+        ffmpeg = runtime.find_ffmpeg()
+        if not ffmpeg:
+            raise AudioError("Không tìm thấy ffmpeg. Cần cài ffmpeg trước khi dựng video.")
+    else:
+        # Runner tiêm vào trong test: không cần ffmpeg thật, không gọi find_ffmpeg.
+        ffmpeg = "ffmpeg"
 
     raw_paths: List[str] = []
     durations: List[float] = []
     for position, scene in enumerate(script.scenes, start=1):
+        remaining = _check_deadline(deadline, f"tạo giọng đọc cảnh {scene.index}")
         raw_path = os.path.join(work_dir, f"scene_{position:02d}.mp3")
-        synth(scene.text, script.voice or DEFAULT_VOICE, raw_path)
+        if synthesize_scene is None:
+            synth(scene.text, script.voice or DEFAULT_VOICE, raw_path, timeout=remaining)
+        else:
+            synth(scene.text, script.voice or DEFAULT_VOICE, raw_path)
+        _check_deadline(deadline, f"tạo giọng đọc cảnh {scene.index}")
         if not os.path.isfile(raw_path):
             raise AudioError(f"Cảnh {scene.index}: không thấy tệp giọng đọc sau khi tạo.")
-        duration = float(measure(raw_path))
+        if measure_duration is None:
+            duration = float(
+                measure(
+                    raw_path,
+                    timeout=_remaining_timeout(deadline, timeout, "đo thời lượng giọng đọc"),
+                )
+            )
+        else:
+            duration = float(measure(raw_path))
         if duration <= 0:
             raise AudioError(f"Cảnh {scene.index}: thời lượng giọng đọc không hợp lệ.")
         raw_paths.append(raw_path)
         durations.append(duration)
+        _check_deadline(deadline, f"xử lý cảnh {scene.index}")
 
     timeline = compute_timeline(script, durations)
     pads = [scene["pad_seconds"] for scene in timeline["scenes"]]
@@ -231,7 +303,12 @@ def build_audio_and_timeline(
             voice_path,
         ]
     )
-    _run(runner, voice_cmd, timeout=timeout, label="ghép lời đọc")
+    _run(
+        runner,
+        voice_cmd,
+        timeout=_remaining_timeout(deadline, timeout, "ghép lời đọc"),
+        label="ghép lời đọc",
+    )
 
     final_audio_path = voice_path
     if script.music:
@@ -239,10 +316,19 @@ def build_audio_and_timeline(
         total = timeline["total_duration"]
         gain_db = -float(MUSIC_BELOW_VOICE_DB)
         # Chỉ đo mức thật khi chạy ffmpeg thật (test tiêm run_command/measure_level thì không gọi mạng/tiến trình).
-        if measure_level is not None or run_command is None:
-            level_probe = measure_level or _default_measure_level
-            voice_level = level_probe(voice_path, total)
-            music_level = level_probe(script.music, total)
+        if measure_level is not None:
+            voice_level = measure_level(voice_path, total)
+            music_level = measure_level(script.music, total)
+            if voice_level is not None and music_level is not None:
+                gain_db = (voice_level - MUSIC_BELOW_VOICE_DB) - music_level
+        elif run_command is None:
+            level_timeout = _remaining_timeout(deadline, timeout, "đo mức âm")
+            voice_level = _default_measure_level(
+                voice_path, total, ffmpeg_path=ffmpeg, timeout=level_timeout
+            )
+            music_level = _default_measure_level(
+                script.music, total, ffmpeg_path=ffmpeg, timeout=level_timeout
+            )
             if voice_level is not None and music_level is not None:
                 gain_db = (voice_level - MUSIC_BELOW_VOICE_DB) - music_level
         music_cmd = [
@@ -268,7 +354,12 @@ def build_audio_and_timeline(
             "pcm_s16le",
             final_audio_path,
         ]
-        _run(runner, music_cmd, timeout=timeout, label="trộn nhạc nền")
+        _run(
+            runner,
+            music_cmd,
+            timeout=_remaining_timeout(deadline, timeout, "trộn nhạc nền"),
+            label="trộn nhạc nền",
+        )
 
     timeline["audio_path"] = final_audio_path
     timeline["has_music"] = bool(script.music)
@@ -282,12 +373,26 @@ def build_audio_and_timeline(
     return timeline
 
 
-def _default_synthesize(text: str, voice: str, out_path: str) -> None:
-    synthesize_scene(text, voice, out_path)
+def _default_synthesize(
+    text: str, voice: str, out_path: str, *, timeout: Optional[float] = None
+) -> None:
+    synthesize_scene(text, voice, out_path, timeout=timeout)
 
 
-def _default_measure_level(path: str, max_duration: Optional[float]) -> Optional[float]:
-    return measure_mean_volume(path, max_duration=max_duration)
+def _default_measure_duration(path: str, *, timeout: Optional[float] = None) -> float:
+    return measure_audio_duration(path, timeout=timeout)
+
+
+def _default_measure_level(
+    path: str,
+    max_duration: Optional[float],
+    *,
+    ffmpeg_path: Optional[str] = None,
+    timeout: Optional[float] = None,
+) -> Optional[float]:
+    return measure_mean_volume(
+        path, ffmpeg_path=ffmpeg_path, max_duration=max_duration, timeout=timeout or 60
+    )
 
 
 def _default_run_command(cmd: List[str], *, timeout: int, label: str = "") -> Any:
@@ -304,7 +409,7 @@ def _default_run_command(cmd: List[str], *, timeout: int, label: str = "") -> An
     return result
 
 
-def _run(runner: Callable[..., Any], cmd: List[str], *, timeout: int, label: str) -> Any:
+def _run(runner: Callable[..., Any], cmd: List[str], *, timeout: float, label: str) -> Any:
     if runner is _default_run_command:
         return runner(cmd, timeout=timeout, label=label)
     # Runner tiêm vào trong test: thử chữ ký (cmd, timeout, label), rồi (cmd, timeout), rồi (cmd).

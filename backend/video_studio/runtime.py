@@ -104,7 +104,11 @@ def run_media_command(
     )
 
 
-def probe_duration(path: str, ffprobe_path: Optional[str] = None) -> float:
+def probe_duration(
+    path: str,
+    ffprobe_path: Optional[str] = None,
+    timeout: float = 60,
+) -> float:
     """Đọc thời lượng thật (giây) bằng ffprobe."""
     ffprobe = ffprobe_path or find_ffprobe()
     if not ffprobe:
@@ -124,7 +128,7 @@ def probe_duration(path: str, ffprobe_path: Optional[str] = None) -> float:
         ],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=max(1.0, float(timeout)),
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffprobe lỗi: {result.stderr.strip()[:300]}")

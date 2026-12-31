@@ -6,13 +6,17 @@ Không gọi mạng: edge-tts được thay bằng bản giả trong test. Phầ
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import os
+import shlex
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import wave
 from io import StringIO
@@ -46,8 +50,11 @@ from video_studio.compositor import (
 )
 from video_studio.renderer import RendererError, build_scene_html, render_scenes, safe_zone
 from video_studio.script import (
+    ASSETS_DIR,
     DEFAULT_LOGO,
     DEFAULT_VOICE,
+    MAX_MAIN_TEXT_CHARS,
+    MAX_SUBTITLE_CHARS,
     ScriptError,
     VideoScript,
     duration_warnings,
@@ -211,6 +218,77 @@ class ScriptTests(SimpleTestCase):
         self.assertEqual(ok.warnings, [])
         self.assertEqual(ok.estimated_total_duration(), 25.0)
 
+    def test_text_and_subtitle_length_limits_truncate_with_warning(self):
+        long_main = " ".join(["chữ"] * 200)
+        long_sub = " ".join(["phụ"] * 200)
+        script = VideoScript.from_dict(
+            {"scenes": [{"text": long_main, "subtitle": long_sub}]}
+        )
+        scene = script.scenes[0]
+        self.assertLessEqual(len(scene.text), MAX_MAIN_TEXT_CHARS)
+        self.assertLessEqual(len(scene.subtitle), MAX_SUBTITLE_CHARS)
+        self.assertTrue(scene.text.endswith("…"))
+        self.assertTrue(scene.subtitle.endswith("…"))
+        joined = "\n".join(script.warnings)
+        self.assertIn("chữ chính", joined)
+        self.assertIn("phụ đề", joined)
+        self.assertIn("đã cắt gọn", joined)
+        # Chuỗi ngắn không bị đổi, không thêm cảnh báo cắt.
+        ok = VideoScript.from_dict({"scenes": [{"text": "Ngắn", "subtitle": "Gọn"}]})
+        self.assertEqual(ok.scenes[0].text, "Ngắn")
+        self.assertEqual(ok.scenes[0].subtitle, "Gọn")
+        self.assertFalse(any("đã cắt" in warning for warning in ok.warnings))
+
+    def test_media_paths_only_inside_script_dir_or_allowed_assets(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            write_png(os.path.join(tmp, "trong.png"))
+            write_png(os.path.join(outside, "ngoai.png"))
+            write_wav(os.path.join(outside, "ngoai.wav"), 0.2)
+            # Ảnh/nhạc/logo tuyệt đối ở ngoài thư mục kịch bản bị từ chối.
+            for field, value in (
+                ("image", os.path.join(outside, "ngoai.png")),
+                ("music", os.path.join(outside, "ngoai.wav")),
+                ("logo", os.path.join(outside, "ngoai.png")),
+                ("image", "../" + os.path.basename(outside) + "/ngoai.png"),
+            ):
+                with self.subTest(field=field, value=value):
+                    data = {"scenes": [{"text": "A"}]}
+                    if field == "music":
+                        data[field] = value
+                    elif field == "logo":
+                        data[field] = value
+                    else:
+                        data["scenes"][0][field] = value
+                    with self.assertRaises(ScriptError) as ctx:
+                        VideoScript.from_dict(data, base_dir=tmp)
+                    self.assertIn("thư mục kịch bản", str(ctx.exception))
+            # Symlink trong thư mục kịch bản trỏ ra ngoài cũng bị từ chối.
+            link = os.path.join(tmp, "link.png")
+            os.symlink(os.path.join(outside, "ngoai.png"), link)
+            with self.assertRaises(ScriptError):
+                VideoScript.from_dict(
+                    {"scenes": [{"text": "A", "image": "link.png"}]}, base_dir=tmp
+                )
+            # Đường dẫn tương đối trong thư mục kịch bản được nhận.
+            ok = VideoScript.from_dict(
+                {"scenes": [{"text": "A", "image": "trong.png"}]}, base_dir=tmp
+            )
+            self.assertEqual(ok.scenes[0].image, os.path.join(os.path.realpath(tmp), "trong.png"))
+            # Thư mục assets của app (logo mặc định) được phép.
+            explicit_logo = VideoScript.from_dict(
+                {"logo": DEFAULT_LOGO, "scenes": [{"text": "A"}]}, base_dir=tmp
+            )
+            self.assertEqual(os.path.realpath(explicit_logo.logo), os.path.realpath(DEFAULT_LOGO))
+            self.assertTrue(os.path.isfile(DEFAULT_LOGO))
+            self.assertTrue(os.path.realpath(DEFAULT_LOGO).startswith(os.path.realpath(ASSETS_DIR)))
+            # VIDEO_STUDIO_ASSET_DIR mở thêm thư mục assets cho phép.
+            with mock.patch.dict(os.environ, {"VIDEO_STUDIO_ASSET_DIR": outside}):
+                extra = VideoScript.from_dict(
+                    {"music": os.path.join(outside, "ngoai.wav"), "scenes": [{"text": "A"}]},
+                    base_dir=tmp,
+                )
+            self.assertEqual(extra.music, os.path.realpath(os.path.join(outside, "ngoai.wav")))
+
 
 class AudioTests(SimpleTestCase):
     def test_voice_and_music_levels(self):
@@ -332,7 +410,8 @@ class AudioTests(SimpleTestCase):
                 {
                     "music": music_path,
                     "scenes": [{"text": "Một cảnh"}],
-                }
+                },
+                base_dir=tmp,
             )
             timeline = build_audio_and_timeline(
                 script,
@@ -398,7 +477,8 @@ class AudioTests(SimpleTestCase):
             music_path = os.path.join(tmp, "music.wav")
             write_tone(music_path, 0.8, freq=880.0, amplitude=0.9)  # nhạc nền rất to
             script = VideoScript.from_dict(
-                {"music": music_path, "scenes": [{"text": "Cảnh một"}]}
+                {"music": music_path, "scenes": [{"text": "Cảnh một"}]},
+                base_dir=tmp,
             )
 
             def fake_synth(text, voice, path):
@@ -458,6 +538,139 @@ class AudioTests(SimpleTestCase):
             # Cảnh 1: 0.5 + 0.35 = 0.85; cảnh 2: max(3.0, 0.5+0.6)=3.0 => 3.85s.
             self.assertAlmostEqual(timeline["total_duration"], 3.85, places=3)
             self.assertAlmostEqual(duration, 3.85, delta=0.08)
+
+    def test_build_audio_with_injected_runner_does_not_need_ffmpeg(self):
+        script = VideoScript.from_dict({"scenes": [{"text": "Một cảnh"}]})
+        commands = []
+
+        def fake_synth(text, voice, path):
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+
+        def fake_runner(cmd, timeout, label):
+            commands.append((cmd, timeout, label))
+            return SimpleNamespace(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                runtime, "find_ffmpeg", side_effect=AssertionError("không được gọi find_ffmpeg")
+            ):
+                timeline = build_audio_and_timeline(
+                    script,
+                    tmp,
+                    synthesize_scene=fake_synth,
+                    measure_duration=lambda path: 1.0,
+                    run_command=fake_runner,
+                )
+            self.assertEqual(len(commands), 1)
+            self.assertEqual(commands[0][0][0], "ffmpeg")
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "timeline.json")))
+            self.assertEqual(timeline["total_duration"], 1.6)
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(runtime, "find_ffmpeg", return_value=None):
+                build_audio_and_timeline(
+                    script,
+                    tmp,
+                    synthesize_scene=fake_synth,
+                    measure_duration=lambda path: 1.0,
+                    run_command=fake_runner,
+                )
+
+    def test_build_audio_uses_injected_ffmpeg_path(self):
+        script = VideoScript.from_dict({"scenes": [{"text": "Một cảnh"}]})
+        commands = []
+
+        def fake_synth(text, voice, path):
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+
+        def fake_runner(cmd, timeout, label):
+            commands.append(cmd)
+            return SimpleNamespace(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(
+                runtime, "find_ffmpeg", side_effect=AssertionError("không được gọi find_ffmpeg")
+            ):
+                build_audio_and_timeline(
+                    script,
+                    tmp,
+                    synthesize_scene=fake_synth,
+                    measure_duration=lambda path: 1.0,
+                    run_command=fake_runner,
+                    ffmpeg_path="/opt/custom/ffmpeg",
+                )
+        self.assertEqual(commands[0][0], "/opt/custom/ffmpeg")
+
+    def test_build_audio_deadline_caps_each_ffmpeg_command_to_remaining_time(self):
+        calls = []
+
+        def fake_synth(text, voice, path):
+            with open(path, "wb") as handle:
+                handle.write(b"x")
+
+        def fake_runner(cmd, timeout, label):
+            calls.append((timeout, label))
+            return SimpleNamespace(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            music_path = os.path.join(tmp, "nhac.wav")
+            write_wav(music_path, 0.5)
+            script = VideoScript.from_dict(
+                {"music": "nhac.wav", "scenes": [{"text": "Một cảnh"}]}, base_dir=tmp
+            )
+            deadline = time.monotonic() + 12.0
+            build_audio_and_timeline(
+                script,
+                tmp,
+                synthesize_scene=fake_synth,
+                measure_duration=lambda path: 1.0,
+                run_command=fake_runner,
+                ffmpeg_path="/bin/ffmpeg",
+                timeout=600,
+                deadline=deadline,
+            )
+            self.assertEqual([label for _, label in calls], ["ghép lời đọc", "trộn nhạc nền"])
+            for call_timeout, _ in calls:
+                self.assertGreaterEqual(call_timeout, 1.0)
+                self.assertLessEqual(call_timeout, 12.0)
+                self.assertLess(call_timeout, 600)
+
+    def test_build_audio_rejects_expired_deadline_before_tts(self):
+        synthesized = []
+
+        def fake_synth(text, voice, path):
+            synthesized.append(text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(AudioError) as ctx:
+                build_audio_and_timeline(
+                    VideoScript.from_dict({"scenes": [{"text": "Một cảnh"}]}),
+                    tmp,
+                    synthesize_scene=fake_synth,
+                    measure_duration=lambda path: 1.0,
+                    run_command=lambda cmd, **kwargs: SimpleNamespace(returncode=0, stderr=""),
+                    deadline=time.monotonic() - 1.0,
+                )
+        self.assertIn("Hết thời gian", str(ctx.exception))
+        self.assertEqual(synthesized, [])
+
+    def test_edge_tts_synth_respects_timeout(self):
+        class SlowCommunicate:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def save(self, path):
+                await asyncio.sleep(5)
+
+        fake_module = types.ModuleType("edge_tts")
+        fake_module.Communicate = SlowCommunicate
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "slow.mp3")
+            with mock.patch.dict(sys.modules, {"edge_tts": fake_module}):
+                with self.assertRaises(AudioError) as ctx:
+                    synthesize_scene("Xin chào", "vi-VN-HoaiMyNeural", target, timeout=0.05)
+        self.assertIn("quá thời gian", str(ctx.exception))
 
 
 class RendererTests(SimpleTestCase):
@@ -652,6 +865,200 @@ class RendererTests(SimpleTestCase):
                 # Ảnh phải có nội dung (nhiều màu), không phải khung trống.
                 colors = shot.convert("RGB").resize((54, 96)).getcolors(maxcolors=54 * 96)
                 self.assertGreater(len(colors or []), 10)
+
+    def test_scene_content_below_logo_and_clipped_html(self):
+        script = self._script()
+        long_text = " ".join(["nội dung dài"] * 60)
+        html = build_scene_html(
+            script,
+            {"index": 1, "text": long_text, "subtitle": long_text, "image": None},
+        )
+        zone = safe_zone(script)
+        content_top = zone["top"] + zone["logo_height"] + 40
+        self.assertIn(f"top: {content_top}px", html)
+        self.assertIn(f"bottom: {zone['bottom']}px", html)
+        self.assertGreater(content_top, zone["top"] + zone["logo_height"])
+        start = html.index(".content {")
+        block = html[start : html.index("}", start)]
+        self.assertIn("overflow: hidden", block)
+        for selector in (".main-text {", ".sub-text {"):
+            start = html.index(selector)
+            block = html[start : html.index("}", start)]
+            self.assertIn("overflow: hidden", block)
+            self.assertIn("max-height: 100%", block)
+
+    def test_chrome_wrapper_uses_cgroup_nice_and_falls_back_to_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = renderer.build_chrome_wrapper(
+                "/usr/bin/chrome test",
+                mem_limit_mb=768,
+                nice_level=12,
+                use_cgroup=True,
+                directory=tmp,
+            )
+            content = open(wrapper, encoding="utf-8").read()
+            self.assertIn("systemd-run --user --scope", content)
+            self.assertIn("-p MemoryMax=768M", content)
+            self.assertIn("MemorySwapMax=0", content)
+            self.assertIn("nice -n 12", content)
+            self.assertIn(shlex.quote("/usr/bin/chrome test"), content)
+            self.assertTrue(os.access(wrapper, os.X_OK))
+            fallback = renderer.build_chrome_wrapper(
+                "/usr/bin/chrome",
+                mem_limit_mb=512,
+                nice_level=10,
+                use_cgroup=False,
+                directory=os.path.join(tmp, "fallback"),
+            )
+            fallback_content = open(fallback, encoding="utf-8").read()
+            self.assertIn("exec nice -n 10", fallback_content)
+            self.assertNotIn("MemoryMax", fallback_content)
+            self.assertNotIn("systemd-run", fallback_content)
+            self.assertTrue(os.access(fallback, os.X_OK))
+
+    def test_chrome_launch_args_reduce_memory(self):
+        joined = " ".join(renderer.CHROME_ARGS)
+        self.assertIn("--renderer-process-limit=1", joined)
+        self.assertIn("--js-flags=--max-old-space-size=256", joined)
+        self.assertIn("--disable-dev-shm-usage", joined)
+        self.assertIn("--disable-gpu", joined)
+
+    def test_chrome_mem_limit_default_and_env(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VIDEO_STUDIO_CHROME_MEM_MB", None)
+            self.assertEqual(renderer.chrome_mem_limit_mb(), 1024)
+        with mock.patch.dict(os.environ, {"VIDEO_STUDIO_CHROME_MEM_MB": "512"}):
+            self.assertEqual(renderer.chrome_mem_limit_mb(), 512)
+        with mock.patch.dict(os.environ, {"VIDEO_STUDIO_CHROME_MEM_MB": "không phải số"}):
+            self.assertEqual(renderer.chrome_mem_limit_mb(), 1024)
+
+    @skipUnless(
+        os.name != "nt" and shutil.which("systemd-run"),
+        "máy không có systemd-run/user cgroup",
+    )
+    def test_cgroup_wrapper_really_applies_nice_and_memory_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = renderer.build_chrome_wrapper(
+                "/bin/sh",
+                mem_limit_mb=768,
+                nice_level=10,
+                use_cgroup=True,
+                directory=tmp,
+            )
+            probe = (
+                "echo nice=$(ps -o ni= -p $$ | tr -d ' '); "
+                "cg=$(cut -d: -f3 /proc/self/cgroup); "
+                "echo max=$(cat /sys/fs/cgroup$cg/memory.max)"
+            )
+            try:
+                result = subprocess.run(
+                    [wrapper, "-c", probe],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                self.skipTest(f"Không chạy được systemd-run --user: {exc}")
+            if result.returncode != 0:
+                self.skipTest(f"systemd-run --user không khả dụng: {result.stderr[:200]}")
+            self.assertIn("nice=10", result.stdout)
+            self.assertIn(f"max={768 * 1024 * 1024}", result.stdout)
+
+    def test_render_scenes_deadline_stops_before_capture(self):
+        script = self._script()
+        timeline = {
+            "scenes": [{"index": 1, "text": "A", "subtitle": "", "image": None, "duration": 1}]
+        }
+        closed = {"value": False}
+        captured = {"count": 0}
+
+        class Page:
+            def set_content(self, *args, **kwargs):
+                captured["count"] += 1
+
+            def evaluate(self, *args, **kwargs):
+                captured["count"] += 1
+
+            def screenshot(self, **kwargs):
+                captured["count"] += 1
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RendererError) as ctx:
+                render_scenes(
+                    script,
+                    timeline,
+                    tmp,
+                    launcher=lambda script_arg, timeout_ms: (
+                        Page(),
+                        lambda: closed.__setitem__("value", True),
+                    ),
+                    deadline=time.monotonic() - 1.0,
+                )
+        self.assertIn("Hết thời gian", str(ctx.exception))
+        self.assertTrue(closed["value"])
+        self.assertEqual(captured["count"], 0)
+
+    def test_real_playwright_long_text_stays_below_logo_and_inside_safe_zone(self):
+        try:
+            import playwright.sync_api  # noqa: F401
+        except ImportError:
+            self.skipTest("playwright chưa cài — bỏ qua kiểm tra bố cục thật")
+        long_text = " ".join(["Chữ tiếng Việt đủ dấu"] * 12)
+        script = VideoScript.from_dict(
+            {
+                "scenes": [
+                    {"text": long_text, "subtitle": long_text},
+                ]
+            }
+        )
+        scene = script.scenes[0]
+        self.assertLessEqual(len(scene.text), MAX_MAIN_TEXT_CHARS)
+        self.assertLessEqual(len(scene.subtitle), MAX_SUBTITLE_CHARS)
+        try:
+            page, close = renderer._default_launcher(script, 10000)
+        except RendererError as exc:
+            self.skipTest(f"Chrome headless không mở được trên máy này: {exc}")
+        try:
+            html = build_scene_html(
+                script,
+                {
+                    "index": 1,
+                    "text": scene.text,
+                    "subtitle": scene.subtitle,
+                    "image": None,
+                },
+            )
+            page.set_content(html, wait_until="load")
+            page.evaluate("() => document.fonts.ready")
+            boxes = page.evaluate(
+                """() => {
+                    const box = (sel) => {
+                        const el = document.querySelector(sel);
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return {top: r.top, bottom: r.bottom, left: r.left, right: r.right};
+                    };
+                    return {
+                        logo: box('.logo'),
+                        content: box('.content'),
+                        main: box('.main-text'),
+                        sub: box('.sub-text'),
+                    };
+                }"""
+            )
+        finally:
+            close()
+        self.assertIsNotNone(boxes["logo"])
+        self.assertIsNotNone(boxes["content"])
+        self.assertGreaterEqual(boxes["content"]["top"], boxes["logo"]["bottom"])
+        self.assertLessEqual(boxes["content"]["bottom"], script.height - safe_zone(script)["bottom"] + 0.5)
+        for key in ("main", "sub"):
+            box = boxes[key]
+            self.assertIsNotNone(box)
+            self.assertGreaterEqual(box["top"], boxes["content"]["top"] - 0.5)
+            self.assertLessEqual(box["bottom"], boxes["content"]["bottom"] + 0.5)
+            self.assertGreaterEqual(box["left"], safe_zone(script)["left"] - 0.5)
+            self.assertLessEqual(box["right"], script.width - safe_zone(script)["right"] + 0.5)
 
 
 class CompositorTests(SimpleTestCase):
@@ -869,6 +1276,23 @@ class CompositorTests(SimpleTestCase):
             self.assertEqual((info["width"], info["height"]), (1080, 1920))
             self.assertAlmostEqual(info["duration"], 1.5, delta=0.35)
 
+    def test_compose_video_with_mock_runner_does_not_need_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            timeline = self._timeline(tmp)
+            images = self._images(tmp)
+            output = os.path.join(tmp, "out.mp4")
+            calls = []
+
+            def fake_runner(cmd, **kwargs):
+                calls.append(cmd)
+                return SimpleNamespace(returncode=0, stderr="")
+
+            with mock.patch.object(
+                runtime, "find_ffmpeg", side_effect=AssertionError("không được gọi find_ffmpeg")
+            ):
+                compose_video(timeline, images, output, run_command=fake_runner, use_lock=False)
+        self.assertEqual(calls[0][0], "ffmpeg")
+
 
 class PipelineTests(SimpleTestCase):
     def _write_script(self, tmp, duration=25.0, music=None):
@@ -1029,6 +1453,107 @@ class PipelineTests(SimpleTestCase):
                     timeout=30,
                 )
             self.assertEqual(result["scenes"], 1)
+
+    def test_pipeline_passes_ffmpeg_path_and_remaining_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = self._write_script(tmp, duration=25.0)
+            output = os.path.join(tmp, "out.mp4")
+            seen = {}
+
+            def fake_audio_runner(cmd, timeout, label):
+                seen["audio_cmd0"] = cmd[0]
+                seen["audio_timeout"] = timeout
+                with open(cmd[-1], "wb") as handle:
+                    handle.write(b"wav")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            class FakePage:
+                def set_content(self, *args, **kwargs):
+                    pass
+
+                def evaluate(self, *args, **kwargs):
+                    pass
+
+                def screenshot(self, path, **kwargs):
+                    write_png(path, size=(54, 96))
+
+            def fake_compose(cmd, timeout, nice_level, mem_limit):
+                seen["compose_cmd0"] = cmd[0]
+                seen["compose_timeout"] = timeout
+                with open(cmd[-1], "wb") as handle:
+                    handle.write(b"mp4")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            pipeline.render_video(
+                script_path,
+                output,
+                synth=lambda text, voice, path: write_wav(path, 0.5),
+                measure=lambda path: 0.5,
+                audio_run_command=fake_audio_runner,
+                launcher=lambda script, timeout_ms: (FakePage(), lambda: None),
+                compose_run_command=fake_compose,
+                ffmpeg_path="/custom/ffmpeg",
+                lock_path=os.path.join(tmp, "lock"),
+                timeout=30,
+            )
+            self.assertEqual(seen["audio_cmd0"], "/custom/ffmpeg")
+            self.assertEqual(seen["compose_cmd0"], "/custom/ffmpeg")
+            for key in ("audio_timeout", "compose_timeout"):
+                self.assertGreaterEqual(seen[key], 1)
+                self.assertLessEqual(seen[key], 30)
+
+    def test_pipeline_mocked_stages_run_without_ffmpeg_installed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = self._write_script(tmp, duration=25.0)
+            output = os.path.join(tmp, "out.mp4")
+
+            def fake_audio_runner(cmd, timeout, label):
+                with open(cmd[-1], "wb") as handle:
+                    handle.write(b"wav")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            class FakePage:
+                def set_content(self, *args, **kwargs):
+                    pass
+
+                def evaluate(self, *args, **kwargs):
+                    pass
+
+                def screenshot(self, path, **kwargs):
+                    write_png(path, size=(54, 96))
+
+            def fake_compose(cmd, **kwargs):
+                with open(cmd[-1], "wb") as handle:
+                    handle.write(b"mp4")
+                return SimpleNamespace(returncode=0, stderr="")
+
+            with mock.patch.object(runtime, "find_ffmpeg", return_value=None):
+                result = pipeline.render_video(
+                    script_path,
+                    output,
+                    synth=lambda text, voice, path: write_wav(path, 0.5),
+                    measure=lambda path: 0.5,
+                    audio_run_command=fake_audio_runner,
+                    launcher=lambda script, timeout_ms: (FakePage(), lambda: None),
+                    compose_run_command=fake_compose,
+                    lock_path=os.path.join(tmp, "lock"),
+                    timeout=30,
+                )
+            self.assertTrue(os.path.isfile(output))
+            self.assertEqual(result["scenes"], 1)
+
+    def test_pipeline_rejects_expired_shared_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = self._write_script(tmp, duration=25.0)
+            output = os.path.join(tmp, "out.mp4")
+            with self.assertRaises(TimeoutError) as ctx:
+                pipeline.render_video(
+                    script_path,
+                    output,
+                    use_lock=False,
+                    timeout=0,
+                )
+            self.assertIn("quá thời gian", str(ctx.exception))
 
     def test_command_rejects_missing_or_invalid_script(self):
         with tempfile.TemporaryDirectory() as tmp:

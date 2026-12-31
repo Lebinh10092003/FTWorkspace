@@ -12,7 +12,10 @@ import functools
 import glob
 import mimetypes
 import os
+import shlex
 import shutil
+import tempfile
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from django.template.loader import render_to_string
@@ -22,6 +25,32 @@ from .script import APP_DIR, VideoScript
 FONT_DIR = os.path.join(APP_DIR, "assets", "fonts")
 FONT_REGULAR = os.path.join(FONT_DIR, "DejaVuSans.ttf")
 FONT_BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
+
+# Chrome headless: nice + trần RAM thật.
+# RLIMIT_AS không dùng được cho Chrome: Chromium/V8 đặt trước hàng chục GB không
+# gian địa chỉ ảo (đã thử 1-16 GB: Chrome sập ngay khi khởi động, 64 GB vẫn crash
+# khi mở trang, ~128 GB mới chạy). Vì vậy dùng cgroup v2 của user qua
+# `systemd-run --user --scope -p MemoryMax=...` (RAM thật, tính chung cho cả
+# tiến trình con của Chrome). Nếu máy không có systemd user/cgroup, tự lùi về
+# nice + các cờ giảm RAM: --renderer-process-limit=1, --js-flags=--max-old-space-size=256.
+DEFAULT_CHROME_MEM_LIMIT_MB = 1024
+DEFAULT_CHROME_NICE_LEVEL = 10
+CHROME_ARGS = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-gpu",
+    "--disable-dev-shm-usage",
+    "--renderer-process-limit=1",
+    "--js-flags=--max-old-space-size=256",
+    "--disable-extensions",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disable-translate",
+    "--disable-component-update",
+    "--metrics-recording-only",
+    "--no-first-run",
+    "--mute-audio",
+]
 
 
 class RendererError(RuntimeError):
@@ -98,6 +127,51 @@ def build_scene_html(script: VideoScript, scene_timeline: Dict[str, Any]) -> str
     return render_to_string("scene.html", context)
 
 
+def chrome_mem_limit_mb() -> int:
+    raw = os.environ.get("VIDEO_STUDIO_CHROME_MEM_MB", str(DEFAULT_CHROME_MEM_LIMIT_MB))
+    try:
+        megabytes = int(raw)
+    except ValueError:
+        megabytes = DEFAULT_CHROME_MEM_LIMIT_MB
+    return max(128, megabytes)
+
+
+def build_chrome_wrapper(
+    chrome_path: str,
+    *,
+    mem_limit_mb: Optional[int] = None,
+    nice_level: int = DEFAULT_CHROME_NICE_LEVEL,
+    use_cgroup: bool = True,
+    directory: Optional[str] = None,
+) -> str:
+    """Tạo script bọc Chrome: chạy nice và cgroup MemoryMax (hoặc fallback nice + cờ giảm RAM)."""
+    target_dir = directory or tempfile.mkdtemp(prefix="ft-chrome-")
+    os.makedirs(target_dir, exist_ok=True)
+    wrapper_path = os.path.join(target_dir, "chrome-wrap.sh")
+    megabytes = chrome_mem_limit_mb() if mem_limit_mb is None else max(128, int(mem_limit_mb))
+    nice = max(0, int(nice_level))
+    chrome_quoted = shlex.quote(chrome_path)
+    if use_cgroup:
+        content = (
+            "#!/bin/sh\n"
+            "# Chrome headless: nice + trần RAM thật bằng cgroup v2 (MemoryMax).\n"
+            "# RLIMIT_AS làm Chrome sập vì Chromium/V8 đặt trước không gian địa chỉ ảo rất lớn.\n"
+            f"exec systemd-run --user --scope --quiet -p MemoryMax={megabytes}M "
+            f"-p MemorySwapMax=0 -- nice -n {nice} {chrome_quoted} \"$@\"\n"
+        )
+    else:
+        content = (
+            "#!/bin/sh\n"
+            "# Fallback khi không có cgroup: nice + cờ giảm RAM của Chrome "
+            "(--renderer-process-limit=1, --js-flags=--max-old-space-size=256).\n"
+            f"exec nice -n {nice} {chrome_quoted} \"$@\"\n"
+        )
+    with open(wrapper_path, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    os.chmod(wrapper_path, 0o755)
+    return wrapper_path
+
+
 def find_chrome() -> Optional[str]:
     env_path = os.environ.get("CHROME_PATH")
     if env_path and os.path.isfile(env_path):
@@ -134,23 +208,51 @@ def _default_launcher(script: VideoScript, timeout_ms: int) -> Tuple[Any, Callab
 
     chrome = find_chrome()
     playwright = sync_playwright().start()
+    if not chrome:
+        try:
+            candidate = getattr(playwright.chromium, "executable_path", None)
+            if candidate and os.path.isfile(candidate):
+                chrome = candidate
+        except Exception:
+            chrome = None
+
+    temp_dirs: List[str] = []
+    launch_args = list(CHROME_ARGS)
+
+    def cleanup() -> None:
+        for directory in temp_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def launch_wrapped(use_cgroup: bool) -> Any:
+        directory = tempfile.mkdtemp(prefix="ft-chrome-")
+        temp_dirs.append(directory)
+        wrapper = build_chrome_wrapper(chrome, use_cgroup=use_cgroup, directory=directory)
+        return playwright.chromium.launch(
+            headless=True,
+            executable_path=wrapper,
+            args=launch_args,
+        )
+
     try:
-        launch_kwargs: Dict[str, Any] = {
-            "headless": True,
-            "args": [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-gpu",
-                "--disable-dev-shm-usage",
-                "--renderer-process-limit=1",
-                "--js-flags=--max-old-space-size=256",
-            ],
-        }
         if chrome:
-            launch_kwargs["executable_path"] = chrome
-        browser = playwright.chromium.launch(**launch_kwargs)
+            try:
+                browser = launch_wrapped(True)
+            except Exception as cgroup_exc:
+                # Máy không có systemd user/cgroup: lùi về nice + cờ giảm RAM.
+                try:
+                    browser = launch_wrapped(False)
+                except Exception as fallback_exc:
+                    raise RendererError(
+                        "Không mở được Chrome headless: "
+                        f"cgroup lỗi ({cgroup_exc}); fallback lỗi ({fallback_exc})"
+                    ) from fallback_exc
+        else:
+            browser = playwright.chromium.launch(headless=True, args=launch_args)
     except Exception as exc:
+        cleanup()
         playwright.stop()
+        if isinstance(exc, RendererError):
+            raise
         raise RendererError(f"Không mở được Chrome headless: {exc}") from exc
 
     page = browser.new_page(
@@ -163,6 +265,7 @@ def _default_launcher(script: VideoScript, timeout_ms: int) -> Tuple[Any, Callab
         try:
             browser.close()
         finally:
+            cleanup()
             playwright.stop()
 
     return page, close
@@ -175,6 +278,7 @@ def render_scenes(
     *,
     launcher: Optional[Callable[[VideoScript, int], Tuple[Any, Callable[[], None]]]] = None,
     timeout_ms: int = 30000,
+    deadline: Optional[float] = None,
 ) -> List[str]:
     """Chụp lần lượt từng cảnh thành PNG (một trang Chrome, một cảnh một lúc)."""
     os.makedirs(out_dir, exist_ok=True)
@@ -187,6 +291,15 @@ def render_scenes(
     outputs: List[str] = []
     try:
         for position, scene_timeline in enumerate(scenes, start=1):
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RendererError("Hết thời gian dựng video khi chụp cảnh (quá giới hạn cho phép).")
+                if hasattr(page, "set_default_timeout"):
+                    try:
+                        page.set_default_timeout(max(1, min(timeout_ms, int(remaining * 1000))))
+                    except Exception:
+                        pass
             html = build_scene_html(script, scene_timeline)
             target = os.path.join(out_dir, f"scene_{position:02d}.png")
             try:
