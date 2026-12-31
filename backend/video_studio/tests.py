@@ -1398,7 +1398,7 @@ class CompositorTests(SimpleTestCase):
     def test_memory_limit_default_and_env(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("VIDEO_STUDIO_FFMPEG_MEM_MB", None)
-            self.assertEqual(runtime.mem_limit_bytes(), 1024 * 1024 * 1024)
+            self.assertEqual(runtime.mem_limit_bytes(), 0)
         with mock.patch.dict(os.environ, {"VIDEO_STUDIO_FFMPEG_MEM_MB": "512"}):
             self.assertEqual(runtime.mem_limit_bytes(), 512 * 1024 * 1024)
 

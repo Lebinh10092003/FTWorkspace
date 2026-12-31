@@ -9,7 +9,7 @@ from typing import Callable, List, Optional
 
 DEFAULT_TIMEOUT_SECONDS = 600  # 10 phút
 DEFAULT_NICE_LEVEL = 10
-DEFAULT_FFMPEG_MEM_LIMIT_MB = 1024
+DEFAULT_FFMPEG_MEM_LIMIT_MB = 0  # 0 = không đặt RLIMIT_AS (gây EAGAIN khi ffmpeg tạo luồng); trần RAM thật do systemd MemoryMax
 
 
 def find_ffmpeg() -> Optional[str]:
@@ -56,6 +56,8 @@ def mem_limit_bytes() -> int:
         megabytes = int(os.environ.get("VIDEO_STUDIO_FFMPEG_MEM_MB", str(DEFAULT_FFMPEG_MEM_LIMIT_MB)))
     except ValueError:
         megabytes = DEFAULT_FFMPEG_MEM_LIMIT_MB
+    if megabytes <= 0:
+        return 0
     return max(128, megabytes) * 1024 * 1024
 
 
@@ -95,6 +97,8 @@ def run_media_command(
     mem_limit: Optional[int] = None,
 ) -> subprocess.CompletedProcess:
     """Chạy ffmpeg với nice, trần RAM và timeout (mặc định 10 phút)."""
+    if cmd and os.path.basename(str(cmd[0])).startswith("ffmpeg") and "-threads" not in cmd:
+        cmd = [cmd[0], "-nostdin", "-nostats", "-threads", "2", "-filter_threads", "1", *cmd[1:]]
     return subprocess.run(
         cmd,
         capture_output=True,
