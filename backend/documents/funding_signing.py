@@ -45,6 +45,17 @@ def can_proxy_sign(record, email):
             and not any(s.get("step") == STEP_MANAGER for s in record.signatures or []))
 
 
+def accountant_proxy_emails():
+    return {str(e).strip().lower() for e in getattr(settings, "FUNDING_ACCOUNTANT_PROXY_EMAILS", []) if str(e).strip()}
+
+
+def can_accountant_proxy_sign(record, email):
+    """Allow-listed person signs the accountant box with the accountant's saved signature (at her request)."""
+    return (record.status == Record.STATUS_WAIT_ACCOUNTANT and email in accountant_proxy_emails()
+            and not is_accountant(email)
+            and not any(s.get("step") == STEP_ACCOUNTANT for s in record.signatures or []))
+
+
 EDITABLE_STATUSES = (Record.STATUS_WAIT_MANAGER, Record.STATUS_WAIT_ACCOUNTANT)
 
 
@@ -209,6 +220,7 @@ def public_state(record, request):
         "isOwner": owner,
         "canSign": expected, "canReject": expected,
         "canProxySign": can_proxy_sign(record, email),
+        "canAccountantProxySign": can_accountant_proxy_sign(record, email),
         "canEdit": can_edit(record, email), "suggestedNumber": suggested_number(record, email),
         "editLog": record.edit_log or [],
         "canDelete": owner and record.status in (Record.STATUS_DRAFT, Record.STATUS_REJECTED),

@@ -405,3 +405,20 @@ class FundingApproverTests(FundingSigningTests):
         payload = {**self.payload, 'approverEmail': 'other@example.test'}
         self.assertEqual(self.submit(payload=payload).status_code, 400)
         self.assertFalse(FundingProposalRecord.objects.filter(draft_id=self.draft).exists())
+
+
+@override_settings(FUNDING_ACCOUNTANT_EMAILS=['ketoan@example.test'], FUNDING_ACCOUNTANT_PROXY_EMAILS=['staff@example.test'])
+class AccountantProxyRuleTests(TestCase):
+    def _rec(self, status):
+        from .models import FundingProposalRecord as R
+        return R(status=status, owner_email='staff@example.test', signatures=[])
+
+    def test_allowed_only_waiting_accountant_and_listed(self):
+        from . import funding_signing as fs
+        from .models import FundingProposalRecord as R
+        self.assertTrue(fs.can_accountant_proxy_sign(self._rec(R.STATUS_WAIT_ACCOUNTANT), 'staff@example.test'))
+        self.assertFalse(fs.can_accountant_proxy_sign(self._rec(R.STATUS_WAIT_MANAGER), 'staff@example.test'))
+        self.assertFalse(fs.can_accountant_proxy_sign(self._rec(R.STATUS_WAIT_ACCOUNTANT), 'other@example.test'))
+        self.assertFalse(fs.can_accountant_proxy_sign(self._rec(R.STATUS_WAIT_ACCOUNTANT), 'ketoan@example.test'))
+        done = self._rec(R.STATUS_WAIT_ACCOUNTANT); done.signatures = [{'step': fs.STEP_ACCOUNTANT}]
+        self.assertFalse(fs.can_accountant_proxy_sign(done, 'staff@example.test'))
