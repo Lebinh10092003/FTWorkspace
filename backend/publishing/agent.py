@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import unicodedata
 from datetime import datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -15,6 +17,8 @@ from django.utils import timezone
 from authentication.models import SystemConfig, UserProfile
 from authentication.notifications import notify_workspace
 from documents.ai_service import execute_ai_command
+from video_studio.models import VideoJob, VideoScriptDraft
+from video_studio.script import ScriptError, VideoScript
 
 from .models import AgentRule, PostPlan, PostVariant, PublishChannel, SocialInboxItem, VoiceNote
 from .knowledge import (
@@ -30,11 +34,13 @@ from .prompts import (
     build_comment_reply_prompt,
     build_inbox_summary_prompt,
     build_page_draft_prompt,
+    build_video_script_prompt,
     build_weekly_plan_prompt,
     find_raw_template_variables,
     parse_comment_reply_output,
     parse_inbox_summary_output,
     parse_page_draft_output,
+    parse_video_script_output,
     parse_weekly_plan_output,
 )
 from .quality import check_draft_quality, quality_revision_feedback
@@ -566,3 +572,248 @@ def agent_chat(
         "warnings": warnings,
         "qualityCheck": plan.quality_check,
     }
+
+
+# ==============================================================================
+# Video: nhận lệnh "làm video về X" -> soạn kịch bản JSON -> chờ đồng ý -> VideoJob
+# ==============================================================================
+
+_VIDEO_REQUEST_RE = re.compile(
+    r"\b(?:lam|tao|dung|san\s*xuat)\s+"
+    r"(?:(?:giup|ho)\s+)?"
+    r"(?:(?:em|chi|anh|chi\s+oi|toi)\s+)?"
+    r"(?:mot\s+|1\s+)?"
+    r"(?:video|clip|reel)\b"
+)
+_VIDEO_NEGATIVE_RE = re.compile(r"\b(?:khong|dung|dung\s+lam|khong\s+can)\s+(?:lam|tao|dung|san\s*xuat)\b")
+_VIDEO_TOPIC_PREFIX_RE = re.compile(r"^\s*(?:ve\s+chu\s+de|noi\s+ve|ve|chu\s+de)\b[\s:\-–—]*")
+_VIDEO_CONFIRM_EXACT = {
+    "dong y", "ok", "oke", "okie", "okay", "duyet", "chot", "yes", "y",
+    "tao di", "lam di", "dung di", "lam luon", "trien khai", "duoc",
+    "dong y kich ban", "dong y tao video", "dong y lam video",
+}
+_VIDEO_CONFIRM_RE = re.compile(
+    r"^(?:dong\s*y|ok(?:e|ie|ay)?|duyet|chot|yes|tao\s+di|lam\s+di|dung\s+di|lam\s+luon|trien\s+khai)"
+    r"(?:\s+(?:nhe|nha|a|di|luon|kich\s+ban|video|tao\s+video|lam\s+video))+$"
+)
+_VIDEO_CANCEL_EXACT = {
+    "huy", "khong", "thoi", "khong dong y", "huy kich ban", "bo", "thoi khong",
+    "khong can", "khong lam nua", "dung lam nua", "huy nhe", "huy video",
+}
+
+
+def _fold_vi(text: str) -> str:
+    """Bỏ dấu tiếng Việt, giữ nguyên độ dài để cắt đúng chỉ số trên bản gốc."""
+    normalized = unicodedata.normalize("NFC", str(text or ""))
+    parts: List[str] = []
+    for ch in normalized:
+        low = ch.lower()
+        if low == "đ":
+            parts.append("d")
+            continue
+        base = unicodedata.normalize("NFD", low)
+        base = "".join(c for c in base if unicodedata.category(c) != "Mn")
+        parts.append(base or low)
+    return "".join(parts)
+
+
+def parse_video_request(text: str) -> Optional[str]:
+    """Nhận lệnh 'làm video về X' (hoặc tạo/dựng video); trả chủ đề X (có thể rỗng)."""
+    raw = unicodedata.normalize("NFC", str(text or "")).strip()
+    if not raw:
+        return None
+    folded = _fold_vi(raw)
+    if _VIDEO_NEGATIVE_RE.search(folded):
+        return None
+    match = _VIDEO_REQUEST_RE.search(folded)
+    if not match:
+        return None
+    remainder = raw[match.end():].strip(" :,-–—.\n\t")
+    remainder_folded = _fold_vi(remainder).strip()
+    prefix = _VIDEO_TOPIC_PREFIX_RE.match(remainder_folded)
+    if prefix:
+        remainder = remainder[prefix.end():].strip(" :,-–—.\n\t")
+    remainder = re.sub(r"\s+", " ", remainder).strip()
+    return remainder[:280]
+
+
+def is_video_confirm(text: str) -> bool:
+    folded = _fold_vi(str(text or "")).strip(" .!?,;:\n\t")
+    if not folded:
+        return False
+    if folded in _VIDEO_CONFIRM_EXACT:
+        return True
+    return bool(_VIDEO_CONFIRM_RE.match(folded))
+
+
+def is_video_cancel(text: str) -> bool:
+    folded = _fold_vi(str(text or "")).strip(" .!?,;:\n\t")
+    return folded in _VIDEO_CANCEL_EXACT
+
+
+def get_pending_video_draft(user: UserProfile, conversation_id: Optional[int] = None) -> Optional[VideoScriptDraft]:
+    qs = VideoScriptDraft.objects.filter(user=user, conversation_id=conversation_id)
+    return qs.order_by("-updated_at", "-id").first()
+
+
+def discard_pending_video_draft(user: UserProfile, conversation_id: Optional[int] = None) -> int:
+    deleted, _ = VideoScriptDraft.objects.filter(user=user, conversation_id=conversation_id).delete()
+    return deleted
+
+
+def _sanitize_ai_video_script(data: Any) -> Dict[str, Any]:
+    """Chỉ giữ các trường kịch bản an toàn do AI soạn (bỏ mọi đường dẫn ảnh/nhạc/logo)."""
+    if not isinstance(data, dict):
+        raise ValueError("Kịch bản video phải là một đối tượng JSON.")
+    out: Dict[str, Any] = {}
+    for key in ("title", "aspect_ratio", "fps", "voice"):
+        if key in data:
+            out[key] = data[key]
+    scenes = data.get("scenes")
+    if not isinstance(scenes, list):
+        out["scenes"] = scenes
+        return out
+    clean_scenes: List[Any] = []
+    for item in scenes:
+        if not isinstance(item, dict):
+            clean_scenes.append(item)
+            continue
+        cleaned: Dict[str, Any] = {}
+        if "text" in item:
+            cleaned["text"] = item["text"]
+        elif "headline" in item:
+            cleaned["text"] = item["headline"]
+        if "subtitle" in item:
+            cleaned["subtitle"] = item["subtitle"]
+        elif "sub" in item:
+            cleaned["subtitle"] = item["sub"]
+        if "duration" in item:
+            cleaned["duration"] = item["duration"]
+        if "pause_after" in item:
+            cleaned["pause_after"] = item["pause_after"]
+        clean_scenes.append(cleaned)
+    out["scenes"] = clean_scenes
+    return out
+
+
+def validate_ai_video_script(data: Any, *, fallback_title: str = "") -> Tuple[Dict[str, Any], List[str]]:
+    """Kiểm tra kịch bản bằng VideoScript; trả (kịch bản sạch chỉ gồm trường an toàn, cảnh báo)."""
+    raw = _sanitize_ai_video_script(data)
+    if fallback_title and not str(raw.get("title") or "").strip():
+        raw["title"] = fallback_title[:255]
+    try:
+        parsed = VideoScript.from_dict(raw)
+    except ScriptError as exc:
+        raise ValueError(f"Kịch bản video không hợp lệ: {exc}") from exc
+    scenes: List[Dict[str, Any]] = []
+    for scene in parsed.scenes:
+        item: Dict[str, Any] = {"text": scene.text}
+        if scene.subtitle:
+            item["subtitle"] = scene.subtitle
+        if scene.duration is not None:
+            item["duration"] = scene.duration
+        if scene.pause_after != 0.35:
+            item["pause_after"] = scene.pause_after
+        scenes.append(item)
+    clean = {
+        "title": parsed.title,
+        "aspect_ratio": parsed.aspect_ratio,
+        "fps": parsed.fps,
+        "voice": parsed.voice,
+        "scenes": scenes,
+    }
+    return clean, list(parsed.warnings or [])
+
+
+def generate_video_draft(
+    user: UserProfile,
+    topic: str,
+    *,
+    conversation_id: Optional[int] = None,
+) -> Tuple[VideoScriptDraft, List[str]]:
+    """Soạn kịch bản video JSON theo kien-thuc/video.md và lưu nháp chờ đồng ý.
+
+    Không tạo VideoJob, không dựng video; người dùng phải đồng ý kịch bản trước.
+    """
+    clean_topic = str(topic or "").strip()
+    if not clean_topic:
+        raise ValueError("Chị cho em chủ đề video (ví dụ: «làm video về kỳ thi FIMO»).")
+    # Lệnh mới thay bản nháp cũ của cùng cuộc trò chuyện.
+    discard_pending_video_draft(user, conversation_id)
+    variables = get_content_variables()
+    rules = get_agent_rules(user, None)
+    prompt = build_video_script_prompt(clean_topic, variables=variables, rules=rules)
+    raw_output = execute_ai_command(prompt)
+    parsed = parse_video_script_output(raw_output)
+    clean_script, warnings = validate_ai_video_script(parsed, fallback_title=clean_topic)
+    warnings.extend(
+        f"Chưa cấu hình biến nội dung: {key}"
+        for key in missing_content_variables(variables)
+        if f"{{{key}}}" in json.dumps(clean_script, ensure_ascii=False)
+    )
+    title = str(clean_script.get("title") or clean_topic or "Video").strip()[:255]
+    clean_script["title"] = title
+    with transaction.atomic():
+        VideoScriptDraft.objects.filter(user=user, conversation_id=conversation_id).delete()
+        draft = VideoScriptDraft.objects.create(
+            user=user,
+            conversation_id=conversation_id,
+            title=title,
+            script=clean_script,
+        )
+    return draft, warnings
+
+
+def describe_video_script(script: Dict[str, Any], warnings: Optional[List[str]] = None) -> str:
+    """Tóm tắt kịch bản cho người dùng bằng tiếng Việt (không hiện JSON/công cụ)."""
+    title = str(script.get("title") or "Video").strip()
+    try:
+        parsed = VideoScript.from_dict(script)
+        ratio = parsed.aspect_ratio
+        est = parsed.estimated_total_duration()
+        scenes = [
+            {"text": scene.text, "subtitle": scene.subtitle}
+            for scene in parsed.scenes
+        ]
+    except ScriptError:
+        ratio = str(script.get("aspect_ratio") or "9:16")
+        est = 0.0
+        scenes = [item for item in (script.get("scenes") or []) if isinstance(item, dict)]
+    lines = [f"Em soạn kịch bản video «{title}» (khung {ratio}, khoảng {est:.0f} giây, {len(scenes)} cảnh):"]
+    for index, scene in enumerate(scenes, start=1):
+        text = str(scene.get("text") or "").strip()
+        subtitle = str(scene.get("subtitle") or "").strip()
+        line = f"{index}. {text}"
+        if subtitle and subtitle != text:
+            line += f" — phụ đề: {subtitle}"
+        lines.append(line)
+    for warning in warnings or []:
+        if warning:
+            lines.append(f"Lưu ý: {warning}")
+    lines.append("Chị nhắn «đồng ý» để tạo phiếu dựng video, hoặc «hủy» để bỏ kịch bản này.")
+    return "\n".join(lines)[:4000]
+
+
+def create_video_job_from_draft(draft: VideoScriptDraft, user: UserProfile) -> VideoJob:
+    """Tạo phiếu video queued từ kịch bản người dùng đã đồng ý (không tự đăng)."""
+    with transaction.atomic():
+        fresh = (
+            VideoScriptDraft.objects.select_for_update()
+            .filter(pk=draft.pk, user=user)
+            .first()
+        )
+        if fresh is None:
+            raise ValueError("Kịch bản video nháp này đã được xử lý hoặc không còn tồn tại.")
+        clean_script, _warnings = validate_ai_video_script(
+            fresh.script, fallback_title=fresh.title
+        )
+        job = VideoJob.objects.create(
+            title=(fresh.title or clean_script.get("title") or "Video")[:255],
+            created_by=user,
+            source=VideoJob.SOURCE_ASSISTANT,
+            script=clean_script,
+            status=VideoJob.STATUS_QUEUED,
+            progress=0,
+        )
+        fresh.delete()
+    return job

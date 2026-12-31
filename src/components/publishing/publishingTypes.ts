@@ -431,4 +431,31 @@ export interface AssistantChatResponse {
   rule?: AgentRuleItem | null;
   schedule?: AgentScheduleItem | null;
   job?: CoordinatorJobItem | null;
+  videoJob?: VideoJobItem | null;
+}
+
+// ---- Hàng chờ video ----
+
+export type VideoStatus = 'queued' | 'rendering' | 'done' | 'failed' | 'approved' | 'rejected';
+
+export interface VideoJobItem {
+  id: number;
+  title: string;
+  status: VideoStatus | string;
+  statusDisplay: string;
+  progress: number;
+  source: 'assistant' | 'manual' | string;
+  sourceDisplay: string;
+  creatorEmail: string;
+  creatorName: string;
+  errorMessage: string;
+  hasVideo: boolean;
+  videoUrl: string | null;
+  downloadUrl: string | null;
+  reviewedByEmail?: string | null;
+  reviewedAt?: string | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }

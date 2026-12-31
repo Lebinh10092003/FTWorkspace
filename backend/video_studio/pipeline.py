@@ -37,6 +37,7 @@ def render_video(
     lock_path: Optional[str] = None,
     lock_timeout: Optional[float] = None,
     timeout: int = TOTAL_TIMEOUT_SECONDS,
+    progress: Optional[Callable[[int], None]] = None,
 ) -> Dict[str, Any]:
     """Dựng video từ kịch bản JSON và trả kết quả (timeline, cảnh báo, đường dẫn MP4)."""
     script = VideoScript.load_json(script_path)
@@ -60,7 +61,16 @@ def render_video(
             raise TimeoutError(f"Dựng video quá thời gian cho phép ({timeout}s).")
         return left
 
+    def report(percent: int) -> None:
+        if progress is None:
+            return
+        try:
+            progress(int(percent))
+        except Exception:  # tiến độ chỉ để báo, không được làm hỏng lần dựng
+            pass
+
     def _run() -> Dict[str, Any]:
+        report(5)
         left = ensure_time()
         timeline = build_audio_and_timeline(
             script,
@@ -72,6 +82,7 @@ def render_video(
             timeout=timeout,
             deadline=deadline,
         )
+        report(35)
         left = ensure_time()
         images = render_scenes(
             script,
@@ -81,6 +92,7 @@ def render_video(
             timeout_ms=int(min(30000, max(1.0, left) * 1000)),
             deadline=deadline,
         )
+        report(70)
         left = ensure_time()
         compose_video(
             timeline,
@@ -91,6 +103,7 @@ def render_video(
             timeout=max(1, int(left)),
             use_lock=False,
         )
+        report(95)
         warnings = list(timeline.get("warnings") or [])
         for warning in script.warnings:
             if "đã cắt gọn" in warning and warning not in warnings:
@@ -113,8 +126,11 @@ def render_video(
         if use_lock:
             wait = timeout if lock_timeout is None else lock_timeout
             with render_lock(lock_path=lock_path, timeout=wait):
-                return _run()
-        return _run()
+                result = _run()
+        else:
+            result = _run()
+        report(100)
+        return result
     finally:
         if auto_work_dir and not keep_workdir:
             shutil.rmtree(work_dir, ignore_errors=True)

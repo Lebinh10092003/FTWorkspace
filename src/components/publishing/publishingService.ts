@@ -3,6 +3,7 @@ import type {
   VoiceNote, InboxItem, ScheduleRow, AgentRuleItem, AgentMessageItem, AgentAttachmentItem, CoordinatorJobItem,
   AgentScheduleItem, AssistantChatResponse, AssistantConversationItem,
 } from './publishingTypes';
+import { normalizeVideoJob } from './videoService';
 
 const API_BASE = '/api/publishing';
 
@@ -567,6 +568,7 @@ export const agentService = {
       rule: data.rule ? normalizeRule(data.rule) : null,
       schedule: data.schedule ? normalizeSchedule(data.schedule) : null,
       job: data.job ? normalizeJob(data.job) : null,
+      videoJob: data.videoJob ? normalizeVideoJob(data.videoJob) : null,
     };
   },
 

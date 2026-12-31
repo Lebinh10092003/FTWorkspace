@@ -24,6 +24,8 @@ from authentication.models import WorkspaceNotification
 from authentication.notifications import notify_workspace
 from authentication.permissions import IsWorkspaceAuthenticated
 from news_posts.models import NewsPost
+from video_studio.models import VideoJob
+from video_studio.serializers import serialize_video_job_brief
 from .adapters import dispatch_variant, test_channel_connection
 from .agent import (
     agent_chat as run_agent_chat,
@@ -1833,6 +1835,7 @@ def _assistant_chat_payload(
     schedule: Optional[AgentSchedule],
     job: Optional[CoordinatorJob],
     conversation: Optional[AssistantConversation] = None,
+    video_job: Optional[VideoJob] = None,
 ) -> Dict[str, Any]:
     if conversation is None and user_message is not None:
         conversation = user_message.conversation
@@ -1843,6 +1846,7 @@ def _assistant_chat_payload(
         "rule": _serialize_rule(rule) if rule else None,
         "schedule": _serialize_schedule(schedule) if schedule else None,
         "job": _serialize_job(job, include_messages=True) if job else None,
+        "videoJob": serialize_video_job_brief(video_job) if video_job else None,
         "conversation": _serialize_conversation(conversation) if conversation else None,
     }
 
@@ -1864,6 +1868,9 @@ def _assistant_response_from_refs(user, refs: Dict[str, Any]) -> Optional[Dict[s
     job = None
     if refs.get("jobId"):
         job = CoordinatorJob.objects.filter(pk=refs["jobId"], user=user).first()
+    video_job = None
+    if refs.get("videoJobId"):
+        video_job = VideoJob.objects.filter(pk=refs["videoJobId"], created_by=user).first()
     return _assistant_chat_payload(
         user_message,
         assistant_message,
@@ -1871,6 +1878,7 @@ def _assistant_response_from_refs(user, refs: Dict[str, Any]) -> Optional[Dict[s
         schedule,
         job,
         conversation=user_message.conversation,
+        video_job=video_job,
     )
 
 
@@ -1986,6 +1994,7 @@ def assistant_messages(request):
         result.get("schedule"),
         result.get("job"),
         conversation=conversation,
+        video_job=result.get("videoJob"),
     )
     return Response(data, status=status.HTTP_201_CREATED)
 

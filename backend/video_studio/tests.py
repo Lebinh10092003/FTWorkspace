@@ -7,6 +7,7 @@ Không gọi mạng: edge-tts được thay bằng bản giả trong test. Phầ
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import math
 import os
@@ -24,7 +25,11 @@ from types import SimpleNamespace
 from unittest import mock, skipUnless
 
 from django.core.management import CommandError, call_command
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase, override_settings
+from rest_framework import status
+from rest_framework.test import APIClient
+
+from authentication.models import UserProfile
 
 from video_studio import audio, compositor, pipeline, renderer, runtime
 from video_studio.audio import (
@@ -1591,3 +1596,450 @@ class PipelineTests(SimpleTestCase):
             self.assertIn("CẢNH BÁO", stderr.getvalue())
             self.assertIn("Đã dựng /tmp/out.mp4", stdout.getvalue())
             self.assertIn("1080x1920", stdout.getvalue())
+
+# ==============================================================================
+# Việc 2/2 — Hàng chờ video: model, API, worker, tích hợp trợ lý
+# ==============================================================================
+
+from video_studio import worker as video_worker
+from video_studio.models import VideoJob, VideoScriptDraft
+from video_studio.serializers import serialize_video_job
+from video_studio.storage import job_output_paths
+
+SAMPLE_VIDEO_SCRIPT = {
+    "title": "An toàn khi thi",
+    "aspect_ratio": "9:16",
+    "fps": 30,
+    "voice": "vi-VN-HoaiMyNeural",
+    "scenes": [
+        {"text": "Bạn có biết cách chuẩn bị thi?", "subtitle": "Hook", "duration": 5},
+        {"text": "Kiểm tra thiết bị trước hôm thi.", "duration": 8},
+        {"text": "Chuẩn bị giấy tờ tùy thân.", "duration": 8},
+        {"text": "Đăng ký tại khaothi.fermat.vn.", "duration": 4},
+    ],
+}
+
+
+class VideoJobModelTests(TestCase):
+    def test_video_job_defaults_source_status_and_hidden_script(self):
+        user = UserProfile.objects.create(
+            email="video_model@fermat.vn", name="Video Model", role="EMPLOYEE"
+        )
+        job = VideoJob.objects.create(
+            title="Video thử",
+            created_by=user,
+            source=VideoJob.SOURCE_MANUAL,
+            script=SAMPLE_VIDEO_SCRIPT,
+        )
+        self.assertEqual(job.status, VideoJob.STATUS_QUEUED)
+        self.assertEqual(job.progress, 0)
+        self.assertIn("Video thử", str(job))
+        serialized = serialize_video_job(job)
+        self.assertNotIn("script", serialized)
+        self.assertNotIn("output_path", serialized)
+        self.assertNotIn("outputPath", serialized)
+        self.assertFalse(serialized["hasVideo"])
+        self.assertIsNone(serialized["videoUrl"])
+
+
+class VideoHangChoApiTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.override = override_settings(VIDEO_STUDIO_OUTPUT_DIR=self.tmp.name)
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        self.client = APIClient()
+        self.comm_user = UserProfile.objects.create(
+            email="comm_video@fermat.vn",
+            name="Truyền thông",
+            role="EMPLOYEE",
+            access_modules=["social-dashboard"],
+        )
+        self.no_module_user = UserProfile.objects.create(
+            email="nomodule_video@fermat.vn",
+            name="Không quyền",
+            role="EMPLOYEE",
+        )
+        self.admin = UserProfile.objects.create(
+            email="admin_video@fermat.vn", name="Admin", role="ADMIN"
+        )
+
+    def _make_job(self, user=None, **kwargs):
+        defaults = {
+            "title": "Video đã dựng",
+            "created_by": user or self.comm_user,
+            "source": VideoJob.SOURCE_MANUAL,
+            "script": SAMPLE_VIDEO_SCRIPT,
+            "status": VideoJob.STATUS_DONE,
+            "progress": 100,
+        }
+        defaults.update(kwargs)
+        return VideoJob.objects.create(**defaults)
+
+    def test_permission_requires_communication_module(self):
+        self.client.force_authenticate(user=self.no_module_user)
+        self.assertEqual(self.client.get("/api/video-studio/jobs/").status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            self.client.post("/api/video-studio/jobs/", {"script": SAMPLE_VIDEO_SCRIPT}, format="json").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        job = self._make_job()
+        for url in [
+            f"/api/video-studio/jobs/{job.id}/",
+            f"/api/video-studio/jobs/{job.id}/stream/",
+            f"/api/video-studio/jobs/{job.id}/download/",
+        ]:
+            self.assertEqual(self.client.get(url).status_code, status.HTTP_403_FORBIDDEN, url)
+        for suffix in ("approve", "reject", "rerender"):
+            self.assertEqual(
+                self.client.post(f"/api/video-studio/jobs/{job.id}/{suffix}/").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+        self.client.force_authenticate(user=None)
+        self.assertIn(
+            self.client.get("/api/video-studio/jobs/").status_code,
+            (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN),
+        )
+        self.client.force_authenticate(user=self.comm_user)
+        self.assertEqual(self.client.get("/api/video-studio/jobs/").status_code, status.HTTP_200_OK)
+        self.client.force_authenticate(user=self.admin)
+        self.assertEqual(self.client.get("/api/video-studio/jobs/").status_code, status.HTTP_200_OK)
+
+    def test_create_from_script_validates_and_hides_script(self):
+        self.client.force_authenticate(user=self.comm_user)
+        res = self.client.post(
+            "/api/video-studio/jobs/",
+            {"script": SAMPLE_VIDEO_SCRIPT},
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        data = res.json()
+        self.assertNotIn("script", data)
+        self.assertEqual(data["status"], VideoJob.STATUS_QUEUED)
+        self.assertEqual(data["source"], VideoJob.SOURCE_MANUAL)
+        job = VideoJob.objects.get(pk=data["id"])
+        self.assertEqual(job.script, SAMPLE_VIDEO_SCRIPT)
+        self.assertEqual(job.title, "An toàn khi thi")
+
+        res2 = self.client.post(
+            "/api/video-studio/jobs/",
+            {"title": "Tiêu đề riêng", "script": json.dumps(SAMPLE_VIDEO_SCRIPT, ensure_ascii=False)},
+            format="json",
+        )
+        self.assertEqual(res2.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res2.json()["title"], "Tiêu đề riêng")
+
+        before = VideoJob.objects.count()
+        for bad in [
+            {"script": None},
+            {"script": {"scenes": []}},
+            {"script": {"scenes": [{"text": "A"}], "logo": "/etc/passwd"}},
+            {"script": {"scenes": [{"text": "A", "image": "../ngoai.png"}]}},
+        ]:
+            res_bad = self.client.post("/api/video-studio/jobs/", bad, format="json")
+            self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST, bad)
+        self.assertEqual(VideoJob.objects.count(), before)
+
+        list_data = self.client.get("/api/video-studio/jobs/").json()
+        self.assertTrue(list_data)
+        for item in list_data:
+            self.assertNotIn("script", item)
+
+    def test_stream_and_download_support_range_and_block_outside_paths(self):
+        self.client.force_authenticate(user=self.comm_user)
+        job = self._make_job()
+        relative, path = job_output_paths(job.id)
+        payload = b"0123456789ABCDEF"
+        path.write_bytes(payload)
+        job.output_path = relative
+        job.save(update_fields=["output_path"])
+
+        res = self.client.get(f"/api/video-studio/jobs/{job.id}/stream/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        body = b"".join(res.streaming_content) if getattr(res, "streaming_content", None) else res.content
+        self.assertEqual(body, payload)
+        self.assertEqual(res["Accept-Ranges"], "bytes")
+
+        res = self.client.get(f"/api/video-studio/jobs/{job.id}/stream/", HTTP_RANGE="bytes=2-5")
+        self.assertEqual(res.status_code, status.HTTP_206_PARTIAL_CONTENT)
+        self.assertEqual(b"".join(res.streaming_content), b"2345")
+        self.assertEqual(res["Content-Range"], f"bytes 2-5/{len(payload)}")
+        self.assertEqual(res["Accept-Ranges"], "bytes")
+
+        res = self.client.get(f"/api/video-studio/jobs/{job.id}/stream/", HTTP_RANGE="bytes=12-")
+        self.assertEqual(res.status_code, status.HTTP_206_PARTIAL_CONTENT)
+        self.assertEqual(b"".join(res.streaming_content), b"CDEF")
+
+        res = self.client.get(f"/api/video-studio/jobs/{job.id}/stream/", HTTP_RANGE="bytes=999-1000")
+        self.assertEqual(res.status_code, 416)
+        self.assertEqual(res["Content-Range"], f"bytes */{len(payload)}")
+
+        res = self.client.get(f"/api/video-studio/jobs/{job.id}/download/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIn("attachment", res.get("Content-Disposition", ""))
+
+        outside = os.path.join(os.path.dirname(self.tmp.name), "outside-video-secret.txt")
+        with open(outside, "wb") as handle:
+            handle.write(b"SECRET")
+        try:
+            for bad_path in ("../outside-video-secret.txt", outside):
+                job.output_path = bad_path
+                job.save(update_fields=["output_path"])
+                res_bad = self.client.get(f"/api/video-studio/jobs/{job.id}/stream/")
+                self.assertEqual(res_bad.status_code, status.HTTP_400_BAD_REQUEST, bad_path)
+                self.assertNotIn(b"SECRET", res_bad.content)
+        finally:
+            if os.path.exists(outside):
+                os.remove(outside)
+
+    def test_approve_reject_and_rerender_transitions(self):
+        self.client.force_authenticate(user=self.comm_user)
+        job = self._make_job()
+        relative, path = job_output_paths(job.id)
+        path.write_bytes(b"mp4")
+        job.output_path = relative
+        job.save(update_fields=["output_path"])
+
+        res = self.client.post(f"/api/video-studio/jobs/{job.id}/approve/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()["status"], VideoJob.STATUS_APPROVED)
+        job.refresh_from_db()
+        self.assertEqual(job.reviewed_by, self.comm_user)
+        self.assertIsNotNone(job.reviewed_at)
+        self.assertEqual(self.client.post(f"/api/video-studio/jobs/{job.id}/approve/").status_code, 400)
+        self.assertEqual(self.client.post(f"/api/video-studio/jobs/{job.id}/reject/").status_code, 400)
+
+        res = self.client.post(f"/api/video-studio/jobs/{job.id}/rerender/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()["status"], VideoJob.STATUS_QUEUED)
+        self.assertEqual(res.json()["progress"], 0)
+        self.assertFalse(res.json()["hasVideo"])
+        self.assertFalse(path.exists())
+        self.assertEqual(self.client.post(f"/api/video-studio/jobs/{job.id}/rerender/").status_code, 400)
+
+        job2 = self._make_job(title="Từ chối thử")
+        res = self.client.post(f"/api/video-studio/jobs/{job2.id}/reject/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()["status"], VideoJob.STATUS_REJECTED)
+        job3 = self._make_job(title="Lỗi", status=VideoJob.STATUS_FAILED, progress=0)
+        self.assertEqual(self.client.post(f"/api/video-studio/jobs/{job3.id}/approve/").status_code, 400)
+
+
+class VideoWorkerTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.override = override_settings(VIDEO_STUDIO_OUTPUT_DIR=self.tmp.name)
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        self.user = UserProfile.objects.create(
+            email="worker_video@fermat.vn", name="Worker", role="EMPLOYEE"
+        )
+
+    def _job(self, title, **kwargs):
+        defaults = {
+            "title": title,
+            "created_by": self.user,
+            "source": VideoJob.SOURCE_MANUAL,
+            "script": SAMPLE_VIDEO_SCRIPT,
+            "status": VideoJob.STATUS_QUEUED,
+        }
+        defaults.update(kwargs)
+        return VideoJob.objects.create(**defaults)
+
+    def test_worker_renders_oldest_queued_with_fake_pipeline_and_one_at_a_time(self):
+        first = self._job("Phiếu 1")
+        second = self._job("Phiếu 2")
+        calls = []
+
+        def fake_render(script_path, output_path, **kwargs):
+            with open(script_path, encoding="utf-8") as handle:
+                script = json.load(handle)
+            calls.append({
+                "script": script,
+                "output_path": output_path,
+                "kwargs": kwargs,
+            })
+            progress = kwargs.get("progress")
+            if progress:
+                progress(35)
+            with open(output_path, "wb") as handle:
+                handle.write(b"fake-mp4")
+            return {"output_path": output_path}
+
+        with mock.patch.object(video_worker, "render_video", side_effect=fake_render):
+            job = video_worker.process_next_job()
+        self.assertEqual(job.pk, first.pk)
+        self.assertEqual(job.status, VideoJob.STATUS_DONE)
+        self.assertEqual(job.progress, 100)
+        self.assertEqual(job.error_message, "")
+        self.assertTrue(job.output_path)
+        self.assertTrue(job_output_paths(first.pk)[1].is_file())
+        self.assertTrue(calls[0]["kwargs"].get("use_lock"))
+        self.assertEqual(calls[0]["script"]["scenes"][0]["text"], SAMPLE_VIDEO_SCRIPT["scenes"][0]["text"])
+        second.refresh_from_db()
+        self.assertEqual(second.status, VideoJob.STATUS_QUEUED)
+        leftovers = [name for name in os.listdir(self.tmp.name) if name.startswith(".script-job-")]
+        self.assertEqual(leftovers, [])
+
+        rendering = self._job("Đang dựng", status=VideoJob.STATUS_RENDERING)
+        self.assertIsNone(video_worker.process_next_job())
+        rendering.status = VideoJob.STATUS_DONE
+        rendering.save(update_fields=["status"])
+
+        with mock.patch.object(video_worker, "render_video", side_effect=fake_render):
+            out = io.StringIO()
+            call_command("run_video_worker", stdout=out)
+        self.assertIn(f"Đã dựng video #{second.id}", out.getvalue())
+        second.refresh_from_db()
+        self.assertEqual(second.status, VideoJob.STATUS_DONE)
+
+    def test_worker_failure_is_failed_with_vietnamese_message(self):
+        job = self._job("Thiếu ffmpeg")
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("Không tìm thấy ffmpeg. Cần cài ffmpeg trước khi dựng video.")
+
+        with mock.patch.object(video_worker, "render_video", side_effect=fail):
+            processed = video_worker.process_next_job()
+        self.assertEqual(processed.pk, job.pk)
+        job.refresh_from_db()
+        self.assertEqual(job.status, VideoJob.STATUS_FAILED)
+        self.assertEqual(job.progress, 0)
+        self.assertEqual(job.output_path, "")
+        self.assertIn("ffmpeg", job.error_message)
+        self.assertIn("Máy chủ chưa có ffmpeg", job.error_message)
+
+        job2 = self._job("Lỗi nữa")
+        with mock.patch.object(video_worker, "render_video", side_effect=fail):
+            err = io.StringIO()
+            call_command("run_video_worker", stderr=err)
+        job2.refresh_from_db()
+        self.assertEqual(job2.status, VideoJob.STATUS_FAILED)
+        self.assertIn("chưa dựng được", err.getvalue())
+
+    def test_command_without_jobs_reports_empty(self):
+        out = io.StringIO()
+        call_command("run_video_worker", stdout=out)
+        self.assertIn("Không có phiếu video", out.getvalue())
+
+
+class PipelineProgressTests(SimpleTestCase):
+    def test_render_video_reports_progress_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = os.path.join(tmp, "script.json")
+            with open(script_path, "w", encoding="utf-8") as handle:
+                json.dump({"title": "Tiến độ", "scenes": [{"text": "Một cảnh", "duration": 25}]}, handle, ensure_ascii=False)
+            output = os.path.join(tmp, "out.mp4")
+            image = os.path.join(tmp, "scene.png")
+            write_png(image)
+            timeline = {
+                "scenes": [{"index": 1, "duration": 25.0, "text": "Một cảnh", "subtitle": "", "image": None}],
+                "total_duration": 25.0,
+                "width": 1080,
+                "height": 1920,
+                "fps": 30,
+                "audio_path": os.path.join(tmp, "voice.wav"),
+                "warnings": [],
+            }
+            steps = []
+            with mock.patch.object(pipeline, "build_audio_and_timeline", return_value=timeline), \
+                 mock.patch.object(pipeline, "render_scenes", return_value=[image]), \
+                 mock.patch.object(pipeline, "compose_video", return_value=output):
+                pipeline.render_video(
+                    script_path,
+                    output,
+                    progress=steps.append,
+                    use_lock=False,
+                    ffmpeg_path="/bin/ffmpeg",
+                    timeout=30,
+                )
+            self.assertEqual(steps, [5, 35, 70, 95, 100])
+
+
+class VideoAssistantIntegrationTests(TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.override = override_settings(VIDEO_STUDIO_OUTPUT_DIR=self.tmp.name)
+        self.override.enable()
+        self.addCleanup(self.override.disable)
+        self.client = APIClient()
+        self.user = UserProfile.objects.create(
+            email="phuong_video@fermat.vn",
+            name="Chi Phuong",
+            role="EMPLOYEE",
+            access_modules=["social-dashboard"],
+        )
+        self.client.force_authenticate(user=self.user)
+
+    def post_chat(self, text):
+        return self.client.post(
+            "/api/publishing/assistant/messages/",
+            {"message": text},
+            format="json",
+        )
+
+    def test_assistant_drafts_video_script_then_creates_job_on_confirm(self):
+        ai_output = json.dumps(SAMPLE_VIDEO_SCRIPT, ensure_ascii=False)
+        with mock.patch("publishing.agent.execute_ai_command", return_value=ai_output) as mock_ai:
+            res = self.post_chat("làm video về kỳ thi FIMO")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        body = res.json()
+        self.assertIn("kịch bản video", body["reply"])
+        self.assertIn("Bạn có biết cách chuẩn bị thi?", body["reply"])
+        self.assertIn("đồng ý", body["reply"])
+        self.assertNotIn('"scenes"', body["reply"])
+        self.assertIsNone(body.get("videoJob"))
+        self.assertEqual(VideoJob.objects.count(), 0)
+        self.assertEqual(VideoScriptDraft.objects.count(), 1)
+        prompt = mock_ai.call_args.args[0]
+        self.assertIn("video.md", prompt)
+        self.assertIn("kỳ thi FIMO", prompt)
+
+        res = self.post_chat("đồng ý")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        body = res.json()
+        self.assertIn("phiếu dựng video", body["reply"])
+        self.assertEqual(VideoJob.objects.count(), 1)
+        job = VideoJob.objects.get()
+        self.assertEqual(job.source, VideoJob.SOURCE_ASSISTANT)
+        self.assertEqual(job.status, VideoJob.STATUS_QUEUED)
+        self.assertEqual(job.created_by, self.user)
+        self.assertEqual(job.script["scenes"][0]["text"], SAMPLE_VIDEO_SCRIPT["scenes"][0]["text"])
+        self.assertEqual(body["videoJob"]["id"], job.id)
+        self.assertEqual(VideoScriptDraft.objects.count(), 0)
+        self.assertFalse(job.output_path)
+
+    def test_assistant_cancel_discards_draft_and_invalid_ai_is_friendly(self):
+        with mock.patch("publishing.agent.execute_ai_command", return_value=json.dumps(SAMPLE_VIDEO_SCRIPT, ensure_ascii=False)):
+            self.assertEqual(self.post_chat("làm video về an toàn thi").status_code, 201)
+        self.assertEqual(VideoScriptDraft.objects.count(), 1)
+        res = self.post_chat("hủy")
+        self.assertEqual(res.status_code, 201)
+        self.assertIn("bỏ kịch bản", res.json()["reply"])
+        self.assertEqual(VideoScriptDraft.objects.count(), 0)
+        self.assertEqual(VideoJob.objects.count(), 0)
+
+        with mock.patch("publishing.agent.execute_ai_command", return_value="không phải json"):
+            res = self.post_chat("làm video về chủ đề lạ")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertIn("chưa soạn được kịch bản video", res.json()["reply"])
+        self.assertEqual(VideoJob.objects.count(), 0)
+        self.assertEqual(VideoScriptDraft.objects.count(), 0)
+
+        with mock.patch("publishing.agent.execute_ai_command") as mock_ai:
+            res = self.post_chat("làm video")
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertIn("chủ đề", res.json()["reply"])
+        self.assertEqual(mock_ai.call_count, 0)
+
+    def test_assistant_video_request_requires_communication_module(self):
+        other = UserProfile.objects.create(
+            email="nomodule_chat@fermat.vn", name="No Module", role="EMPLOYEE"
+        )
+        self.client.force_authenticate(user=other)
+        res = self.post_chat("làm video về kỳ thi")
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(VideoJob.objects.count(), 0)

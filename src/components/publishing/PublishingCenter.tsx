@@ -20,6 +20,7 @@ import {
   Bot,
   Send,
   Newspaper,
+  Video,
 } from 'lucide-react';
 import type { PostPlan, PublishChannel, PostVariant, PlanStatus } from './publishingTypes';
 import { PLAN_STATUS_MAP, VARIANT_STATUS_MAP, CHANNEL_KIND_MAP } from './publishingTypes';
@@ -32,6 +33,7 @@ import { TechDiscoveryStudio } from './TechDiscoveryStudio';
 import NewsPostCenter from '../news-posts/NewsPostCenter';
 import { SiteArticleStudio } from './SiteArticleStudio';
 import CommunicationAgentPanel from './CommunicationAgentPanel';
+import VideoQueuePanel from './VideoQueuePanel';
 import { appDialog } from '../AppDialog';
 
 interface PublishingCenterProps {
@@ -42,7 +44,7 @@ interface PublishingCenterProps {
   photoURL?: string | null;
   initialNewsPost?: { id: number; title: string; content: string } | null;
   onClearInitialNewsPost?: () => void;
-  defaultSubTab?: 'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent';
+  defaultSubTab?: 'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent' | 'video-queue';
   canUseAssistant?: boolean;
 }
 
@@ -58,7 +60,7 @@ export default function PublishingCenter({
   canUseAssistant = true,
 }: PublishingCenterProps) {
   // Navigation sub-tabs inside PublishingCenter
-  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent'>(() => {
+  const [activeSubTab, setActiveSubTab] = useState<'calendar' | 'list' | 'news-posts' | 'site-articles' | 'channels' | 'ai-bots' | 'tech-discovery' | 'agent' | 'video-queue'>(() => {
     if (defaultSubTab && defaultSubTab !== 'agent') return defaultSubTab;
     try {
       const params = new URLSearchParams(window.location.search);
@@ -244,7 +246,7 @@ export default function PublishingCenter({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Sub-nav Buttons */}
-          <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-700/60 rounded-2xl">
+          <div className="flex flex-wrap items-center p-1 bg-slate-100 dark:bg-slate-700/60 rounded-2xl">
             <button
               type="button"
               onClick={() => setActiveSubTab('agent')}
@@ -256,6 +258,18 @@ export default function PublishingCenter({
             >
               <Globe className="w-3.5 h-3.5" />
               <span>Agent truyền thông</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('video-queue')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                activeSubTab === 'video-queue'
+                  ? 'bg-white dark:bg-slate-800 text-[#0B72CE] shadow-xs'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+              }`}
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>Hàng chờ video</span>
             </button>
             <button
               type="button"
@@ -466,6 +480,8 @@ export default function PublishingCenter({
         />
       ) : activeSubTab === 'agent' ? (
         <CommunicationAgentPanel idToken={idToken} userRole={userRole} canUseAssistant={canUseAssistant} />
+      ) : activeSubTab === 'video-queue' ? (
+        <VideoQueuePanel idToken={idToken} userName={userName} />
       ) : activeSubTab === 'site-articles' ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-6 shadow-xs">
           <SiteArticleStudio idToken={idToken} userRole={userRole} />

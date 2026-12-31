@@ -953,12 +953,15 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({ idToken, onNotice }) =>
         setSideTab('jobs');
         setSideOpen(true);
       }
+      if (res.videoJob) {
+        notice('ok', `Đã tạo phiếu dựng video #${res.videoJob.id} «${res.videoJob.title}». Xem trong tab Hàng chờ video.`);
+      }
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
       // Lỗi hiện ngay trong bong bóng chat kèm nút Thử lại; không rải thêm banner trùng ở đầu trang.
       throw err;
     }
-  }, [idToken]);
+  }, [idToken, notice]);
 
   const handleAddRule = async (event: React.FormEvent) => {
     event.preventDefault();
