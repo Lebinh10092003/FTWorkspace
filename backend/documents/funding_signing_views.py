@@ -204,6 +204,31 @@ def funding_proposal_proxy_sign(request, draft_id):
 
 @api_view(["POST"])
 @permission_classes([IsWorkspaceAuthenticated])
+def funding_proposal_accountant_proxy_sign(request, draft_id):
+    """Allow-listed person signs the accountant box with the accountant's saved signature."""
+    email = fs.email_of(request.user)
+    with transaction.atomic():
+        record = _locked_record(draft_id)
+        if not record:
+            return _err("Không tìm thấy phiếu.", http.HTTP_404_NOT_FOUND)
+        if not fs.can_accountant_proxy_sign(record, email):
+            return _err("Bạn không được ký thay kế toán ở bước này.", http.HTTP_403_FORBIDDEN)
+        accountant = next((a for a in sorted(fs.accountant_emails()) if fs.signature_image(a)), None)
+        if not accountant:
+            return _err("Kế toán chưa lưu chữ ký trong hồ sơ.")
+        record.signatures = [*record.signatures, fs.make_signature(
+            record, fs.STEP_ACCOUNTANT, accountant, fs.signature_image(accountant), proxy_by=email)]
+        record.status = Record.STATUS_DONE
+        record.save(update_fields=["signatures", "status", "updated_at"])
+    logger.warning("Funding proposal %s: %s signed the accountant box on behalf of %s", record.draft_id, email, accountant)
+    name, acc_name = fs.display_name(email), fs.display_name(accountant)
+    fs.notify(record, kind="done", emails=[record.owner_email, accountant], title="Phiếu đề xuất kinh phí đã đủ chữ ký",
+              message=f"{name} đã ký thay {acc_name} (theo nhờ của kế toán) cho {fs.label(record)}.", severity="warning")
+    return Response(fs.public_state(record, request))
+
+
+@api_view(["POST"])
+@permission_classes([IsWorkspaceAuthenticated])
 def funding_proposal_reject(request, draft_id):
     email = fs.email_of(request.user)
     reason = " ".join(str((request.data or {}).get("reason") or "").split())

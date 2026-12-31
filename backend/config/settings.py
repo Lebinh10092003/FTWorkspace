@@ -130,6 +130,7 @@ CACHES = {
 FUNDING_ACCOUNTANT_EMAILS = [email.lower() for email in env_list("FUNDING_ACCOUNTANT_EMAILS", "hanh@fermat.edu.vn")]
 # Staff who may sign the department-head box of their OWN proposal with the manager's saved
 # signature while the manager is away (the accountant still checks and signs last).
+FUNDING_ACCOUNTANT_PROXY_EMAILS = [email.lower() for email in env_list("FUNDING_ACCOUNTANT_PROXY_EMAILS", "sondc@fermat.edu.vn")]
 FUNDING_PROXY_SIGNER_EMAILS = [email.lower() for email in env_list("FUNDING_PROXY_SIGNER_EMAILS", "phuongnt@fermat.edu.vn")]
 # Leaders any employee may pick as the approver (manager box) of a funding proposal.
 FUNDING_APPROVER_EMAILS = [email.lower() for email in env_list("FUNDING_APPROVER_EMAILS", "liennt@fermat.edu.vn,dungpv@fermat.edu.vn")]

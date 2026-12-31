@@ -6,7 +6,7 @@ export type SigningState = {
   draftId: string; documentNumber: string; status: string; locked: boolean; rejectReason: string;
   signatures: { step: string; email: string; name: string; signed_at: string; proxy_by?: string }[];
   ownerName: string; managerEmail: string; managerName?: string; driveUrl: string;
-  isOwner: boolean; canSign: boolean; canProxySign?: boolean; proxyManagerName?: string; canReject: boolean; canRevoke: boolean; canArchive: boolean;
+  isOwner: boolean; canSign: boolean; canProxySign?: boolean; canAccountantProxySign?: boolean; proxyManagerName?: string; canReject: boolean; canRevoke: boolean; canArchive: boolean;
   canEdit?: boolean;
   suggestedNumber?: number | null;
   editLog?: { email: string; name: string; at: string; changes: string[]; old_number?: string; new_number?: string }[];
@@ -99,6 +99,10 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
     if (await appDialog.confirm(`Ký thay ${state?.proxyManagerName || 'phụ trách bộ phận'} bằng chữ ký đã lưu của họ? Chỉ làm khi họ đã đồng ý. Kế toán vẫn kiểm tra và ký cuối, hệ thống ghi lại bạn là người ký thay.`,
       { title: 'Ký thay phụ trách bộ phận', confirmText: 'Ký thay và gửi kế toán' })) await call('/proxy-sign');
   };
+  const accountantProxySign = async () => {
+    if (await appDialog.confirm('Ký thay kế toán bằng chữ ký đã lưu của kế toán? Chỉ làm khi kế toán đã nhờ bạn. Hệ thống ghi lại bạn là người ký thay.',
+      { title: 'Ký thay kế toán', confirmText: 'Ký thay kế toán' })) await call('/accountant-proxy-sign');
+  };
   const reject = async () => {
     const reason = await appDialog.prompt('Lý do từ chối (bắt buộc):', { title: 'Từ chối phiếu', defaultValue: '', confirmText: 'Từ chối' });
     if (reason && reason.trim()) await call('/reject', { reason: reason.trim() });
@@ -156,6 +160,8 @@ export default function FundingSigningPanel({ idToken, draftId, buildPayload, on
           <PenLine className="h-4 w-4" />Ký phiếu</button>}
         {state?.canProxySign && <button type="button" disabled={busy} onClick={() => void proxySign()} className={`${btn} bg-amber-500 text-white hover:bg-amber-600`}>
           <PenLine className="h-4 w-4" />Ký thay {state.proxyManagerName || 'phụ trách bộ phận'} và gửi kế toán</button>}
+        {state?.canAccountantProxySign && <button type="button" disabled={busy} onClick={() => void accountantProxySign()} className={`${btn} bg-amber-500 text-white hover:bg-amber-600`}>
+          <PenLine className="h-4 w-4" />Ký thay kế toán</button>}
         {state?.canReject && <button type="button" disabled={busy} onClick={() => void reject()} className={`${btn} border border-rose-300 text-rose-700 bg-white`}>
           <XCircle className="h-4 w-4" />Từ chối</button>}
         {state?.canRevoke && <button type="button" disabled={busy} onClick={() => void revoke()} className={`${btn} border border-slate-300 text-slate-700 bg-white`}>
