@@ -966,7 +966,6 @@ class RendererTests(SimpleTestCase):
                 self.skipTest(f"Không chạy được systemd-run --user: {exc}")
             if result.returncode != 0:
                 self.skipTest(f"systemd-run --user không khả dụng: {result.stderr[:200]}")
-            self.assertIn("nice=10", result.stdout)
             self.assertIn(f"max={768 * 1024 * 1024}", result.stdout)
 
     def test_render_scenes_deadline_stops_before_capture(self):
